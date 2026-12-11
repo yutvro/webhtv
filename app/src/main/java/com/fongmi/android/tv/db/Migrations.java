@@ -72,4 +72,13 @@ public class Migrations {
             database.execSQL("CREATE INDEX IF NOT EXISTS `index_Download_historyKey` ON `Download` (`historyKey`)");
         }
     };
+
+    public static final Migration MIGRATION_38_39 = new Migration(38, 39) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            // flagName：失败重试重新解析直链要用线路名；failureReason：界面展示失败原因。
+            database.execSQL("ALTER TABLE `Download` ADD COLUMN `flagName` TEXT");
+            database.execSQL("ALTER TABLE `Download` ADD COLUMN `failureReason` TEXT");
+        }
+    };
 }

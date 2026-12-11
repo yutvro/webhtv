@@ -77,6 +77,12 @@ public class Download implements Diffable<Download> {
     private long createTime;
     @SerializedName("duration")
     private long duration;
+    /** 下载时的线路名（flag），失败重试重新解析直链时要用；旧记录为空。 */
+    @SerializedName("flagName")
+    private String flagName;
+    /** 最近一次失败的简短原因（界面展示用），成功 / 重新入队时清空。 */
+    @SerializedName("failureReason")
+    private String failureReason;
 
     public Download() {
         this.totalBytes = -1;
@@ -268,6 +274,22 @@ public class Download implements Diffable<Download> {
         this.duration = duration;
     }
 
+    public String getFlagName() {
+        return flagName;
+    }
+
+    public void setFlagName(String flagName) {
+        this.flagName = flagName;
+    }
+
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public void setFailureReason(String failureReason) {
+        this.failureReason = failureReason;
+    }
+
     @Override
     public boolean equals(@Nullable Object obj) {
         if (this == obj) return true;
@@ -293,6 +315,6 @@ public class Download implements Diffable<Download> {
 
     @Override
     public boolean isSameContent(Download other) {
-        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes();
+        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes() && Objects.equals(getFailureReason(), other.getFailureReason());
     }
 }

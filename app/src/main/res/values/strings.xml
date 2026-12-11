@@ -1573,4 +1573,6 @@
     <string name="download_wifi_only">仅 Wi-Fi 下载</string>
     <string name="download_max_concurrent">最大同时下载数</string>
     <string name="download_play_offline">离线播放</string>
+    <string name="download_retry_resolving">正在重新解析下载地址…</string>
+    <string name="download_retry_fail">重新解析失败，请稍后再试</string>
 </resources>

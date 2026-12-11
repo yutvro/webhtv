@@ -102,34 +102,34 @@ public final class BatchDownloadResolver {
         if (DownloadEligibility.isDash(result.getRealUrl(), format)) {
             String resolvedUrl = result.getUrl().v();
             if (TextUtils.isEmpty(resolvedUrl)) resolvedUrl = result.getRealUrl();
-            return enqueueResolved(context, history, episode, resolvedUrl, result.getHeader(), format);
+            return enqueueResolved(context, history, flagName, episode, resolvedUrl, result.getHeader(), format);
         }
         if (result.needParse() || result.shouldUseParse()) {
             Resolved resolved = parseWithJob(result);
             if (resolved == null) {
                 // 解析失败时沿用播放器的兜底：爬虫给的已经是直链就直接用它。
                 if (DownloadEligibility.check(result.getRealUrl(), format, false, false) == DownloadEligibility.Result.SUPPORTED) {
-                    return enqueueResolved(context, history, episode, result.getRealUrl(), result.getHeader(), format);
+                    return enqueueResolved(context, history, flagName, episode, result.getRealUrl(), result.getHeader(), format);
                 }
                 return false;
             }
-            return enqueueResolved(context, history, episode, resolved.url, resolved.headers, format);
+            return enqueueResolved(context, history, flagName, episode, resolved.url, resolved.headers, format);
         }
         String resolvedUrl = result.getUrl().v();
         if (TextUtils.isEmpty(resolvedUrl)) resolvedUrl = result.getRealUrl();
-        return enqueueResolved(context, history, episode, resolvedUrl, result.getHeader(), format);
+        return enqueueResolved(context, history, flagName, episode, resolvedUrl, result.getHeader(), format);
     }
 
     /** 快路径支持的直接入队；UNSUPPORTED_FORMAT 时走探测分支；其余结果算失败。 */
-    private static boolean enqueueResolved(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format) {
+    private static boolean enqueueResolved(Context context, History history, String flagName, Episode episode, String resolvedUrl, Map<String, String> headers, String format) {
         DownloadEligibility.Result eligible = DownloadCenter.canDownload(resolvedUrl, format, false, false);
         if (eligible == DownloadEligibility.Result.SUPPORTED) {
-            return DownloadCenter.enqueueQuiet(context, history, episode, resolvedUrl, headers, format, null);
+            return DownloadCenter.enqueueQuiet(context, history, episode, resolvedUrl, headers, format, null, flagName);
         }
         if (eligible == DownloadEligibility.Result.UNSUPPORTED_FORMAT) {
             Probed probed = DownloadCenter.probe(resolvedUrl, headers);
             if (!probed.allowed) return false;
-            return DownloadCenter.enqueueQuiet(context, history, episode, resolvedUrl, headers, format, probed.mimeType);
+            return DownloadCenter.enqueueQuiet(context, history, episode, resolvedUrl, headers, format, probed.mimeType, flagName);
         }
         return false;
     }

@@ -122,7 +122,12 @@ public final class DownloadCenter {
      * 这里只能对 resolvedUrl 和 format 做校验，直播 / DRM 由路由层在调本方法前拦住。
      */
     public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format) {
-        enqueueInternal(context, history, episode, resolvedUrl, headers, format, null, true, true, true);
+        enqueue(context, history, episode, resolvedUrl, headers, format, null);
+    }
+
+    /** 同上，额外带线路名（失败重试重新解析直链时要用）。 */
+    public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String flagName) {
+        enqueueInternal(context, history, episode, resolvedUrl, headers, format, null, flagName, true, true, true);
     }
 
     /**
@@ -130,8 +135,8 @@ public final class DownloadCenter {
      * 的扩展名 / format 校验；探测到的 mime 会持久化到 {@link Download#mimeType}，
      * App 重启后续传时 {@link OfflineDownloadManager} 仍能用它建正确的 DownloadRequest。
      */
-    public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType) {
-        enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, false, true, true);
+    public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName) {
+        enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, true, true);
     }
 
     /**
@@ -139,11 +144,11 @@ public final class DownloadCenter {
      * （快路径或探测）和仅 WiFi 检查，这里不再弹任何提示、不再重复检查；
      * 返回 true 表示已入队，false 表示跳过（已下载 / 已在队中 / 已存在等）。
      */
-    static boolean enqueueQuiet(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType) {
-        return enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, false, false, false);
+    static boolean enqueueQuiet(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName) {
+        return enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, false, false);
     }
 
-    private static boolean enqueueInternal(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, boolean checkEligibility, boolean checkWifi, boolean notify) {
+    private static boolean enqueueInternal(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName, boolean checkEligibility, boolean checkWifi, boolean notify) {
         if (history == null || episode == null) return false;
         if (checkEligibility) {
             DownloadEligibility.Result result = canDownload(resolvedUrl, format, false, false);
@@ -178,6 +183,8 @@ public final class DownloadCenter {
         // DASH 清单地址可能不带 .mpd（如本地代理 /proxy/mpd/...），把 mime 持久化下来，
         // 重启续传建 DownloadRequest、离线播放恢复 format 时都能认出是 DASH。
         item.setMimeType(TextUtils.isEmpty(probedMimeType) && DownloadEligibility.isDash(resolvedUrl, format) ? "application/dash+xml" : probedMimeType);
+        if (!TextUtils.isEmpty(flagName)) item.setFlagName(flagName);
+        item.setFailureReason(null);
         item.setLocalPath("");
         item.setTotalBytes(-1);
         item.setDownloadedBytes(0);
@@ -215,7 +222,7 @@ public final class DownloadCenter {
      * Range GET 嗅前 1KB；判定可下载则按探测到的 mime 入队，否则弹格式不支持。
      * 探测放 Task.execute（不要用 executeSerial，避免堵住 Room 写队列）。
      */
-    public static void probeAndEnqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format) {
+    public static void probeAndEnqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String flagName) {
         if (history == null || episode == null || TextUtils.isEmpty(resolvedUrl)) return;
         if (DownloadSetting.isWifiOnly() && !isWifiConnected(context)) {
             Notify.show(R.string.download_wifi_only);
@@ -229,7 +236,7 @@ public final class DownloadCenter {
                     Notify.show(R.string.download_unsupported_format);
                     return;
                 }
-                enqueue(context, history, episode, resolvedUrl, headers, format, probed.mimeType);
+                enqueue(context, history, episode, resolvedUrl, headers, format, probed.mimeType, flagName);
             });
         });
     }
@@ -344,20 +351,18 @@ public final class DownloadCenter {
     }
 
     /**
-     * 继续：PAUSED 的清 stopReason 从断点恢复；FAILED / CANCELLED 是终态，清 stopReason 没用，
-     * 改走重新入队（Media3 会按缓存里的断点续传）。
+     * 继续：PAUSED 的清 stopReason 从断点恢复；FAILED / CANCELLED 是终态，清 stopReason 没用。
+     * 失败重试优先重新解析一遍直链再入队——签名直链（夸克 / HLS 分片 token 等）过期后
+     * 拿旧地址重试只会再失败一次；重新解析走批量解析队列（串行、含 ParseJob 兜底），
+     * 解析成功后 enqueueInternal 会更新 resolvedUrl 并置排队中。解析队列忙 / 历史已删时
+     * 退回旧行为：旧地址直接重新入队（Media3 按缓存断点续传）。
      */
     public static void resume(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
         if (item == null) return;
         if (item.isFailed() || item.getStatus() == Download.CANCELLED) {
-            item.setStatus(Download.QUEUED);
-            item.setDownloadedBytes(0);
-            item.setTotalBytes(-1);
-            item.setCreateTime(System.currentTimeMillis());
-            item.saveAsync();
-            OfflineDownloadManager.enqueue(item);
+            retryFailed(item);
             return;
         }
         if (item.isDone()) return;
@@ -369,6 +374,30 @@ public final class DownloadCenter {
                 row.save();
             }
         });
+    }
+
+    private static void retryFailed(Download item) {
+        History history = TextUtils.isEmpty(item.getHistoryKey()) ? null : History.find(item.getHistoryKey());
+        if (history != null && !TextUtils.isEmpty(item.getEpisodeUrl())) {
+            String flagName = !TextUtils.isEmpty(item.getFlagName()) ? item.getFlagName() : history.getVodFlag();
+            Episode episode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
+            // 注意：解析完成前不要把状态改成 QUEUED，否则解析队列的 isDownloading 检查
+            // 会把这集当成“已在队中”跳过解析。状态保持 FAILED，入队成功后自动变排队中。
+            boolean started = BatchDownloadResolver.start(App.get(), history, history.getSiteKey(), flagName, Collections.singletonList(episode), (added, failed) -> {
+                if (failed > 0) Notify.show(R.string.download_retry_fail);
+            });
+            if (started) {
+                Notify.show(R.string.download_retry_resolving);
+                return;
+            }
+        }
+        item.setStatus(Download.QUEUED);
+        item.setDownloadedBytes(0);
+        item.setTotalBytes(-1);
+        item.setFailureReason(null);
+        item.setCreateTime(System.currentTimeMillis());
+        item.saveAsync();
+        OfflineDownloadManager.enqueue(item);
     }
 
     /**
@@ -428,6 +457,12 @@ public final class DownloadCenter {
             for (Map.Entry<String, Map<String, String>> entry : HEADERS.entrySet()) {
                 if (!entry.getValue().isEmpty() && isLocalProxyUrl(entry.getKey())) return entry.getValue();
             }
+        }
+        // HLS 同理：清单和分片经常不在同一 host（CDN 分片域名），只按 host 匹配时
+        // 分片拿不到 Referer/UA 会 403，表现为下了一部分就失败。最后兜底：任一已登记
+        // 的 headers 都套上（默认同时只下 1 个，误套无害，理由同上）。
+        for (Map.Entry<String, Map<String, String>> entry : HEADERS.entrySet()) {
+            if (!entry.getValue().isEmpty()) return entry.getValue();
         }
         return null;
     }
@@ -520,11 +555,12 @@ public final class DownloadCenter {
 
         @Override
         public void onDownloadChanged(DownloadManager manager, androidx.media3.exoplayer.offline.Download download, @Nullable Exception finalException) {
-            // 失败时把 Media3 的原因记到 logcat，否则界面只看到 FAILED、看不到为什么失败。
+            // 失败时把 Media3 的原因记到 logcat 并存进 Room（界面展示），
+            // 否则界面只看到“下载失败”、看不到为什么失败。
             if (download.state == androidx.media3.exoplayer.offline.Download.STATE_FAILED && finalException != null) {
                 android.util.Log.w("DownloadCenter", "download failed: " + download.request.id + " url=" + download.request.uri, finalException);
             }
-            syncDownload(download);
+            syncDownload(download, finalException);
         }
 
         @Override
@@ -535,7 +571,7 @@ public final class DownloadCenter {
             });
         }
 
-        private void syncDownload(androidx.media3.exoplayer.offline.Download download) {
+        private void syncDownload(androidx.media3.exoplayer.offline.Download download, @Nullable Exception finalException) {
             String id = download.request.id;
             boolean terminal = download.state == androidx.media3.exoplayer.offline.Download.STATE_COMPLETED
                     || download.state == androidx.media3.exoplayer.offline.Download.STATE_FAILED;
@@ -558,6 +594,7 @@ public final class DownloadCenter {
                         break;
                     case androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING:
                         item.setStatus(Download.DOWNLOADING);
+                        item.setFailureReason(null);
                         break;
                     case androidx.media3.exoplayer.offline.Download.STATE_STOPPED:
                         // stopReason != 0 是我们主动 pause 的，否则视为排队等待。
@@ -565,10 +602,12 @@ public final class DownloadCenter {
                         break;
                     case androidx.media3.exoplayer.offline.Download.STATE_COMPLETED:
                         item.setStatus(Download.DONE);
+                        item.setFailureReason(null);
                         if (item.getTotalBytes() > 0) item.setDownloadedBytes(item.getTotalBytes());
                         break;
                     case androidx.media3.exoplayer.offline.Download.STATE_FAILED:
                         item.setStatus(Download.FAILED);
+                        item.setFailureReason(shortReason(finalException));
                         break;
                     default:
                         // STATE_REMOVING / STATE_RESTARTING：不动，等 remove / 重建。
@@ -576,6 +615,28 @@ public final class DownloadCenter {
                 }
                 item.save();
             });
+        }
+
+        /** 把失败异常压成一行短原因给界面看（如 HTTP 403、连接超时），完整堆栈在 logcat。 */
+        private static String shortReason(@Nullable Exception error) {
+            if (error == null) return "未知错误";
+            Throwable cause = error;
+            while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+            String name = cause.getClass().getSimpleName();
+            String message = cause.getMessage();
+            if ("InvalidResponseCodeException".equals(name)) {
+                // Media3 的 message 形如 "Response code: 403"，提取状态码即可。
+                if (message != null) {
+                    java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(\\d{3})").matcher(message);
+                    if (matcher.find()) return "HTTP " + matcher.group(1);
+                }
+                return "服务器拒绝请求";
+            }
+            if ("UnknownHostException".equals(name)) return "网络无法连接";
+            if ("SocketTimeoutException".equals(name) || "ConnectException".equals(name)) return "连接超时";
+            if ("SSLException".equals(name) || "SSLHandshakeException".equals(name)) return "安全连接失败";
+            String text = TextUtils.isEmpty(message) ? name : name + "：" + message;
+            return text.length() > 80 ? text.substring(0, 80) + "…" : text;
         }
     }
 }

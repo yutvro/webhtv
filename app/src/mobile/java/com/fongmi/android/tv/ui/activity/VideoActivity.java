@@ -1433,18 +1433,20 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         }
         String format = player().getFormat();
         boolean hasDrm = player().getDrm() != null;
+        Flag flag = getFlag();
+        String flagName = flag != null ? flag.getFlag() : mHistory.getVodFlag();
         DownloadEligibility.Result eligible = DownloadCenter.canDownload(resolvedUrl, format, hasDrm, !player().isVod());
         if (eligible == DownloadEligibility.Result.UNSUPPORTED_FORMAT) {
             // 快路径认不出来（夸克等网盘源的直链无扩展名、format 为空）时走后台探测，
             // 探测到是 MP4 / HLS 再入队，探测不到也不是已知不可下的格式时也放行。
-            DownloadCenter.probeAndEnqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format);
+            DownloadCenter.probeAndEnqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format, flagName);
             return;
         }
         if (eligible != DownloadEligibility.Result.SUPPORTED) {
             Notify.show(unsupportedDownloadString(eligible));
             return;
         }
-        DownloadCenter.enqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format);
+        DownloadCenter.enqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format, flagName);
     }
 
     /** 详情页“下载 >”入口：打开下载选集面板，点一集下载一集，也可全部下载。 */

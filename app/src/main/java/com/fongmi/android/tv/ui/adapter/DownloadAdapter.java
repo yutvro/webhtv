@@ -68,6 +68,7 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
             default -> R.string.download_queued;
         };
         String text = ResUtil.getString(res);
+        if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) text += "：" + item.getFailureReason();
         int progress = item.getProgress();
         if (progress >= 0) text += " · " + progress + "%";
         String size = sizeText(item);
