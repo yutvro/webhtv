@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -63,7 +64,8 @@ public final class LxHost {
 
     private static Object context;
     private static String loadedSourceId;
-    private static JsonObject inited;
+    private static volatile JsonObject inited;
+    private static volatile CountDownLatch initedLatch;
     private static final Map<Integer, Call> calls = new ConcurrentHashMap<>();
     private static final Map<Integer, ScheduledFuture<?>> timers = new ConcurrentHashMap<>();
     private static final Map<Integer, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
@@ -99,6 +101,7 @@ public final class LxHost {
     }
 
     private static void ensureLoaded(MusicSource source) throws IOException {
+        CountDownLatch latch;
         synchronized (LOCK) {
             if (context != null && source.id.equals(loadedSourceId) && inited != null) return;
             closeLocked();
@@ -107,11 +110,12 @@ public final class LxHost {
                 context = createContext();
                 bindHostFunctions(context);
                 evaluate(context, readPreload(), "lx-preload.js");
+                // 洛雪脚本初始化时会读 lx.currentScriptInfo.version 等元数据，必须在运行用户脚本前注入，
+                // 否则混淆脚本会因 currentScriptInfo 为 undefined 直接抛错。
+                evaluate(context, "globalThis.lx.currentScriptInfo = " + currentScriptInfoJson(source, script) + ";", "lx-script-info.js");
+                initedLatch = new CountDownLatch(1);
+                latch = initedLatch;
                 evaluate(context, script, source.fileName);
-                if (inited == null) throw new IOException("音源未完成初始化，可能已失效");
-                JsonObject sources = object(inited, "sources");
-                if (sources == null || !sources.has("wy")) throw new IOException("当前音源不支持网易云，请切换音源");
-                loadedSourceId = source.id;
             } catch (IOException e) {
                 closeLocked();
                 throw e;
@@ -120,6 +124,38 @@ public final class LxHost {
                 throw new IOException("音源加载失败：" + message(e), e);
             }
         }
+        // 多数音源是异步初始化（先联网拉配置再 send inited）。等待时必须释放 LOCK，
+        // 否则网络/定时器回调拿不到锁、无法把结果送回 JS，inited 永远不会到。
+        boolean ready;
+        try {
+            ready = latch.await(15, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            ready = false;
+        }
+        synchronized (LOCK) {
+            if (!ready || inited == null) {
+                closeLocked();
+                throw new IOException("音源未完成初始化，可能已失效");
+            }
+            JsonObject sources = object(inited, "sources");
+            if (sources == null || !sources.has("wy")) {
+                closeLocked();
+                throw new IOException("当前音源不支持网易云，请切换音源");
+            }
+            loadedSourceId = source.id;
+        }
+    }
+
+    private static String currentScriptInfoJson(MusicSource source, String script) {
+        JsonObject info = new JsonObject();
+        info.addProperty("name", source.name == null ? "" : source.name);
+        info.addProperty("description", source.description == null ? "" : source.description);
+        info.addProperty("version", source.version == null || source.version.isEmpty() ? "1" : source.version);
+        info.addProperty("author", source.author == null ? "" : source.author);
+        info.addProperty("homepage", source.homepage == null ? "" : source.homepage);
+        info.addProperty("rawScript", script == null ? "" : script);
+        return info.toString();
     }
 
     private static String dispatch(MusicTrack track, String quality) throws IOException {
@@ -312,6 +348,8 @@ public final class LxHost {
         } catch (Exception e) {
             inited = null;
         }
+        CountDownLatch latch = initedLatch;
+        if (latch != null) latch.countDown();
     }
 
     private static void request(int id, String url, String optionsJson) {
