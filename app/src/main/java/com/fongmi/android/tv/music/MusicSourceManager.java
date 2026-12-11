@@ -70,7 +70,12 @@ public final class MusicSourceManager {
 
     public static synchronized MusicSource importScript(String script) throws IOException {
         if (TextUtils.isEmpty(script) || script.length() > 5 * 1024 * 1024) throw new IOException("音源脚本为空或过大");
-        if (!script.contains("lx") || !(script.contains("inited") || script.contains("EVENT_NAMES"))) throw new IOException("这不是有效的洛雪音源脚本");
+        // 洛雪音源多为混淆脚本，"lx"/"inited" 常被写成 \x6c\x78 等转义，不能只认明文子串。
+        // 以 @name 元数据头 + 对 lx 宿主 API 的引用（明文或混淆形态）作为有效性判断。
+        boolean looksLikeLx = script.contains("@name")
+                && (script.contains("EVENT_NAMES") || script.contains("inited")
+                || script.contains("\\x6c\\x78") || script.contains("globalThis"));
+        if (!looksLikeLx) throw new IOException("这不是有效的洛雪音源脚本");
         MusicSource source = parseMetadata(script);
         source.id = "user_api_" + Math.abs(new Random().nextInt()) + "_" + System.currentTimeMillis();
         source.fileName = source.id + ".js";
