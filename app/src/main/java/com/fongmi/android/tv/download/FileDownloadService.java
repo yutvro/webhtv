@@ -53,7 +53,17 @@ public class FileDownloadService extends Service {
 
     private void startForegroundWithNotification() {
         ensureChannel(this);
-        Notification notification = buildNotification(this);
+        Notification notification;
+        try {
+            notification = buildNotification(this);
+        } catch (Exception e) {
+            // 通知构建失败也不能挡住 startForeground，否则系统崩溃。
+            notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_sync_download)
+                    .setContentTitle(ResUtil.getString(R.string.download))
+                    .setOngoing(true)
+                    .build();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {
