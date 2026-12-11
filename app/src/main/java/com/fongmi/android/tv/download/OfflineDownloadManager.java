@@ -89,11 +89,34 @@ public final class OfflineDownloadManager {
             // 仍引用已释放的旧缓存，一用就抛异常，全部下载 0 字节失败。每次创建数据源时
             // 现取最新的缓存实例，缓存重建后下载自动用新实例。缓存出错时忽略缓存走网络
             //（与播放侧一致），避免缓存问题直接导致下载失败。
-            DataSource.Factory cacheDataSourceFactory = () -> {
-                Cache currentCache = MediaSourceFactory.getCache();
-                if (currentCache == null) return upstreamFactory.createDataSource();
-                return new CacheDataSource.Factory().setCache(currentCache).setUpstreamDataSourceFactory(upstreamFactory).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource();
+            // 注意：DefaultDownloaderFactory 要求 CacheDataSource.Factory，不能用
+            // DataSource.Factory 的 lambda；用匿名子类重写三个 create 方法刷新缓存。
+            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory() {
+                @Override
+                public CacheDataSource createDataSource() {
+                    refreshCache();
+                    return super.createDataSource();
+                }
+
+                @Override
+                public CacheDataSource createDataSourceForDownloading() {
+                    refreshCache();
+                    return super.createDataSourceForDownloading();
+                }
+
+                @Override
+                public CacheDataSource createDataSourceForRemovingDownload() {
+                    refreshCache();
+                    return super.createDataSourceForRemovingDownload();
+                }
+
+                private void refreshCache() {
+                    Cache currentCache = MediaSourceFactory.getCache();
+                    if (currentCache != null) setCache(currentCache);
+                }
             };
+            cacheDataSourceFactory.setUpstreamDataSourceFactory(upstreamFactory);
+            cacheDataSourceFactory.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
             DownloaderFactory downloaderFactory = new DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run);
             manager = new DownloadManager(appContext, downloadIndex, downloaderFactory);
             manager.setRequirements(DownloadManager.DEFAULT_REQUIREMENTS);
