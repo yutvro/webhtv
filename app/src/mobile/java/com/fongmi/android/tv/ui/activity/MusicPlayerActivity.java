@@ -23,6 +23,7 @@ import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
 import com.fongmi.android.tv.music.LxHost;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicTrack;
@@ -345,6 +346,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void showQualityDialog() {
+        MusicTrack track = MusicPlayer.current();
+        if (track != null && track.isT4()) {
+            Notify.show("T4 站点歌曲不支持音质选择");
+            return;
+        }
         String current = LxHost.qualityPreference();
         int checked = 0;
         for (int i = 0; i < QUALITY_VALUES.length; i++) if (QUALITY_VALUES[i].equals(current)) checked = i;
@@ -378,7 +384,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         Task.execute(() -> {
             File part = null;
             try {
-                String url = LxHost.resolve(track);
+                MusicT4.Resolved resolved = track.isT4()
+                        ? MusicT4.resolve(track)
+                        : new MusicT4.Resolved(LxHost.resolve(track), null);
+                String url = resolved.url;
                 File dir = new File(Path.tv(), "music");
                 if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建下载目录");
                 String base = fileBaseName(track);
@@ -390,9 +399,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                         return;
                     }
                 }
-                Request request = new Request.Builder().url(url)
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-                        .build();
+                Request.Builder requestBuilder = new Request.Builder().url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                for (java.util.Map.Entry<String, String> header : resolved.headers.entrySet()) {
+                    if (header.getKey() != null && header.getValue() != null) requestBuilder.header(header.getKey(), header.getValue());
+                }
+                Request request = requestBuilder.build();
                 try (Response response = OkHttp.client(30000).newCall(request).execute()) {
                     if (!response.isSuccessful()) throw new IllegalStateException("下载失败（HTTP " + response.code() + "）");
                     ResponseBody body = response.body();
@@ -524,6 +536,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricTrackId = track.id;
         lyricAdapter.setItems(null);
         if (lyricsVisible) toggleLyricsVisibilityOnly();
+        // T4 站点歌曲没有歌词接口，直接显示暂无歌词，不报错。
+        if (track.isT4()) return;
         Task.execute(() -> {
             try {
                 List<MusicLyric> lyrics = MusicPlatforms.api(track.source).lyrics(track.id);

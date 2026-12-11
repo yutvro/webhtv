@@ -24,7 +24,9 @@ import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicRecent;
 import com.fongmi.android.tv.music.MusicSource;
+import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.music.MusicSourceManager;
+import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.music.api.MusicApi;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicAlbum;
@@ -34,6 +36,7 @@ import com.fongmi.android.tv.music.bean.MusicPlaylist;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.activity.MusicPlaylistActivity;
 import com.fongmi.android.tv.ui.activity.MusicSearchActivity;
+import com.fongmi.android.tv.ui.activity.MusicT4Activity;
 import com.fongmi.android.tv.ui.adapter.MusicAlbumAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicArtistAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicChartAdapter;
@@ -168,7 +171,10 @@ public class MusicFragment extends BaseFragment {
     @Override
     protected void initEvent() {
         binding.source.setOnClickListener(view -> showSourceManager());
-        binding.search.setOnClickListener(view -> startActivity(new Intent(requireContext(), MusicSearchActivity.class)));
+        binding.search.setOnClickListener(view -> {
+            if (MusicT4.isT4Mode()) MusicT4Activity.start(requireContext());
+            else startActivity(new Intent(requireContext(), MusicSearchActivity.class));
+        });
         binding.clearRecent.setOnClickListener(view -> {
             MusicRecent.clear();
             if (currentTab == Tab.RECENT) showRecent();
@@ -343,6 +349,11 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void refreshSource() {
+        if (MusicT4.isT4Mode()) {
+            String name = MusicT4.siteName();
+            binding.source.setText((TextUtils.isEmpty(name) ? getString(R.string.music_t4_title) : name) + "|音乐");
+            return;
+        }
         MusicSource active = MusicSourceManager.getActive();
         binding.source.setText(active == null ? getString(R.string.music_no_source) : active.displayName() + "|音乐");
     }
@@ -351,6 +362,8 @@ public class MusicFragment extends BaseFragment {
     private void showSourceManager() {
         List<MusicSource> sources = MusicSourceManager.getSources();
         MusicSource active = MusicSourceManager.getActive();
+        List<Site> t4Sites = MusicT4.audioSites();
+        boolean t4Mode = MusicT4.isT4Mode();
         float density = getResources().getDisplayMetrics().density;
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
@@ -367,7 +380,7 @@ public class MusicFragment extends BaseFragment {
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         android.widget.TextView count = new android.widget.TextView(requireContext());
-        count.setText(sources.size() + " 个可选项");
+        count.setText((sources.size() + t4Sites.size()) + " 个可选项");
         count.setTextColor(0xFF8B93A7);
         count.setTextSize(15);
         header.addView(title);
@@ -375,6 +388,40 @@ public class MusicFragment extends BaseFragment {
         root.addView(header);
 
         com.google.android.material.bottomsheet.BottomSheetDialog dialog = new com.google.android.material.bottomsheet.BottomSheetDialog(requireContext());
+
+        // T4 站点区（羊壳式订阅音频源）：选中进入 T4 模式并打开浏览页。
+        android.widget.TextView t4Label = new android.widget.TextView(requireContext());
+        t4Label.setText(R.string.music_t4_section);
+        t4Label.setTextColor(0xFF8B93A7);
+        t4Label.setTextSize(15);
+        t4Label.setPadding(0, (int) (20 * density), 0, (int) (4 * density));
+        root.addView(t4Label);
+        if (t4Sites.isEmpty()) {
+            android.widget.TextView empty = new android.widget.TextView(requireContext());
+            empty.setText(R.string.music_t4_no_site);
+            empty.setTextColor(0xFF8B93A7);
+            empty.setTextSize(15);
+            empty.setPadding(0, (int) (12 * density), 0, (int) (8 * density));
+            root.addView(empty);
+        }
+        for (Site site : t4Sites) {
+            boolean selected = t4Mode && site.getKey().equals(MusicT4.siteKey());
+            String sub = MusicT4.typeLabel(site) + (MusicT4.isAudioSite(site) ? " · 音频站点" : "");
+            root.addView(sourceRow(site.getName(), sub, selected, density, view -> {
+                MusicT4.setT4Site(site);
+                refreshSource();
+                Notify.show("已切换到 T4 站点：" + site.getName());
+                dialog.dismiss();
+                MusicT4Activity.start(requireContext());
+            }, null));
+        }
+
+        android.widget.TextView lxLabel = new android.widget.TextView(requireContext());
+        lxLabel.setText(R.string.music_lx_section);
+        lxLabel.setTextColor(0xFF8B93A7);
+        lxLabel.setTextSize(15);
+        lxLabel.setPadding(0, (int) (20 * density), 0, (int) (4 * density));
+        root.addView(lxLabel);
         if (sources.isEmpty()) {
             android.widget.TextView empty = new android.widget.TextView(requireContext());
             empty.setText("尚未导入音源。应用不内置音源，请导入你自己的洛雪音源脚本。");
@@ -384,7 +431,7 @@ public class MusicFragment extends BaseFragment {
             root.addView(empty);
         }
         for (MusicSource source : sources) {
-            boolean selected = active != null && active.id.equals(source.id);
+            boolean selected = !t4Mode && active != null && active.id.equals(source.id);
             LinearLayout row = new LinearLayout(requireContext());
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -427,6 +474,7 @@ public class MusicFragment extends BaseFragment {
             row.addView(texts);
 
             row.setOnClickListener(view -> {
+                MusicT4.setLxMode();
                 MusicSourceManager.setActive(source.id);
                 refreshSource();
                 Notify.show("已切换音源");
@@ -480,11 +528,64 @@ public class MusicFragment extends BaseFragment {
         dialog.show();
     }
 
+    /** 数据源弹窗单行（单选圆点 + 名称 + 副标题，选中高亮），T4 站点行复用。 */
+    private LinearLayout sourceRow(String name, String sub, boolean selected, float density,
+                                   View.OnClickListener click, View.OnLongClickListener longClick) {
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding((int) (16 * density), (int) (16 * density), (int) (16 * density), (int) (16 * density));
+        if (selected) {
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xFF23242E);
+            bg.setCornerRadius(16 * density);
+            row.setBackground(bg);
+        }
+        android.widget.TextView radio = new android.widget.TextView(requireContext());
+        radio.setText(selected ? "✓" : "");
+        radio.setTextColor(0xFFFFFFFF);
+        radio.setTextSize(16);
+        radio.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        if (selected) circle.setColor(0xFF7C9BFF);
+        else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
+        radio.setBackground(circle);
+        radio.setLayoutParams(new LinearLayout.LayoutParams((int) (34 * density), (int) (34 * density)));
+        row.addView(radio);
+
+        LinearLayout texts = new LinearLayout(requireContext());
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        textsParams.setMarginStart((int) (18 * density));
+        texts.setLayoutParams(textsParams);
+        android.widget.TextView nameView = new android.widget.TextView(requireContext());
+        nameView.setText(name);
+        nameView.setTextColor(selected ? 0xFF9DB8FF : 0xFFF2F3F7);
+        nameView.setTextSize(20);
+        if (selected) nameView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        android.widget.TextView subView = new android.widget.TextView(requireContext());
+        subView.setText(sub);
+        subView.setTextColor(0xFF8B93A7);
+        subView.setTextSize(14);
+        texts.addView(nameView);
+        texts.addView(subView);
+        row.addView(texts);
+
+        if (click != null) row.setOnClickListener(click);
+        if (longClick != null) row.setOnLongClickListener(longClick);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.topMargin = (int) (6 * density);
+        row.setLayoutParams(rowParams);
+        return row;
+    }
+
     private void showSourceOptions(MusicSource source) {
         new MaterialAlertDialogBuilder(requireContext())
                 .setTitle(source.displayName())
                 .setItems(new String[]{"使用这个音源", "删除音源"}, (dialog, which) -> {
                     if (which == 0) {
+                        MusicT4.setLxMode();
                         MusicSourceManager.setActive(source.id);
                         refreshSource();
                         Notify.show("已切换音源");
@@ -518,6 +619,7 @@ public class MusicFragment extends BaseFragment {
             try {
                 MusicSourceManager.importFromUrl(url);
                 App.post(() -> {
+                    MusicT4.setLxMode();
                     if (binding != null) refreshSource();
                     Notify.show(R.string.music_source_imported);
                 });
@@ -536,6 +638,7 @@ public class MusicFragment extends BaseFragment {
                 if (input == null) throw new IllegalStateException("无法打开音源文件");
                 MusicSourceManager.importFromStream(input);
                 App.post(() -> {
+                    MusicT4.setLxMode();
                     if (binding != null) refreshSource();
                     Notify.show(R.string.music_source_imported);
                 });

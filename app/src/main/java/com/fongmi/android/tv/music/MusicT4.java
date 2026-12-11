@@ -1,0 +1,175 @@
+package com.fongmi.android.tv.music;
+
+import android.text.TextUtils;
+
+import com.fongmi.android.tv.api.SiteApi;
+import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.bean.Result;
+import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.impl.ParseCallback;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.player.ParseJob;
+import com.github.catvod.utils.Prefers;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * 羊壳式 T4 音乐模式：音乐来自订阅配置里的音频站点（TVBox type=4 远程站点，
+ * 也兼容 type=3 脚本站），分类=歌单/榜单，详情集=歌曲，
+ * 播放时走 {@link SiteApi#playerContent} 解析音频直链。
+ * 与洛雪音源模式互斥切换，选择持久化在 Prefers。
+ */
+public final class MusicT4 {
+
+    private static final String KEY_MODE = "music_mode";
+    private static final String KEY_SITE_KEY = "music_t4_site_key";
+    private static final String KEY_SITE_NAME = "music_t4_site_name";
+    private static final String MODE_T4 = "t4";
+    private static final String MODE_LX = "lx";
+    /** ParseJob 自带超时，这里再兜底一个等待上限，避免解析卡死播放。 */
+    private static final long PARSE_WAIT_SECONDS = 120;
+    private static final String[] AUDIO_KEYWORDS = {"音乐", "电台", "舞曲", "听", "音频"};
+
+    private MusicT4() {
+    }
+
+    /** 一次解析结果：音频直链 + 请求头。 */
+    public static final class Resolved {
+        public final String url;
+        public final Map<String, String> headers;
+
+        public Resolved(String url, Map<String, String> headers) {
+            this.url = url;
+            this.headers = headers == null ? new HashMap<>() : headers;
+        }
+    }
+
+    public static boolean isT4Mode() {
+        return MODE_T4.equals(Prefers.getString(KEY_MODE, MODE_LX));
+    }
+
+    public static void setLxMode() {
+        Prefers.put(KEY_MODE, MODE_LX);
+    }
+
+    public static void setT4Site(Site site) {
+        if (site == null) return;
+        Prefers.put(KEY_MODE, MODE_T4);
+        Prefers.put(KEY_SITE_KEY, site.getKey());
+        Prefers.put(KEY_SITE_NAME, site.getName());
+    }
+
+    public static String siteKey() {
+        return Prefers.getString(KEY_SITE_KEY, "");
+    }
+
+    public static String siteName() {
+        return Prefers.getString(KEY_SITE_NAME, "");
+    }
+
+    /** 当前选中的 T4 站点（配置里已删则返回空 Site）。 */
+    public static Site currentSite() {
+        return VodConfig.get().getSite(siteKey());
+    }
+
+    /**
+     * 数据源弹窗里展示的站点：名字含音乐/电台/舞曲/听/音频的优先，
+     * 没有匹配时列全部站点。隐藏站点不展示。
+     */
+    public static List<Site> audioSites() {
+        List<Site> all = new ArrayList<>();
+        List<Site> matched = new ArrayList<>();
+        for (Site site : VodConfig.get().getSites()) {
+            if (site == null || site.isEmpty() || site.isHide()) continue;
+            all.add(site);
+            if (isAudioSite(site)) matched.add(site);
+        }
+        return matched.isEmpty() ? all : matched;
+    }
+
+    public static boolean isAudioSite(Site site) {
+        String name = site == null ? "" : site.getName();
+        if (TextUtils.isEmpty(name)) return false;
+        for (String keyword : AUDIO_KEYWORDS) if (name.contains(keyword)) return true;
+        return false;
+    }
+
+    /** 站点类型标注：T4 / 脚本站 / T1 等。 */
+    public static String typeLabel(Site site) {
+        int type = site == null || site.getType() == null ? 0 : site.getType();
+        if (type == 4) return "T4 站点";
+        if (type == 3) return "脚本站";
+        return "T" + type + " 站点";
+    }
+
+    /**
+     * 解析 T4 歌曲播放地址。必须在后台线程调用：
+     * playerContent 是网络请求，parse=1/jx 时还要等主线程 ParseJob 回调。
+     */
+    public static Resolved resolve(MusicTrack track) throws IOException {
+        if (track == null || !track.isT4()) throw new IOException("不是 T4 歌曲");
+        Result result;
+        try {
+            result = SiteApi.playerContent(track.t4SiteKey, track.t4Flag == null ? "" : track.t4Flag, track.t4EpisodeUrl);
+        } catch (Exception e) {
+            throw new IOException("站点解析失败：" + messageOf(e));
+        }
+        if (result == null || TextUtils.isEmpty(result.getRealUrl())) {
+            throw new IOException("站点解析失败：没有返回播放地址");
+        }
+        if (result.getDrm() != null) throw new IOException("该歌曲带 DRM，无法播放");
+        if (result.needParse() || result.shouldUseParse()) {
+            Resolved parsed = parseWithJob(result);
+            if (parsed != null && !TextUtils.isEmpty(parsed.url)) return parsed;
+            // 解析失败兜底：站点给的本身是 http 直链就直接用。
+            String realUrl = result.getRealUrl();
+            if (realUrl.startsWith("http://") || realUrl.startsWith("https://")) {
+                return new Resolved(realUrl, result.getHeader());
+            }
+            throw new IOException("播放地址解析失败，请换一首或换线路");
+        }
+        String url = result.getUrl().v();
+        if (TextUtils.isEmpty(url)) url = result.getRealUrl();
+        if (TextUtils.isEmpty(url)) throw new IOException("站点解析失败：没有返回播放地址");
+        return new Resolved(url, result.getHeader());
+    }
+
+    /** 与 BatchDownloadResolver 同款：后台线程等 ParseJob 在主线程回调。 */
+    private static Resolved parseWithJob(Result result) {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<Resolved> resolved = new AtomicReference<>();
+        ParseJob job = ParseJob.create(new ParseCallback() {
+            @Override
+            public void onParseSuccess(Map<String, String> headers, String url, String from) {
+                if (!TextUtils.isEmpty(url)) resolved.set(new Resolved(url, headers));
+                latch.countDown();
+            }
+
+            @Override
+            public void onParseError() {
+                latch.countDown();
+            }
+        });
+        job.start(result, result.shouldUseParse());
+        try {
+            latch.await(PARSE_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            job.stop();
+        }
+        return resolved.get();
+    }
+
+    private static String messageOf(Exception e) {
+        String message = e == null ? "" : e.getMessage();
+        return TextUtils.isEmpty(message) ? "网络异常" : message;
+    }
+}

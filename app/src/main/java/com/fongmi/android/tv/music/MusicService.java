@@ -28,7 +28,11 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
 
 import com.fongmi.android.tv.R;
@@ -36,6 +40,9 @@ import com.fongmi.android.tv.impl.CustomTarget;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Task;
+import com.github.catvod.net.OkHttp;
+
+import java.util.Map;
 
 /** 后台音乐前台服务；播放时才通过当前洛雪音源解析地址。 */
 public class MusicService extends Service implements Player.Listener, AudioManager.OnAudioFocusChangeListener {
@@ -196,15 +203,18 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         startForegroundNotification();
         Task.execute(() -> {
             try {
-                String url = LxHost.resolve(track);
+                // T4 歌曲走站点 playerContent 解析（可能带请求头），其余走洛雪音源。
+                MusicT4.Resolved resolved = track.isT4()
+                        ? MusicT4.resolve(track)
+                        : new MusicT4.Resolved(LxHost.resolve(track), null);
                 handler.post(() -> {
                     if (token != generation || player == null) return;
                     if (!requestFocus()) {
                         MusicPlayer.update(false, false, 0, track.durationMs, "无法获取音频焦点");
                         return;
                     }
-                    player.setMediaItem(new MediaItem.Builder()
-                            .setUri(url)
+                    MediaItem mediaItem = new MediaItem.Builder()
+                            .setUri(resolved.url)
                             .setMediaId(track.id)
                             .setMediaMetadata(new MediaMetadata.Builder()
                                     .setTitle(track.name)
@@ -212,7 +222,13 @@ public class MusicService extends Service implements Player.Listener, AudioManag
                                     .setAlbumTitle(track.album)
                                     .setArtworkUri(track.cover == null || track.cover.isEmpty() ? null : Uri.parse(track.cover))
                                     .build())
-                            .build());
+                            .build();
+                    if (resolved.headers.isEmpty()) {
+                        player.setMediaItem(mediaItem);
+                    } else {
+                        player.setMediaSource(new DefaultMediaSourceFactory(dataSourceFactory(resolved.headers))
+                                .createMediaSource(mediaItem));
+                    }
                     player.prepare();
                     player.setPlaybackSpeed(MusicPlayer.speed());
                     player.play();
@@ -227,6 +243,13 @@ public class MusicService extends Service implements Player.Listener, AudioManag
                 });
             }
         });
+    }
+
+    /** 带请求头的数据源（T4 站点直链常要 Referer/UA），本地/文件地址走默认数据源兜底。 */
+    private DataSource.Factory dataSourceFactory(Map<String, String> headers) {
+        OkHttpDataSource.Factory http = new OkHttpDataSource.Factory(OkHttp.player());
+        http.setDefaultRequestProperties(headers);
+        return new DefaultDataSource.Factory(this, http);
     }
 
     private void pause() {

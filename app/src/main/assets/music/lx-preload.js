@@ -72,9 +72,11 @@
 
   globalThis.window = globalThis;
   globalThis.self = globalThis;
+  // QuickJS 自带 console 方法会抛错（"you should be set a stdout of platform..."），
+  // 必须无条件覆盖，不能只补缺失的方法，否则聚合等音源一调用 console 就加载失败。
   globalThis.console = globalThis.console || {};
   ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
-    if (!globalThis.console[level]) globalThis.console[level] = function () {
+    globalThis.console[level] = function () {
       var parts = [];
       for (var i = 0; i < arguments.length; i++) {
         try { parts.push(typeof arguments[i] === 'string' ? arguments[i] : JSON.stringify(arguments[i])); }

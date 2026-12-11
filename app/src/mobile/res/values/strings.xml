@@ -157,4 +157,11 @@
     <string name="music_clear_recent">清空最近播放</string>
     <string name="music_favorites_empty">还没有收藏的歌曲</string>
     <string name="music_recent_empty">还没有播放记录</string>
+    <string name="music_t4_title">T4 音乐</string>
+    <string name="music_t4_section">T4 站点（订阅音频源）</string>
+    <string name="music_lx_section">洛雪音源</string>
+    <string name="music_t4_no_site">订阅配置里没有可用站点，请先导入站点配置</string>
+    <string name="music_t4_search_hint">搜索歌单、歌曲…</string>
+    <string name="music_t4_load_failed">加载失败：%1$s</string>
+    <string name="music_t4_search_failed">搜索失败：%1$s</string>
 </resources>
