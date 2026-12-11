@@ -18,7 +18,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -778,7 +777,9 @@ public final class FileDownloadEngine {
 
     private static void writeTextAtomic(File target, String text) throws IOException {
         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
-        Files.write(tmp.toPath(), text.getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
         if (target.exists()) target.delete();
         if (!tmp.renameTo(target)) throw new IOException("无法生成本地播放列表");
     }

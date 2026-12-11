@@ -2,6 +2,7 @@ package com.fongmi.android.tv.bean;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.Ignore;
 import androidx.room.Index;
@@ -85,6 +86,7 @@ public class Download implements Diffable<Download> {
     @SerializedName("failureReason")
     private String failureReason;
     /** 下载百分比 0~100，未知为 -1。本地文件引擎按分片数/字节写回，列表优先显示它。 */
+    @ColumnInfo(defaultValue = "-1")
     @SerializedName("percent")
     private int percent = -1;
 

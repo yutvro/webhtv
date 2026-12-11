@@ -394,10 +394,10 @@ public final class DownloadCenter {
         if (isDash(item)) OfflineDownloadManager.pause(downloadId);
         else FileDownloadEngine.pause(downloadId);
         Task.executeSerial(() -> {
-            Download item = Download.find(downloadId);
-            if (item != null && item.isActive()) {
-                item.setStatus(Download.PAUSED);
-                item.save();
+            Download row = Download.find(downloadId);
+            if (row != null && row.isActive()) {
+                row.setStatus(Download.PAUSED);
+                row.save();
             }
         });
     }
