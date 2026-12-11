@@ -1,0 +1,550 @@
+package com.fongmi.android.tv.music;
+
+import android.text.TextUtils;
+import android.util.Base64;
+import android.util.Log;
+
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.github.catvod.net.OkHttp;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.FormBody;
+import okhttp3.Headers;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+/**
+ * 洛雪音源宿主：在独立 QuickJS 上下文中运行用户导入的脚本。
+ * 通过反射适配 webhtv 现有 QuickJS 封装，避免触碰 JS 视频爬虫路径。
+ */
+public final class LxHost {
+
+    private static final String TAG = "LxHost";
+    private static final Object LOCK = new Object();
+    private static final ScheduledExecutorService TIMERS = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "lx-timers");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private static Object context;
+    private static String loadedSourceId;
+    private static JsonObject inited;
+    private static final Map<Integer, Call> calls = new ConcurrentHashMap<>();
+    private static final Map<Integer, ScheduledFuture<?>> timers = new ConcurrentHashMap<>();
+    private static final Map<Integer, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
+    private static int nextDispatchId;
+
+    private LxHost() {
+    }
+
+    public static void reset() {
+        synchronized (LOCK) {
+            closeLocked();
+        }
+    }
+
+    public static String resolve(MusicTrack track) throws IOException {
+        if (track == null || TextUtils.isEmpty(track.id)) throw new IOException("歌曲信息无效");
+        MusicSource source = MusicSourceManager.getActive();
+        if (source == null) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        ensureLoaded(source);
+        List<String> qualities = qualities();
+        if (qualities.isEmpty()) throw new IOException("当前音源不支持网易云或未声明可用音质");
+        IOException last = null;
+        for (String quality : qualities) {
+            try {
+                String url = dispatch(track, quality);
+                if (url.startsWith("http://") || url.startsWith("https://")) return url;
+                last = new IOException("音源返回了无效的播放地址");
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last == null ? new IOException("音源解析失败") : new IOException("音源解析失败：" + last.getMessage(), last);
+    }
+
+    private static void ensureLoaded(MusicSource source) throws IOException {
+        synchronized (LOCK) {
+            if (context != null && source.id.equals(loadedSourceId) && inited != null) return;
+            closeLocked();
+            String script = MusicSourceManager.readScript(source);
+            try {
+                context = createContext();
+                bindHostFunctions(context);
+                evaluate(context, readPreload(), "lx-preload.js");
+                evaluate(context, script, source.fileName);
+                if (inited == null) throw new IOException("音源未完成初始化，可能已失效");
+                JsonObject sources = object(inited, "sources");
+                if (sources == null || !sources.has("wy")) throw new IOException("当前音源不支持网易云，请切换音源");
+                loadedSourceId = source.id;
+            } catch (IOException e) {
+                closeLocked();
+                throw e;
+            } catch (Throwable e) {
+                closeLocked();
+                throw new IOException("音源加载失败：" + message(e), e);
+            }
+        }
+    }
+
+    private static String dispatch(MusicTrack track, String quality) throws IOException {
+        int id;
+        CompletableFuture<String> future = new CompletableFuture<>();
+        synchronized (LOCK) {
+            id = ++nextDispatchId;
+            pending.put(id, future);
+            JsonObject payload = new JsonObject();
+            payload.addProperty("source", "wy");
+            payload.addProperty("action", "musicUrl");
+            JsonObject info = new JsonObject();
+            info.addProperty("type", quality);
+            info.add("musicInfo", musicInfo(track));
+            payload.add("info", info);
+            try {
+                evaluate(context, "__lxDispatch(" + id + "," + quote(payload.toString()) + ")", "lx-dispatch.js");
+            } catch (Throwable e) {
+                pending.remove(id);
+                throw new IOException(message(e), e);
+            }
+        }
+        try {
+            String result = future.get(25, TimeUnit.SECONDS);
+            JsonElement element = JsonParser.parseString(result);
+            if (element.isJsonPrimitive()) return element.getAsString();
+            if (element.isJsonObject()) {
+                JsonObject object = element.getAsJsonObject();
+                String url = string(object, "url");
+                if (!url.isEmpty()) return url;
+            }
+            throw new IOException("音源没有返回播放地址");
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(message(e), e);
+        } finally {
+            pending.remove(id);
+        }
+    }
+
+    private static JsonObject musicInfo(MusicTrack track) {
+        JsonObject info = new JsonObject();
+        info.addProperty("name", track.name);
+        info.addProperty("singer", track.singer);
+        info.addProperty("source", "wy");
+        info.addProperty("songmid", track.id);
+        info.addProperty("id", track.id);
+        info.addProperty("img", track.cover);
+        info.addProperty("albumName", track.album);
+        info.addProperty("albumId", track.albumId);
+        info.addProperty("interval", formatDuration(track.durationMs));
+        JsonArray types = new JsonArray();
+        JsonObject typeMap = new JsonObject();
+        for (String quality : Arrays.asList("128k", "320k", "flac", "flac24bit")) {
+            JsonObject item = new JsonObject();
+            item.addProperty("type", quality);
+            item.addProperty("size", "");
+            types.add(item);
+            typeMap.add(quality, item.deepCopy());
+        }
+        info.add("types", types);
+        info.add("_types", typeMap);
+        info.add("typeUrl", new JsonObject());
+        return info;
+    }
+
+    private static List<String> qualities() {
+        List<String> declared = new ArrayList<>();
+        synchronized (LOCK) {
+            JsonObject sources = object(inited, "sources");
+            JsonObject wy = object(sources, "wy");
+            JsonArray array = wy == null ? null : array(wy, "qualitys");
+            if (array == null && wy != null) array = array(wy, "qualities");
+            if (array != null) for (JsonElement element : array) declared.add(element.getAsString());
+        }
+        List<String> preferred = Arrays.asList("320k", "flac", "128k", "flac24bit");
+        List<String> result = new ArrayList<>();
+        for (String quality : preferred) if (declared.contains(quality)) result.add(quality);
+        for (String quality : declared) if (!result.contains(quality)) result.add(quality);
+        return result;
+    }
+
+    private static Object createContext() throws Exception {
+        initNative();
+        Class<?> contextClass = findClass("com.whl.quickjs.wrapper.QuickJSContext", "com.fongmi.quickjs.QuickJSContext");
+        Method create = contextClass.getMethod("create");
+        return create.invoke(null);
+    }
+
+    private static void initNative() {
+        for (String name : Arrays.asList("com.whl.quickjs.android.QuickJSLoader", "com.fongmi.quickjs.QuickJSLoader")) {
+            try {
+                Class.forName(name).getMethod("init").invoke(null);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Class<?> findClass(String... names) throws ClassNotFoundException {
+        for (String name : names) {
+            try {
+                return Class.forName(name);
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        throw new ClassNotFoundException("QuickJS 上下文不可用");
+    }
+
+    private static void bindHostFunctions(Object ctx) throws Exception {
+        Object global = invoke(ctx, "getGlobalObject");
+        Class<?> functionClass = findClass("com.whl.quickjs.wrapper.JSCallFunction", "com.fongmi.quickjs.JSCallFunction");
+        bind(global, functionClass, "__lxSend", args -> {
+            onSend(stringArg(args, 0), stringArg(args, 1));
+            return null;
+        });
+        bind(global, functionClass, "__lxRequest", args -> {
+            request(intArg(args, 0), stringArg(args, 1), stringArg(args, 2));
+            return null;
+        });
+        bind(global, functionClass, "__lxCancelRequest", args -> {
+            Call call = calls.remove(intArg(args, 0));
+            if (call != null) call.cancel();
+            return null;
+        });
+        bind(global, functionClass, "__lxResolve", args -> {
+            CompletableFuture<String> future = pending.remove(intArg(args, 0));
+            if (future != null) future.complete(stringArg(args, 1));
+            return null;
+        });
+        bind(global, functionClass, "__lxReject", args -> {
+            CompletableFuture<String> future = pending.remove(intArg(args, 0));
+            if (future != null) future.completeExceptionally(new IOException(stringArg(args, 1)));
+            return null;
+        });
+        bind(global, functionClass, "__lxLog", args -> {
+            Log.i(TAG, stringArg(args, 0) + ": " + stringArg(args, 1));
+            return null;
+        });
+        bind(global, functionClass, "__lxSetTimeout", args -> {
+            setTimer(intArg(args, 0), longArg(args, 1), booleanArg(args, 2));
+            return null;
+        });
+        bind(global, functionClass, "__lxClearTimeout", args -> {
+            ScheduledFuture<?> future = timers.remove(intArg(args, 0));
+            if (future != null) future.cancel(false);
+            return null;
+        });
+        bind(global, functionClass, "__lxMd5", args -> md5(stringArg(args, 0)));
+        bind(global, functionClass, "__lxAes", args -> aes(booleanArg(args, 0), stringArg(args, 1), stringArg(args, 2), stringArg(args, 3), stringArg(args, 4)));
+        bind(global, functionClass, "__lxRandomBytes", args -> {
+            byte[] bytes = new byte[Math.max(0, Math.min(4096, intArg(args, 0)))];
+            new SecureRandom().nextBytes(bytes);
+            return Base64.encodeToString(bytes, Base64.NO_WRAP);
+        });
+    }
+
+    private interface HostFunction {
+        Object call(Object[] args) throws Exception;
+    }
+
+    private static void bind(Object global, Class<?> functionClass, String name, HostFunction function) throws Exception {
+        InvocationHandler handler = (proxy, method, args) -> {
+            if ("call".equals(method.getName())) {
+                Object[] values = args != null && args.length == 1 && args[0] instanceof Object[] ? (Object[]) args[0] : args;
+                return function.call(values == null ? new Object[0] : values);
+            }
+            if ("toString".equals(method.getName())) return name;
+            if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+            if ("equals".equals(method.getName())) return proxy == (args == null ? null : args[0]);
+            return null;
+        };
+        Object callback = Proxy.newProxyInstance(functionClass.getClassLoader(), new Class<?>[]{functionClass}, handler);
+        Method setter = null;
+        for (Method method : global.getClass().getMethods()) {
+            if ("setProperty".equals(method.getName()) && method.getParameterCount() == 2 && method.getParameterTypes()[1].isAssignableFrom(functionClass)) {
+                setter = method;
+                break;
+            }
+        }
+        if (setter == null) throw new NoSuchMethodException("QuickJS 全局函数绑定不可用");
+        setter.invoke(global, name, callback);
+    }
+
+    private static void onSend(String event, String json) {
+        if (!"inited".equals(event)) return;
+        try {
+            inited = JsonParser.parseString(json).getAsJsonObject();
+        } catch (Exception e) {
+            inited = null;
+        }
+    }
+
+    private static void request(int id, String url, String optionsJson) {
+        try {
+            JsonObject options = TextUtils.isEmpty(optionsJson) ? new JsonObject() : JsonParser.parseString(optionsJson).getAsJsonObject();
+            String method = string(options, "method");
+            if (method.isEmpty()) method = "GET";
+            Request.Builder builder = new Request.Builder().url(url);
+            JsonObject headers = object(options, "headers");
+            if (headers != null) {
+                for (Map.Entry<String, JsonElement> entry : headers.entrySet()) {
+                    if (!entry.getValue().isJsonNull()) builder.header(entry.getKey(), entry.getValue().getAsString());
+                }
+            }
+            RequestBody body = requestBody(options);
+            if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
+                builder.method(method.toUpperCase(Locale.ROOT), body == null ? RequestBody.create(new byte[0]) : body);
+            } else if (!"GET".equalsIgnoreCase(method)) {
+                builder.method(method.toUpperCase(Locale.ROOT), body);
+            }
+            long timeout = longValue(options, "timeout");
+            Call call = OkHttp.client(timeout > 0 ? timeout : 20000).newCall(builder.build());
+            calls.put(id, call);
+            call.enqueue(new Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    calls.remove(id);
+                    requestDone(id, e.getMessage(), null);
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    calls.remove(id);
+                    String text = response.body() == null ? "" : response.body().string();
+                    JsonObject result = new JsonObject();
+                    result.addProperty("statusCode", response.code());
+                    result.addProperty("statusMessage", response.message());
+                    JsonObject responseHeaders = new JsonObject();
+                    Headers headers = response.headers();
+                    for (int i = 0; i < headers.size(); i++) responseHeaders.addProperty(headers.name(i).toLowerCase(Locale.ROOT), headers.value(i));
+                    result.add("headers", responseHeaders);
+                    try {
+                        result.add("body", JsonParser.parseString(text));
+                    } catch (Exception e) {
+                        result.addProperty("body", text);
+                    }
+                    requestDone(id, null, result.toString());
+                }
+            });
+        } catch (Exception e) {
+            requestDone(id, e.getMessage(), null);
+        }
+    }
+
+    private static RequestBody requestBody(JsonObject options) {
+        JsonElement form = options.get("form");
+        if (form != null && form.isJsonObject()) {
+            FormBody.Builder builder = new FormBody.Builder();
+            for (Map.Entry<String, JsonElement> entry : form.getAsJsonObject().entrySet()) builder.add(entry.getKey(), entry.getValue().getAsString());
+            return builder.build();
+        }
+        JsonElement body = options.get("body");
+        if (body == null || body.isJsonNull()) return null;
+        String contentType = "application/json; charset=utf-8";
+        JsonObject headers = object(options, "headers");
+        if (headers != null) {
+            for (Map.Entry<String, JsonElement> entry : headers.entrySet()) {
+                if ("content-type".equalsIgnoreCase(entry.getKey())) contentType = entry.getValue().getAsString();
+            }
+        }
+        String text = body.isJsonPrimitive() ? body.getAsString() : body.toString();
+        return RequestBody.create(text, MediaType.parse(contentType));
+    }
+
+    private static void requestDone(int id, String error, String responseJson) {
+        synchronized (LOCK) {
+            if (context == null) return;
+            try {
+                evaluate(context, "__lxRequestDone(" + id + "," + quote(error == null ? "" : error) + "," + quote(responseJson == null ? "null" : responseJson) + ")", "lx-request.js");
+            } catch (Throwable e) {
+                Log.w(TAG, "音源网络回调失败", e);
+            }
+        }
+    }
+
+    private static void setTimer(int id, long delay, boolean repeat) {
+        ScheduledFuture<?> old = timers.remove(id);
+        if (old != null) old.cancel(false);
+        Runnable task = () -> {
+            synchronized (LOCK) {
+                if (context == null) return;
+                try {
+                    evaluate(context, "__lxFireTimer(" + id + ")", "lx-timer.js");
+                } catch (Throwable e) {
+                    Log.w(TAG, "音源定时器失败", e);
+                }
+            }
+            if (!repeat) timers.remove(id);
+        };
+        ScheduledFuture<?> future = repeat ? TIMERS.scheduleAtFixedRate(task, delay, Math.max(1, delay), TimeUnit.MILLISECONDS) : TIMERS.schedule(task, delay, TimeUnit.MILLISECONDS);
+        timers.put(id, future);
+    }
+
+    private static Object evaluate(Object ctx, String script, String name) throws Exception {
+        try {
+            Method method = ctx.getClass().getMethod("evaluate", String.class, String.class);
+            return method.invoke(ctx, script, name);
+        } catch (NoSuchMethodException e) {
+            Method method = ctx.getClass().getMethod("evaluate", String.class);
+            return method.invoke(ctx, script);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException(cause.getMessage(), cause);
+        }
+    }
+
+    private static Object invoke(Object target, String name) throws Exception {
+        try {
+            return target.getClass().getMethod(name).invoke(target);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException(cause.getMessage(), cause);
+        }
+    }
+
+    private static void closeLocked() {
+        for (Call call : calls.values()) call.cancel();
+        calls.clear();
+        for (ScheduledFuture<?> future : timers.values()) future.cancel(false);
+        timers.clear();
+        for (CompletableFuture<String> future : pending.values()) future.completeExceptionally(new IOException("音源已切换"));
+        pending.clear();
+        if (context != null) {
+            try {
+                invoke(context, "destroy");
+            } catch (Throwable ignored) {
+                try {
+                    invoke(context, "close");
+                } catch (Throwable ignoredAgain) {
+                }
+            }
+        }
+        context = null;
+        loadedSourceId = null;
+        inited = null;
+    }
+
+    private static String readPreload() throws IOException {
+        try (InputStream input = App.get().getAssets().open("music/lx-preload.js")) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            return output.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
+    private static String md5(String text) throws Exception {
+        byte[] digest = MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.UTF_8));
+        StringBuilder builder = new StringBuilder();
+        for (byte value : digest) builder.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        return builder.toString();
+    }
+
+    private static String aes(boolean encrypt, String dataBase64, String mode, String keyBase64, String ivBase64) throws Exception {
+        byte[] data = Base64.decode(dataBase64, Base64.DEFAULT);
+        byte[] key = Base64.decode(keyBase64, Base64.DEFAULT);
+        byte[] iv = TextUtils.isEmpty(ivBase64) ? new byte[0] : Base64.decode(ivBase64, Base64.DEFAULT);
+        boolean cbc = mode != null && mode.toLowerCase(Locale.ROOT).contains("cbc");
+        Cipher cipher = Cipher.getInstance(cbc ? "AES/CBC/PKCS5Padding" : "AES/ECB/PKCS5Padding");
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        if (cbc) cipher.init(encrypt ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE, keySpec, new IvParameterSpec(iv));
+        else cipher.init(encrypt ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE, keySpec);
+        return Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP);
+    }
+
+    private static String quote(String text) {
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r") + "'";
+    }
+
+    private static String formatDuration(long durationMs) {
+        long seconds = Math.max(0, durationMs / 1000);
+        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private static JsonObject object(JsonObject parent, String key) {
+        if (parent == null) return null;
+        JsonElement element = parent.get(key);
+        return element != null && element.isJsonObject() ? element.getAsJsonObject() : null;
+    }
+
+    private static JsonArray array(JsonObject parent, String key) {
+        if (parent == null) return null;
+        JsonElement element = parent.get(key);
+        return element != null && element.isJsonArray() ? element.getAsJsonArray() : null;
+    }
+
+    private static String string(JsonObject object, String key) {
+        if (object == null) return "";
+        JsonElement element = object.get(key);
+        return element == null || element.isJsonNull() ? "" : element.getAsString();
+    }
+
+    private static long longValue(JsonObject object, String key) {
+        try {
+            JsonElement element = object == null ? null : object.get(key);
+            return element == null || element.isJsonNull() ? 0 : element.getAsLong();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static String stringArg(Object[] args, int index) {
+        return index < args.length && args[index] != null ? String.valueOf(args[index]) : "";
+    }
+
+    private static int intArg(Object[] args, int index) {
+        return index < args.length && args[index] instanceof Number ? ((Number) args[index]).intValue() : 0;
+    }
+
+    private static long longArg(Object[] args, int index) {
+        return index < args.length && args[index] instanceof Number ? ((Number) args[index]).longValue() : 0;
+    }
+
+    private static boolean booleanArg(Object[] args, int index) {
+        return index < args.length && args[index] instanceof Boolean && (Boolean) args[index];
+    }
+
+    private static String message(Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        return TextUtils.isEmpty(cause.getMessage()) ? cause.getClass().getSimpleName() : cause.getMessage();
+    }
+}

@@ -37,6 +37,7 @@ import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.FragmentStateManager;
+import com.fongmi.android.tv.ui.fragment.MusicFragment;
 import com.fongmi.android.tv.ui.fragment.SettingEnhanceFragment;
 import com.fongmi.android.tv.ui.fragment.SettingDanmakuFragment;
 import com.fongmi.android.tv.ui.fragment.SettingFragment;
@@ -97,6 +98,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mChrome = new WebHomeChromeController(this, mBinding, this, savedInstanceState, WebHomeChromeStartup.restore(mStartupConfig));
         mBinding.getRoot().addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> checkWindowShape(right - left, bottom - top));
         mBinding.navigation.setOnItemSelectedListener(this);
+        mBinding.navigation.getMenu().findItem(R.id.music).setVisible(true);
         PermissionUtil.requestFile(this, allGranted -> PermissionUtil.requestNotify(this));
         initFragment(savedInstanceState);
         initConfig();
@@ -144,6 +146,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             case 2 -> SettingPlayerFragment.newInstance();
             case 3 -> SettingEnhanceFragment.newInstance();
             case 4 -> SettingDanmakuFragment.newInstance();
+            case 5 -> MusicFragment.newInstance();
             default -> null;
         });
         if (savedInstanceState == null) change(0);
@@ -192,6 +195,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.navigation.getMenu().findItem(R.id.vod).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.setting).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
+        mBinding.navigation.getMenu().findItem(R.id.music).setVisible(true);
         syncNavigationSelection();
     }
 
@@ -210,7 +214,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     public void change(int position) {
         if (position != 3) returnVodFromEnhance = false;
         setNavigationVisible(true);
-        if (position < 2) selectNavigation(position);
+        if (position < 2 || position == 5) selectNavigation(position);
         else changeFragment(position);
     }
 
@@ -258,19 +262,20 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         returnVodFromEnhance = false;
         setNavigationVisible(true);
         if (item.getItemId() == R.id.setting) return changeFragment(1);
+        if (item.getItemId() == R.id.music) return changeFragment(5);
         if (item.getItemId() == R.id.vod) return changeFragment(0);
         if (item.getItemId() == R.id.live) return openLive();
         return false;
     }
 
     private void selectNavigation(int position) {
-        int itemId = position == 0 ? R.id.vod : R.id.setting;
+        int itemId = position == 0 ? R.id.vod : position == 5 ? R.id.music : R.id.setting;
         if (mBinding.navigation.getSelectedItemId() == itemId) changeFragment(position);
         else mBinding.navigation.setSelectedItemId(itemId);
     }
 
     private void syncNavigationSelection() {
-        int itemId = currentPosition == 0 ? R.id.vod : R.id.setting;
+        int itemId = currentPosition == 0 ? R.id.vod : currentPosition == 5 ? R.id.music : R.id.setting;
         if (mBinding.navigation.getSelectedItemId() == itemId) return;
         mBinding.navigation.setOnItemSelectedListener(null);
         mBinding.navigation.setSelectedItemId(itemId);

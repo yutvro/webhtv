@@ -123,4 +123,31 @@
         <item>标准</item>
     </string-array>
 
+
+    <!-- Music -->
+    <string name="nav_music">音乐</string>
+    <string name="music_title">音乐</string>
+    <string name="music_no_source">未导入音源</string>
+    <string name="music_search_hint">搜索歌曲、歌手…</string>
+    <string name="music_search">搜索</string>
+    <string name="music_playlists">歌单</string>
+    <string name="music_charts">榜单</string>
+    <string name="music_play_all">▶ 全部播放</string>
+    <string name="music_loading">正在加载…</string>
+    <string name="music_empty">这里什么都没有</string>
+    <string name="music_source_title">音乐音源</string>
+    <string name="music_source_import_url">通过链接导入</string>
+    <string name="music_source_import_file">选择音源文件</string>
+    <string name="music_source_url_hint">粘贴洛雪音源脚本链接</string>
+    <string name="music_source_importing">正在导入音源…</string>
+    <string name="music_source_imported">音源导入成功</string>
+    <string name="music_source_delete">删除音源</string>
+    <string name="music_source_current">当前音源：%1$s</string>
+    <string name="music_no_lyrics">暂无歌词</string>
+    <string name="music_queue">队列</string>
+    <string name="music_mode_sequence">顺序</string>
+    <string name="music_mode_shuffle">随机</string>
+    <string name="music_mode_repeat_one">单曲</string>
+    <string name="music_mode_repeat_all">循环</string>
+    <string name="music_track_count">%1$d 首</string>
 </resources>

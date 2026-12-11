@@ -1,0 +1,105 @@
+package com.fongmi.android.tv.ui.activity;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.View;
+
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.viewbinding.ViewBinding;
+
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.databinding.ActivityMusicPlaylistBinding;
+import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.api.MusicApi;
+import com.fongmi.android.tv.music.api.NeteaseApi;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
+import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.custom.MusicMiniBar;
+import com.fongmi.android.tv.utils.ImgUtil;
+import com.fongmi.android.tv.utils.Task;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class MusicPlaylistActivity extends BaseActivity {
+
+    private static final String EXTRA_ID = "id";
+    private static final String EXTRA_TITLE = "title";
+    private static final String EXTRA_COVER = "cover";
+    private static final String EXTRA_SUBTITLE = "subtitle";
+
+    private final MusicApi api = new NeteaseApi();
+    private ActivityMusicPlaylistBinding binding;
+    private MusicTrackAdapter adapter;
+    private MusicMiniBar miniBar;
+    private List<MusicTrack> tracks = new ArrayList<>();
+
+    public static void start(Context context, String id, String title, String cover, String subtitle) {
+        Intent intent = new Intent(context, MusicPlaylistActivity.class);
+        intent.putExtra(EXTRA_ID, id);
+        intent.putExtra(EXTRA_TITLE, title);
+        intent.putExtra(EXTRA_COVER, cover);
+        intent.putExtra(EXTRA_SUBTITLE, subtitle);
+        context.startActivity(intent);
+    }
+
+    @Override
+    protected ViewBinding getBinding() {
+        return binding = ActivityMusicPlaylistBinding.inflate(getLayoutInflater());
+    }
+
+    @Override
+    protected void initView(Bundle savedInstanceState) {
+        String title = getIntent().getStringExtra(EXTRA_TITLE);
+        String cover = getIntent().getStringExtra(EXTRA_COVER);
+        String subtitle = getIntent().getStringExtra(EXTRA_SUBTITLE);
+        binding.title.setText(title);
+        binding.subtitle.setText(subtitle);
+        ImgUtil.load(title, cover, binding.cover);
+        adapter = new MusicTrackAdapter((list, position) -> MusicPlayer.play(list, position));
+        binding.recycler.setLayoutManager(new LinearLayoutManager(this));
+        binding.recycler.setAdapter(adapter);
+        miniBar = new MusicMiniBar(binding.mini);
+        load();
+    }
+
+    @Override
+    protected void initEvent() {
+        binding.playAll.setOnClickListener(view -> {
+            if (!tracks.isEmpty()) MusicPlayer.play(tracks, 0);
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (miniBar != null) miniBar.release();
+        super.onDestroy();
+    }
+
+    private void load() {
+        String id = getIntent().getStringExtra(EXTRA_ID);
+        setStatus(getString(R.string.music_loading));
+        Task.execute(() -> {
+            try {
+                List<MusicTrack> result = api.playlistTracks(id);
+                App.post(() -> {
+                    tracks = result;
+                    adapter.setItems(result);
+                    binding.subtitle.setText(getString(R.string.music_track_count, result.size()));
+                    setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
+                });
+            } catch (Exception e) {
+                App.post(() -> setStatus("歌曲加载失败：" + e.getMessage()));
+            }
+        });
+    }
+
+    private void setStatus(String text) {
+        binding.status.setText(text);
+        binding.status.setVisibility(TextUtils.isEmpty(text) ? View.GONE : View.VISIBLE);
+    }
+}

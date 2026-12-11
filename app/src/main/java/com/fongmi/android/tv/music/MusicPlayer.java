@@ -1,0 +1,211 @@
+package com.fongmi.android.tv.music;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.github.catvod.utils.Prefers;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** 音乐播放队列与状态；实际解码由 MusicService 内的独立 ExoPlayer 完成。 */
+public final class MusicPlayer {
+
+    public interface Listener {
+        void onMusicStateChanged();
+    }
+
+    public enum Mode {
+        SEQUENCE("顺序播放"),
+        SHUFFLE("随机播放"),
+        REPEAT_ONE("单曲循环"),
+        REPEAT_ALL("列表循环");
+
+        public final String label;
+
+        Mode(String label) {
+            this.label = label;
+        }
+    }
+
+    private static final String KEY_MODE = "music_play_mode";
+    private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private static List<MusicTrack> queue = new ArrayList<>();
+    private static int index = -1;
+    private static boolean playing;
+    private static boolean loading;
+    private static long positionMs;
+    private static long durationMs;
+    private static String error = "";
+
+    private MusicPlayer() {
+    }
+
+    public static synchronized void play(List<MusicTrack> tracks, int startIndex) {
+        if (tracks == null || tracks.isEmpty()) return;
+        queue = new ArrayList<>(tracks);
+        index = Math.max(0, Math.min(startIndex, queue.size() - 1));
+        error = "";
+        loading = true;
+        playing = false;
+        positionMs = 0;
+        durationMs = current() == null ? 0 : current().durationMs;
+        notifyChanged();
+        send(MusicService.ACTION_PLAY);
+    }
+
+    public static void toggle() {
+        if (current() == null) return;
+        send(playing ? MusicService.ACTION_PAUSE : MusicService.ACTION_RESUME);
+    }
+
+    public static synchronized void next() {
+        advance(true);
+    }
+
+    public static synchronized void autoNext() {
+        advance(false);
+    }
+
+    private static synchronized void advance(boolean manual) {
+        if (queue.isEmpty()) return;
+        Mode mode = mode();
+        if (!manual && mode == Mode.REPEAT_ONE) {
+            // 单曲循环仍重新解析地址，避免签名地址过期后无法重播。
+        } else if (!manual && mode == Mode.SEQUENCE && index >= queue.size() - 1) {
+            update(false, false, durationMs, durationMs, "");
+            return;
+        } else if (mode == Mode.SHUFFLE && queue.size() > 1) {
+            int next;
+            do next = new Random().nextInt(queue.size()); while (next == index);
+            index = next;
+        } else {
+            index = (index + 1) % queue.size();
+        }
+        prepareTrackChange();
+        send(MusicService.ACTION_PLAY);
+    }
+
+    public static synchronized void playAt(int target) {
+        if (target < 0 || target >= queue.size()) return;
+        index = target;
+        prepareTrackChange();
+        send(MusicService.ACTION_PLAY);
+    }
+
+    public static Mode mode() {
+        String value = Prefers.getString(KEY_MODE, Mode.REPEAT_ALL.name());
+        try {
+            return Mode.valueOf(value);
+        } catch (Exception e) {
+            return Mode.REPEAT_ALL;
+        }
+    }
+
+    public static Mode cycleMode() {
+        Mode[] values = Mode.values();
+        Mode next = values[(mode().ordinal() + 1) % values.length];
+        Prefers.put(KEY_MODE, next.name());
+        notifyChanged();
+        return next;
+    }
+
+    public static synchronized void previous() {
+        if (queue.isEmpty()) return;
+        index = (index - 1 + queue.size()) % queue.size();
+        prepareTrackChange();
+        send(MusicService.ACTION_PLAY);
+    }
+
+    public static void seekTo(long position) {
+        Intent intent = intent(MusicService.ACTION_SEEK);
+        intent.putExtra(MusicService.EXTRA_POSITION, position);
+        start(intent);
+    }
+
+    public static synchronized MusicTrack current() {
+        return index >= 0 && index < queue.size() ? queue.get(index) : null;
+    }
+
+    public static synchronized List<MusicTrack> queue() {
+        return new ArrayList<>(queue);
+    }
+
+    public static synchronized int index() {
+        return index;
+    }
+
+    public static synchronized boolean isPlaying() {
+        return playing;
+    }
+
+    public static synchronized boolean isLoading() {
+        return loading;
+    }
+
+    public static synchronized long positionMs() {
+        return positionMs;
+    }
+
+    public static synchronized long durationMs() {
+        return durationMs;
+    }
+
+    public static synchronized String error() {
+        return error;
+    }
+
+    public static void addListener(Listener listener) {
+        if (listener != null && !listeners.contains(listener)) listeners.add(listener);
+    }
+
+    public static void removeListener(Listener listener) {
+        listeners.remove(listener);
+    }
+
+    static synchronized void update(boolean newPlaying, boolean newLoading, long newPosition, long newDuration, String newError) {
+        playing = newPlaying;
+        loading = newLoading;
+        positionMs = Math.max(0, newPosition);
+        if (newDuration > 0) durationMs = newDuration;
+        error = newError == null ? "" : newError;
+        notifyChanged();
+    }
+
+    private static void prepareTrackChange() {
+        error = "";
+        loading = true;
+        playing = false;
+        positionMs = 0;
+        durationMs = current() == null ? 0 : current().durationMs;
+        notifyChanged();
+    }
+
+    private static void send(String action) {
+        start(intent(action));
+    }
+
+    private static Intent intent(String action) {
+        Context context = App.get();
+        Intent intent = new Intent(context, MusicService.class);
+        intent.setAction(action);
+        return intent;
+    }
+
+    private static void start(Intent intent) {
+        Context context = App.get();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent);
+        else context.startService(intent);
+    }
+
+    private static void notifyChanged() {
+        App.post(() -> {
+            for (Listener listener : listeners) listener.onMusicStateChanged();
+        });
+    }
+}

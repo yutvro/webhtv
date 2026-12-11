@@ -1,0 +1,354 @@
+package com.fongmi.android.tv.music;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+import androidx.media3.common.AudioAttributes.Builder;
+import androidx.media3.common.C;
+import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.MediaSession;
+
+import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.impl.CustomTarget;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.utils.ImgUtil;
+import com.fongmi.android.tv.utils.Task;
+
+/** 后台音乐前台服务；播放时才通过当前洛雪音源解析地址。 */
+public class MusicService extends Service implements Player.Listener, AudioManager.OnAudioFocusChangeListener {
+
+    public static final String ACTION_PLAY = "com.fongmi.android.tv.music.PLAY";
+    public static final String ACTION_PAUSE = "com.fongmi.android.tv.music.PAUSE";
+    public static final String ACTION_RESUME = "com.fongmi.android.tv.music.RESUME";
+    public static final String ACTION_NEXT = "com.fongmi.android.tv.music.NEXT";
+    public static final String ACTION_PREVIOUS = "com.fongmi.android.tv.music.PREVIOUS";
+    public static final String ACTION_SEEK = "com.fongmi.android.tv.music.SEEK";
+    public static final String ACTION_STOP = "com.fongmi.android.tv.music.STOP";
+    public static final String EXTRA_POSITION = "position";
+
+    private static final String CHANNEL_ID = "music_playback";
+    private static final int NOTIFICATION_ID = 7311;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private ExoPlayer player;
+    private MediaSession mediaSession;
+    private Bitmap coverBitmap;
+    private String coverUrl = "";
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private boolean focusGranted;
+    private boolean resumeAfterFocus;
+    private int generation;
+
+    private final Runnable progress = new Runnable() {
+        @Override
+        public void run() {
+            publish();
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        player = new ExoPlayer.Builder(this).build();
+        player.setAudioAttributes(new Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(), false);
+        player.addListener(this);
+        mediaSession = new MediaSession.Builder(this, new ForwardingPlayer(player) {
+            @Override
+            public void seekToNext() {
+                MusicPlayer.next();
+            }
+
+            @Override
+            public void seekToPrevious() {
+                MusicPlayer.previous();
+            }
+
+            @Override
+            public Player.Commands getAvailableCommands() {
+                return super.getAvailableCommands().buildUpon()
+                        .add(Player.COMMAND_SEEK_TO_NEXT)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        .build();
+            }
+        }).build();
+        startForegroundNotification();
+        handler.post(progress);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForegroundNotification();
+        String action = intent == null ? ACTION_RESUME : intent.getAction();
+        if (ACTION_PLAY.equals(action)) playCurrent();
+        else if (ACTION_PAUSE.equals(action)) pause();
+        else if (ACTION_RESUME.equals(action)) resume();
+        else if (ACTION_NEXT.equals(action)) MusicPlayer.next();
+        else if (ACTION_PREVIOUS.equals(action)) MusicPlayer.previous();
+        else if (ACTION_SEEK.equals(action)) {
+            if (player != null) player.seekTo(Math.max(0, intent.getLongExtra(EXTRA_POSITION, 0)));
+            publish();
+        } else if (ACTION_STOP.equals(action)) {
+            stopPlayback();
+            stopSelf();
+        }
+        return START_STICKY;
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacks(progress);
+        generation++;
+        if (mediaSession != null) {
+            mediaSession.release();
+            mediaSession = null;
+        }
+        if (player != null) {
+            player.removeListener(this);
+            player.release();
+            player = null;
+        }
+        abandonFocus();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onPlaybackStateChanged(int state) {
+        if (state == Player.STATE_ENDED) MusicPlayer.autoNext();
+        else publish();
+    }
+
+    @Override
+    public void onIsPlayingChanged(boolean isPlaying) {
+        publish();
+        startForegroundNotification();
+    }
+
+    @Override
+    public void onPlayerError(PlaybackException error) {
+        MusicPlayer.update(false, false, position(), duration(), "播放失败：" + error.getMessage());
+        startForegroundNotification();
+    }
+
+    @Override
+    public void onAudioFocusChange(int focusChange) {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            resumeAfterFocus = player != null && player.isPlaying();
+            if (player != null) player.pause();
+        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            if (player != null) player.setVolume(0.3f);
+        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            if (player != null) {
+                player.setVolume(1f);
+                if (resumeAfterFocus) player.play();
+            }
+            resumeAfterFocus = false;
+        }
+        publish();
+    }
+
+    private void playCurrent() {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || player == null) return;
+        int token = ++generation;
+        player.stop();
+        player.clearMediaItems();
+        MusicPlayer.update(false, true, 0, track.durationMs, "");
+        startForegroundNotification();
+        Task.execute(() -> {
+            try {
+                String url = LxHost.resolve(track);
+                handler.post(() -> {
+                    if (token != generation || player == null) return;
+                    if (!requestFocus()) {
+                        MusicPlayer.update(false, false, 0, track.durationMs, "无法获取音频焦点");
+                        return;
+                    }
+                    player.setMediaItem(new MediaItem.Builder()
+                            .setUri(url)
+                            .setMediaId(track.id)
+                            .setMediaMetadata(new MediaMetadata.Builder()
+                                    .setTitle(track.name)
+                                    .setArtist(track.singer)
+                                    .setAlbumTitle(track.album)
+                                    .setArtworkUri(track.cover == null || track.cover.isEmpty() ? null : Uri.parse(track.cover))
+                                    .build())
+                            .build());
+                    player.prepare();
+                    player.play();
+                    publish();
+                    startForegroundNotification();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    if (token != generation) return;
+                    MusicPlayer.update(false, false, 0, track.durationMs, e.getMessage());
+                    startForegroundNotification();
+                });
+            }
+        });
+    }
+
+    private void pause() {
+        if (player != null) player.pause();
+        publish();
+        startForegroundNotification();
+    }
+
+    private void resume() {
+        if (player == null) return;
+        if (player.getMediaItemCount() == 0) {
+            playCurrent();
+            return;
+        }
+        if (requestFocus()) player.play();
+        publish();
+        startForegroundNotification();
+    }
+
+    private void stopPlayback() {
+        generation++;
+        if (player != null) player.stop();
+        MusicPlayer.update(false, false, position(), duration(), "");
+    }
+
+    private boolean requestFocus() {
+        if (audioManager == null) return true;
+        int result;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (focusRequest == null) {
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setOnAudioFocusChangeListener(this, handler)
+                        .build();
+            }
+            result = audioManager.requestAudioFocus(focusRequest);
+        } else {
+            result = audioManager.requestAudioFocus(this, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        }
+        focusGranted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return focusGranted;
+    }
+
+    private void abandonFocus() {
+        if (audioManager == null || !focusGranted) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
+        else audioManager.abandonAudioFocus(this);
+        focusGranted = false;
+    }
+
+    private void publish() {
+        if (player == null) return;
+        MusicPlayer.update(player.isPlaying(), player.getPlaybackState() == Player.STATE_BUFFERING, position(), duration(), MusicPlayer.error());
+    }
+
+    private long position() {
+        return player == null ? 0 : Math.max(0, player.getCurrentPosition());
+    }
+
+    private long duration() {
+        if (player == null) return MusicPlayer.durationMs();
+        long duration = player.getDuration();
+        return duration == C.TIME_UNSET || duration < 0 ? MusicPlayer.durationMs() : duration;
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null && manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "音乐播放", NotificationManager.IMPORTANCE_LOW));
+        }
+    }
+
+    private void startForegroundNotification() {
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        else startForeground(NOTIFICATION_ID, notification);
+    }
+
+    private Notification buildNotification() {
+        MusicTrack track = MusicPlayer.current();
+        loadCover(track);
+        String title = track == null ? "音乐" : track.name;
+        String text = track == null ? "准备播放" : track.subtitle();
+        boolean playing = player != null && player.isPlaying();
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setLargeIcon(coverBitmap)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .addAction(android.R.drawable.ic_media_previous, "上一首", actionIntent(ACTION_PREVIOUS, 1))
+                .addAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, playing ? "暂停" : "播放", actionIntent(playing ? ACTION_PAUSE : ACTION_RESUME, 2))
+                .addAction(android.R.drawable.ic_media_next, "下一首", actionIntent(ACTION_NEXT, 3))
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", actionIntent(ACTION_STOP, 4));
+        return builder.build();
+    }
+
+    private void loadCover(MusicTrack track) {
+        String url = track == null ? "" : track.cover;
+        if (url == null) url = "";
+        if (url.equals(coverUrl)) return;
+        coverUrl = url;
+        coverBitmap = null;
+        if (url.isEmpty()) return;
+        String expected = url;
+        ImgUtil.load(url, new CustomTarget<Bitmap>() {
+            @Override
+            public void onResourceReady(@androidx.annotation.NonNull Bitmap resource, @Nullable com.bumptech.glide.request.transition.Transition<? super Bitmap> transition) {
+                if (!expected.equals(coverUrl)) return;
+                coverBitmap = resource;
+                startForegroundNotification();
+            }
+
+            @Override
+            public void onLoadCleared(@Nullable Drawable placeholder) {
+            }
+        });
+    }
+
+    private PendingIntent actionIntent(String action, int requestCode) {
+        Intent intent = new Intent(this, MusicService.class).setAction(action);
+        return PendingIntent.getService(this, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+}
