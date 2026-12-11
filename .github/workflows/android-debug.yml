@@ -1,0 +1,70 @@
+name: Android Debug
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    name: Build debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Verify bundled MPV native assets
+        run: bash scripts/verify_mpv_native_assets.sh --require-elf
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Build debug APKs (arm64 only)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleMobileArm64_v8aDebug :app:assembleLeanbackArm64_v8aDebug --no-daemon
+
+      - name: Collect artifacts
+        run: |
+          rm -rf dist
+          mkdir -p dist
+          find app/build/outputs/apk -name "*.apk" -path "*debug*" | tee /tmp/apks.txt
+          cp $(cat /tmp/apks.txt) dist/
+          ls -lh dist/
+
+      - name: Upload mobile debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-mobile-debug-apk
+          path: dist/*mobile*.apk
+          if-no-files-found: error
+
+      - name: Upload leanback debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-leanback-debug-apk
+          path: dist/*leanback*.apk
+          if-no-files-found: error
