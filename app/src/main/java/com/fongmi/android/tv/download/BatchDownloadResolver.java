@@ -96,6 +96,14 @@ public final class BatchDownloadResolver {
         boolean hasDrm = result.getDrm() != null;
         if (hasDrm) return false;
         String format = result.getFormat();
+        // DASH（哔哩等）爬虫给的已经是可播清单（本地代理 MPD），不要再送 ParseJob 解析——
+        // 解析服务处理不了 MPD，必然失败并被记成“解析失败”。直接按清单入队，
+        // DashDownloader 会下清单 + 音视频分片。
+        if (DownloadEligibility.isDash(result.getRealUrl(), format)) {
+            String resolvedUrl = result.getUrl().v();
+            if (TextUtils.isEmpty(resolvedUrl)) resolvedUrl = result.getRealUrl();
+            return enqueueResolved(context, history, episode, resolvedUrl, result.getHeader(), format);
+        }
         if (result.needParse() || result.shouldUseParse()) {
             Resolved resolved = parseWithJob(result);
             if (resolved == null) {

@@ -187,7 +187,12 @@ public final class OfflineDownloadManager {
         String resolvedUrl = item.getResolvedUrl();
         String mimeType = item.getMimeType();
         DownloadRequest.Builder builder = new DownloadRequest.Builder(item.getId(), Uri.parse(resolvedUrl));
-        if (DownloadEligibility.isHls(resolvedUrl, mimeType)) {
+        if (DownloadEligibility.isDash(resolvedUrl, mimeType)) {
+            builder.setMimeType(MimeTypes.APPLICATION_MPD);
+            // 同 HLS：customCacheKey 必须为 null，清单按 resolvedUrl、分片按各自 URI 索引；
+            // 离线播放用同一 resolvedUrl 请求清单，才能命中下载缓存（哔哩代理清单地址
+            // 带 player_ts 时间戳，靠 Room 里存的原样地址对齐，不要改写）。
+        } else if (DownloadEligibility.isHls(resolvedUrl, mimeType)) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8);
             // 注意：DownloadRequest 文档要求 HLS / DASH / SmoothStreaming 的 customCacheKey 必须为 null，
             // 分片按各自 URI 索引；只有 progressive 下载才用 resolvedUrl 做缓存键。

@@ -78,6 +78,19 @@ public final class DownloadCenter {
         return Download.findDone(historyKey, episodeUrl);
     }
 
+    /**
+     * 离线播放要恢复到 Result.format 的清单 mime（DASH / HLS），非清单返回 null。
+     * 清单地址可能不带扩展名（哔哩本地代理 MPD），Exo 靠 format 选 DashMediaSource /
+     * HlsMediaSource，只靠地址推断会误判成 progressive。
+     */
+    @Nullable
+    public static String offlineFormat(Download download) {
+        if (download == null) return null;
+        if (DownloadEligibility.isDash(download.getResolvedUrl(), download.getMimeType())) return "application/dash+xml";
+        if (DownloadEligibility.isHls(download.getResolvedUrl(), download.getMimeType())) return "application/vnd.apple.mpegurl";
+        return null;
+    }
+
     public static boolean isDownloaded(String historyKey, String episodeUrl) {
         return Download.isDownloaded(historyKey, episodeUrl);
     }
@@ -162,7 +175,9 @@ public final class DownloadCenter {
         item.setEpisodeUrl(episodeUrl);
         item.setResolvedUrl(resolvedUrl);
         item.setHeadersJson(headers == null || headers.isEmpty() ? "" : App.gson().toJson(headers));
-        item.setMimeType(probedMimeType);
+        // DASH 清单地址可能不带 .mpd（如本地代理 /proxy/mpd/...），把 mime 持久化下来，
+        // 重启续传建 DownloadRequest、离线播放恢复 format 时都能认出是 DASH。
+        item.setMimeType(TextUtils.isEmpty(probedMimeType) && DownloadEligibility.isDash(resolvedUrl, format) ? "application/dash+xml" : probedMimeType);
         item.setLocalPath("");
         item.setTotalBytes(-1);
         item.setDownloadedBytes(0);
@@ -405,7 +420,27 @@ public final class DownloadCenter {
         for (Map.Entry<String, Map<String, String>> entry : HEADERS.entrySet()) {
             if (!entry.getValue().isEmpty() && sameHost(entry.getKey(), url)) return entry.getValue();
         }
+        // DASH（哔哩等）清单在本地代理（127.0.0.1），分片在 CDN 域名上，host 对不上；
+        // 分片请求也要带清单那份 headers（Referer / UA），否则 CDN 直接 403。
+        // 播放侧是把 headers 套到该次播放的全部请求上，这里对应地把本地代理清单的
+        // headers 兜底给对不上 host 的请求。Referer/UA 不是凭据，误套到别的下载也无害。
+        if (!isLocalProxyUrl(url)) {
+            for (Map.Entry<String, Map<String, String>> entry : HEADERS.entrySet()) {
+                if (!entry.getValue().isEmpty() && isLocalProxyUrl(entry.getKey())) return entry.getValue();
+            }
+        }
         return null;
+    }
+
+    private static boolean isLocalProxyUrl(String url) {
+        try {
+            HttpUrl parsed = HttpUrl.parse(url);
+            if (parsed == null) return false;
+            String host = parsed.host();
+            return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static boolean sameHost(String a, String b) {

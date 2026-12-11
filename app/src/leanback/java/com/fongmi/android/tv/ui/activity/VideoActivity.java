@@ -1232,6 +1232,8 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
     private Result offlineResult(Download download, Flag flag) {
         Result result = Result.empty();
         result.setUrl(download.getResolvedUrl());
+        // DASH / HLS 清单地址可能不带扩展名（哔哩本地代理 MPD），恢复 format 让 Exo 选对 MediaSource。
+        result.setFormat(DownloadCenter.offlineFormat(download));
         result.setHeader(DownloadCenter.parseHeaders(download.getHeadersJson()));
         result.setFlag(flag == null ? "" : flag.getFlag());
         result.setDirect();

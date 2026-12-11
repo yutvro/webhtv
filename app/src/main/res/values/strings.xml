@@ -1558,7 +1558,7 @@
     <string name="download_unsupported">该源不支持下载</string>
     <string name="download_unsupported_live">直播无法下载</string>
     <string name="download_unsupported_drm">DRM 视频无法下载</string>
-    <string name="download_unsupported_format">该格式不支持下载（仅支持 MP4 和 HLS）</string>
+    <string name="download_unsupported_format">该格式不支持下载（仅支持 MP4、HLS 和 DASH）</string>
     <string name="download_probing">正在检测格式…</string>
     <string name="download_list">下载 &gt;</string>
     <string name="download_all">全部下载</string>
