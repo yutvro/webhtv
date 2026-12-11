@@ -81,4 +81,12 @@ public class Migrations {
             database.execSQL("ALTER TABLE `Download` ADD COLUMN `failureReason` TEXT");
         }
     };
+
+    public static final Migration MIGRATION_39_40 = new Migration(39, 40) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            // percent：本地文件下载引擎按分片数/字节写回的百分比，未知为 -1。
+            database.execSQL("ALTER TABLE `Download` ADD COLUMN `percent` INTEGER NOT NULL DEFAULT -1");
+        }
+    };
 }

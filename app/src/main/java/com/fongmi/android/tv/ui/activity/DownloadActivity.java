@@ -17,6 +17,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.databinding.ActivityDownloadBinding;
 import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.FileDownloadEngine;
 import com.fongmi.android.tv.download.OfflineDownloadManager;
 import com.fongmi.android.tv.ui.adapter.DownloadAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -119,6 +120,14 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         Set<String> liveIds = new HashSet<>();
         for (Download item : mItems) {
             if (item.isDone()) continue;
+            // 本地文件引擎的条目进度已写 Room，直接读 Room；只用已下字节估算速度，不拉 Media3 状态覆盖。
+            if (FileDownloadEngine.isActive(item.getId())) {
+                if (item.getStatus() == Download.DOWNLOADING) {
+                    liveIds.add(item.getId());
+                    updateSpeed(item.getId(), item.getDownloadedBytes(), now);
+                }
+                continue;
+            }
             androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
             if (media3 == null) continue;
             int status;

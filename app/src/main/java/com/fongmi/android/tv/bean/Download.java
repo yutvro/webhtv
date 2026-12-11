@@ -65,7 +65,7 @@ public class Download implements Diffable<Download> {
     /** 探测到的 mime（如 video/mp4、application/vnd.apple.mpegurl），为空时按 URL 推断 */
     @SerializedName("mimeType")
     private String mimeType;
-    /** v1 留空：Media3 缓存管理，不对应单个普通文件 */
+    /** 本地文件路径（local.m3u8 / mp4）；DASH 与旧缓存记录为空 */
     @SerializedName("localPath")
     private String localPath;
     @SerializedName("totalBytes")
@@ -84,6 +84,9 @@ public class Download implements Diffable<Download> {
     /** 最近一次失败的简短原因（界面展示用），成功 / 重新入队时清空。 */
     @SerializedName("failureReason")
     private String failureReason;
+    /** 下载百分比 0~100，未知为 -1。本地文件引擎按分片数/字节写回，列表优先显示它。 */
+    @SerializedName("percent")
+    private int percent = -1;
 
     public Download() {
         this.totalBytes = -1;
@@ -177,10 +180,19 @@ public class Download implements Diffable<Download> {
         this.livePercent = livePercent;
     }
 
-    /** 0~100；总大小未知时用 Media3 实时百分比（HLS 按分片），都没有返回 -1。 */
+    /** 0~100：percent 字段优先（本地文件引擎写回），其次按字节算，最后 Media3 实时百分比。 */
     public int getProgress() {
+        if (percent >= 0) return Math.min(100, percent);
         if (totalBytes > 0 && downloadedBytes >= 0) return (int) Math.min(100, downloadedBytes * 100 / totalBytes);
         return livePercent >= 0 ? Math.min(100, livePercent) : -1;
+    }
+
+    public int getPercent() {
+        return percent;
+    }
+
+    public void setPercent(int percent) {
+        this.percent = percent;
     }
 
     @NonNull
@@ -337,6 +349,6 @@ public class Download implements Diffable<Download> {
 
     @Override
     public boolean isSameContent(Download other) {
-        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes() && Objects.equals(getFailureReason(), other.getFailureReason());
+        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes() && getPercent() == other.getPercent() && Objects.equals(getFailureReason(), other.getFailureReason()) && Objects.equals(getLocalPath(), other.getLocalPath());
     }
 }

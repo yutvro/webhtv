@@ -47,9 +47,9 @@ import okhttp3.Response;
 /**
  * 离线下载静态门面，供 UI / 路由层调用。
  *
- * <p>两份状态：Room 的 {@link Download} 表是 UI 看到的记录；Media3 自己的下载索引库是真正执行
- * 下载的状态。两者靠 {@link ProgressListener} 单向同步（Media3 -&gt; Room），删除、暂停、继续
- * 一律先走 Media3 再改 Room。</p>
+ * <p>HLS/MP4 走本地文件引擎（{@link FileDownloadEngine}，分片落盘 + 本地 m3u8，进度直接写 Room）；
+ * DASH 走 Media3 缓存路线，靠 {@link ProgressListener} 单向同步（Media3 -&gt; Room）。
+ * 暂停/继续/删除按类型分发，删除两边都清。</p>
  *
  * <p>注意：Room 的 {@link Download} 状态常量和 Media3
  * {@code androidx.media3.exoplayer.offline.Download} 的状态常量名字有重合但值不同
@@ -132,6 +132,7 @@ public final class DownloadCenter {
         Download item = find(historyKey, episodeUrl);
         if (item == null) return false;
         if (item.isActive()) return true;
+        if (FileDownloadEngine.isActive(item.getId())) return true;
         // Room 可能滞后（listener 还没同步），再以 Media3 索引为准兜底。
         androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
         return media3 != null && (media3.state == androidx.media3.exoplayer.offline.Download.STATE_QUEUED
@@ -218,13 +219,24 @@ public final class DownloadCenter {
         item.setMimeType(TextUtils.isEmpty(probedMimeType) && DownloadEligibility.isDash(resolvedUrl, format) ? "application/dash+xml" : probedMimeType);
         if (!TextUtils.isEmpty(flagName)) item.setFlagName(flagName);
         item.setFailureReason(null);
-        item.setLocalPath("");
-        item.setTotalBytes(-1);
-        item.setDownloadedBytes(0);
+        if (existing == null) {
+            item.setLocalPath("");
+            item.setTotalBytes(-1);
+            item.setDownloadedBytes(0);
+            item.setPercent(-1);
+        }
+        // 已有记录（失败重试/重新解析）保留已下分片与进度，本地文件引擎从断点续传。
         item.setStatus(Download.QUEUED);
         item.setCreateTime(System.currentTimeMillis());
         item.saveAsync();
-        OfflineDownloadManager.enqueue(item);
+        registerHeaders(item.getResolvedUrl(), headers);
+        if (isDash(item)) {
+            OfflineDownloadManager.enqueue(item);
+        } else {
+            // HLS/MP4 走本地文件引擎；清掉可能残留的旧 Media3 缓存下载记录，避免状态互相覆盖。
+            OfflineDownloadManager.remove(item.getId());
+            FileDownloadEngine.enqueue(item);
+        }
         if (notify) Notify.show(R.string.download_add);
         return true;
     }
@@ -370,10 +382,17 @@ public final class DownloadCenter {
         return value;
     }
 
-    /** 暂停：Media3 侧 stopReason 置 1，同时把 Room 行乐观地置 PAUSED（listener 随后会再同步一次）。 */
+    /** 是否 DASH（走 Media3 缓存路线）；其余 HLS/MP4 走本地文件引擎。 */
+    static boolean isDash(Download item) {
+        return item != null && DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType());
+    }
+
+    /** 暂停：按类型分发（DASH 走 Media3 stopReason，本地文件引擎中断传输保留断点），Room 置 PAUSED。 */
     public static void pause(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
-        OfflineDownloadManager.pause(downloadId);
+        Download item = Download.find(downloadId);
+        if (isDash(item)) OfflineDownloadManager.pause(downloadId);
+        else FileDownloadEngine.pause(downloadId);
         Task.executeSerial(() -> {
             Download item = Download.find(downloadId);
             if (item != null && item.isActive()) {
@@ -399,14 +418,18 @@ public final class DownloadCenter {
             return;
         }
         if (item.isDone()) return;
-        OfflineDownloadManager.resume(downloadId);
-        Task.executeSerial(() -> {
-            Download row = Download.find(downloadId);
-            if (row != null && row.isPaused()) {
-                row.setStatus(Download.QUEUED);
-                row.save();
-            }
-        });
+        if (isDash(item)) {
+            OfflineDownloadManager.resume(downloadId);
+            Task.executeSerial(() -> {
+                Download row = Download.find(downloadId);
+                if (row != null && row.isPaused()) {
+                    row.setStatus(Download.QUEUED);
+                    row.save();
+                }
+            });
+        } else {
+            FileDownloadEngine.resume(item);
+        }
     }
 
     private static void retryFailed(Download item) {
@@ -425,12 +448,12 @@ public final class DownloadCenter {
             }
         }
         item.setStatus(Download.QUEUED);
-        item.setDownloadedBytes(0);
-        item.setTotalBytes(-1);
         item.setFailureReason(null);
         item.setCreateTime(System.currentTimeMillis());
         item.saveAsync();
-        OfflineDownloadManager.enqueue(item);
+        registerHeaders(item.getResolvedUrl(), parseHeaders(item.getHeadersJson()));
+        if (isDash(item)) OfflineDownloadManager.enqueue(item);
+        else FileDownloadEngine.enqueue(item);
     }
 
     /**
@@ -442,7 +465,11 @@ public final class DownloadCenter {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
         if (item != null) unregisterHeaders(item.getResolvedUrl());
-        if (DownloadSetting.isAutoCleanup()) OfflineDownloadManager.remove(downloadId);
+        // 两边都清（容错）：本地文件目录/单文件 + Media3 缓存记录（旧缓存下载/DASH）。
+        // 删文件可能等工作线程退出，放后台线程避免卡 UI。
+        String localPath = item != null ? item.getLocalPath() : null;
+        Task.execute(() -> FileDownloadEngine.cancelAndDelete(downloadId, localPath));
+        OfflineDownloadManager.remove(downloadId);
         Task.executeSerial(() -> {
             Download row = Download.find(downloadId);
             if (row != null) row.delete();
@@ -619,6 +646,8 @@ public final class DownloadCenter {
             Task.executeSerial(() -> {
                 Download item = Download.find(id);
                 if (item == null) return;
+                // 本地文件引擎正在下的条目状态以引擎写 Room 为准，Media3 残留记录不要覆盖。
+                if (FileDownloadEngine.isActive(id)) return;
                 item.setDownloadedBytes(download.getBytesDownloaded());
                 item.setTotalBytes(download.contentLength);
                 switch (download.state) {
@@ -651,7 +680,7 @@ public final class DownloadCenter {
         }
 
         /** 把失败异常压成一行短原因给界面看（如 HTTP 403、连接超时），完整堆栈在 logcat。 */
-        private static String shortReason(@Nullable Exception error) {
+        static String shortReason(@Nullable Exception error) {
             if (error == null) return "未知错误";
             Throwable cause = error;
             while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();

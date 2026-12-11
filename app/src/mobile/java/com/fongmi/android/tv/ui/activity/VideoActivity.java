@@ -1461,22 +1461,33 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         }
         if (download == null && mHistory != null) download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
         if (download == null) download = DownloadCenter.findDoneByEpisodeUrl(episode.getUrl());
-        if (download == null || TextUtils.isEmpty(download.getResolvedUrl())) return false;
+        if (download == null) return false;
+        boolean hasLocal = !TextUtils.isEmpty(download.getLocalPath()) && new java.io.File(download.getLocalPath()).exists();
+        if (!hasLocal && TextUtils.isEmpty(download.getResolvedUrl())) return false;
         setPlayer(offlineResult(download, flag));
         return true;
     }
 
     /**
-     * 用已下载记录构造一个“直链结果”：setDirect() 让它不走解析（parse=0 / jx=0），
-     * PlaySpec 直接用 resolvedUrl 建直链；setOffline(true) 让引擎选择强制走 Exo，
-     * Exo 的 CacheDataSource 才能命中下载缓存。localPath 不用——v1 留空。
+     * 用已下载记录构造一个“直链结果”：setDirect() 让它不走解析（parse=0 / jx=0）；
+     * 有 localPath 时直接播本地文件，否则（DASH/旧缓存）用 resolvedUrl 命中下载缓存；
+     * setOffline(true) 让引擎选择强制走 Exo。
      */
     private Result offlineResult(Download download, Flag flag) {
         Result result = Result.empty();
-        result.setUrl(download.getResolvedUrl());
-        // DASH / HLS 清单地址可能不带扩展名（哔哩本地代理 MPD），恢复 format 让 Exo 选对 MediaSource。
-        result.setFormat(DownloadCenter.offlineFormat(download));
-        result.setHeader(DownloadCenter.parseHeaders(download.getHeadersJson()));
+        String localPath = download.getLocalPath();
+        if (!TextUtils.isEmpty(localPath) && new java.io.File(localPath).exists()) {
+            // 本地文件下载：直接播本地文件（local.m3u8 / mp4），不走网络地址。
+            result.setUrl(localPath.startsWith("file://") ? localPath : "file://" + localPath);
+            result.setFormat(localPath.toLowerCase().endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : null);
+            result.setHeader(new java.util.HashMap<>());
+        } else {
+            // DASH / 旧缓存下载：用 resolvedUrl 命中下载缓存。
+            result.setUrl(download.getResolvedUrl());
+            // DASH / HLS 清单地址可能不带扩展名（哔哩本地代理 MPD），恢复 format 让 Exo 选对 MediaSource。
+            result.setFormat(DownloadCenter.offlineFormat(download));
+            result.setHeader(DownloadCenter.parseHeaders(download.getHeadersJson()));
+        }
         result.setFlag(flag == null ? "" : flag.getFlag());
         result.setDirect();
         result.setOffline(true);
