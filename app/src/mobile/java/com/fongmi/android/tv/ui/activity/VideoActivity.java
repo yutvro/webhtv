@@ -76,6 +76,7 @@ import com.fongmi.android.tv.api.SiteApi;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.CastVideo;
 import com.fongmi.android.tv.bean.Danmaku;
+import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Flag;
 import com.fongmi.android.tv.bean.History;
@@ -91,6 +92,9 @@ import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.event.CastEvent;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
+import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.DownloadEligibility;
+import com.fongmi.android.tv.download.ResumePolicy;
 import com.fongmi.android.tv.impl.CustomTarget;
 import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.playback.PlaybackEventCollector;
@@ -138,6 +142,7 @@ import com.fongmi.android.tv.ui.dialog.CastDialog;
 import com.fongmi.android.tv.ui.dialog.CodecCapabilityDialog;
 import com.fongmi.android.tv.ui.dialog.ControlDialog;
 import com.fongmi.android.tv.ui.dialog.DanmakuDialog;
+import com.fongmi.android.tv.ui.dialog.DownloadEpisodeDialog;
 import com.fongmi.android.tv.ui.dialog.EpisodeGridDialog;
 import com.fongmi.android.tv.ui.dialog.EpisodeListDialog;
 import com.fongmi.android.tv.ui.dialog.InfoDialog;
@@ -769,6 +774,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.actor.setOnClickListener(view -> onActor());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.reverse.setOnClickListener(view -> onReverse());
+        mBinding.downloadEpisodes.setOnClickListener(view -> onDownloadEpisodes());
         mBinding.director.setOnClickListener(view -> onDirector());
         mBinding.name.setOnLongClickListener(view -> onChange());
         mBinding.content.setOnLongClickListener(view -> onCopy());
@@ -776,6 +782,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.control.cast.setOnClickListener(view -> onCast());
         mBinding.control.info.setOnClickListener(view -> onInfo());
         mBinding.control.keep.setOnClickListener(view -> onKeep());
+        mBinding.control.download.setOnClickListener(view -> onDownload());
         mBinding.control.osdDiagnostics.setOnClickListener(view -> onOsdDiagnostics());
         mBinding.control.play.setOnClickListener(view -> checkPlay());
         mBinding.control.next.setOnClickListener(view -> checkNext());
@@ -1368,10 +1375,97 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         clearLyrics();
         clearKaraokeState();
         if (shouldUseImmersiveAudio()) setAudioStageVisible(true);
-        mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
+        if (!tryPlayOffline(flag, episode)) mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
         mBinding.control.title.setSelected(true);
         updateHistory(episode);
         showProgress();
+    }
+
+    /**
+     * 离线播放：本集已下载完成时跳过在线解析，直接用 Download 的 resolvedUrl 播。
+     * 与在线共用同一条 History 进度（onPrepare 的 setPosition 里按 History 续播）。
+     * @return 已走离线返回 true，调用方不再发在线请求；未下载返回 false，走原有流程。
+     */
+    private boolean tryPlayOffline(Flag flag, Episode episode) {
+        if (mHistory == null || flag == null || episode == null) return false;
+        Download download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
+        if (download == null || TextUtils.isEmpty(download.getResolvedUrl())) return false;
+        setPlayer(offlineResult(download, flag));
+        return true;
+    }
+
+    /**
+     * 用已下载记录构造一个“直链结果”：setDirect() 让它不走解析（parse=0 / jx=0），
+     * PlaySpec 直接用 resolvedUrl 建直链；setOffline(true) 让引擎选择强制走 Exo，
+     * Exo 的 CacheDataSource 才能命中下载缓存。localPath 不用——v1 留空。
+     */
+    private Result offlineResult(Download download, Flag flag) {
+        Result result = Result.empty();
+        result.setUrl(download.getResolvedUrl());
+        result.setHeader(DownloadCenter.parseHeaders(download.getHeadersJson()));
+        result.setFlag(flag == null ? "" : flag.getFlag());
+        result.setDirect();
+        result.setOffline(true);
+        return result;
+    }
+
+    /** 控制栏下载按钮：下载正在播的这一集（用播放器当前直链）。 */
+    private void onDownload() {
+        if (mHistory == null) return;
+        Episode episode = getEpisode();
+        if (episode == null) episode = mHistory.getEpisode();
+        if (episode == null) return;
+        String historyKey = getHistoryKey();
+        if (DownloadCenter.isDownloaded(historyKey, episode.getUrl())) {
+            Notify.show(R.string.download_exists);
+            return;
+        }
+        if (DownloadCenter.isDownloading(historyKey, episode.getUrl())) {
+            Notify.show(R.string.download_downloading);
+            return;
+        }
+        String resolvedUrl = player().getUrl();
+        if (TextUtils.isEmpty(resolvedUrl)) {
+            Notify.show(R.string.download_unsupported);
+            return;
+        }
+        String format = player().getFormat();
+        boolean hasDrm = player().getDrm() != null;
+        DownloadEligibility.Result eligible = DownloadCenter.canDownload(resolvedUrl, format, hasDrm, !player().isVod());
+        if (eligible == DownloadEligibility.Result.UNSUPPORTED_FORMAT) {
+            // 快路径认不出来（夸克等网盘源的直链无扩展名、format 为空）时走后台探测，
+            // 探测到是 MP4 / HLS 再入队，探测不到也不是已知不可下的格式时也放行。
+            DownloadCenter.probeAndEnqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format);
+            return;
+        }
+        if (eligible != DownloadEligibility.Result.SUPPORTED) {
+            Notify.show(unsupportedDownloadString(eligible));
+            return;
+        }
+        DownloadCenter.enqueue(this, mHistory, episode, resolvedUrl, player().getHeaders(), format);
+    }
+
+    /** 详情页“下载 >”入口：打开下载选集面板，点一集下载一集，也可全部下载。 */
+    private void onDownloadEpisodes() {
+        if (mHistory == null) return;
+        List<Episode> episodes = mEpisodeAdapter.getItems();
+        if (episodes == null || episodes.isEmpty()) return;
+        DownloadEpisodeDialog.create().history(mHistory).siteKey(mHistory.getSiteKey()).flagName(mHistory.getVodFlag()).episodes(episodes).reverse(mHistory.isRevSort()).show(this);
+    }
+
+    private int unsupportedDownloadString(DownloadEligibility.Result result) {
+        switch (result) {
+            case LIVE:
+                return R.string.download_unsupported_live;
+            case DRM:
+                return R.string.download_unsupported_drm;
+            case UNSUPPORTED_FORMAT:
+                return R.string.download_unsupported_format;
+            case EMPTY_URL:
+            case UNSUPPORTED_SCHEME:
+            default:
+                return R.string.download_unsupported;
+        }
     }
 
     private void setPlayer(Result result) {
@@ -4165,6 +4259,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.control.right.rotate.setVisibility(isFullscreen() && !isLock() ? View.VISIBLE : View.GONE);
         mBinding.control.fullscreen.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.keep.setVisibility(mHistory == null || isFullscreen() ? View.GONE : View.VISIBLE);
+        mBinding.control.download.setVisibility(mHistory == null || isFullscreen() ? View.GONE : View.VISIBLE);
         boolean showPlayParams = PlayerButtonSetting.isVisible(PlayerButtonSetting.PLAY_PARAMS);
         mBinding.control.action.playParams.setVisibility(showPlayParams ? View.VISIBLE : View.GONE);
         mBinding.control.osdDiagnostics.setVisibility(PlayerSetting.isOsdDiagnostics() && PlayerButtonSetting.isVisible(PlayerButtonSetting.PLAY_PARAMS) && !player().isEmpty() ? View.VISIBLE : View.GONE);
@@ -5950,7 +6045,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
             mHistory.resetPlaybackPosition();
             syncHistory();
         }
-        long position = Math.max(mHistory.getOpening(), mHistory.getPosition());
+        // 续播位置归一化：<5 秒、剩 <10 秒、≥95%、超出时长 → 从头播。
+        long position = Math.max(mHistory.getOpening(), ResumePolicy.normalizeResume(mHistory.getPosition(), mHistory.getDuration()));
         if (position > 0) player().seekTo(position);
     }
 

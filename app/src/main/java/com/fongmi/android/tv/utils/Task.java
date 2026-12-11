@@ -18,6 +18,8 @@ public class Task {
     private static final ListeningExecutorService executor = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(5));
     private static final ListeningExecutorService largeExecutor = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(20));
     private static final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    /** 串行后台队列：Room 写操作走这里，保证同一记录的写入顺序（供下载进度同步用）。 */
+    private static final ListeningExecutorService serialExecutor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
 
     public static ListeningExecutorService executor() {
         return executor;
@@ -41,6 +43,10 @@ public class Task {
 
     public static void execute(Runnable task) {
         executor.execute(task);
+    }
+
+    public static void executeSerial(Runnable task) {
+        serialExecutor.execute(task);
     }
 
     public static void schedule(Runnable task, long delay, TimeUnit unit) {

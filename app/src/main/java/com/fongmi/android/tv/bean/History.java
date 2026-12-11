@@ -427,6 +427,7 @@ public class History implements Diffable<History> {
             setEpisodeUrl(episode.getUrl());
         }
         if (!canMergeByName()) return;
+        outer:
         for (History item : findByName(getVodName())) {
             if (getPosition() > 0) break;
             for (Flag flag : flags) {
@@ -434,10 +435,12 @@ public class History implements Diffable<History> {
                 if (episode == null) continue;
                 item.copyTo(this);
                 setVodFlag(flag.getFlag());
-                setPosition(item.getPosition());
+                // 新视频从 0 开始：不要继承同名旧记录的位置（跨源/重上架/同名剧会误继承）。
+                // 显式 break outer：置 0 后循环顶部的 getPosition() > 0 不再触发，必须手动退出。
+                setPosition(0);
                 setVodRemarks(episode.getName());
                 setEpisodeUrl(episode.getUrl());
-                break;
+                break outer;
             }
         }
     }

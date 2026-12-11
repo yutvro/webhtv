@@ -70,6 +70,7 @@ import com.fongmi.android.tv.api.SiteApi;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.CastVideo;
 import com.fongmi.android.tv.bean.Danmaku;
+import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Flag;
 import com.fongmi.android.tv.bean.History;
@@ -78,6 +79,8 @@ import com.fongmi.android.tv.bean.Parse;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Sub;
+import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.ResumePolicy;
 import com.fongmi.android.tv.bean.Track;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.ActivityVideoBinding;
@@ -131,6 +134,7 @@ import com.fongmi.android.tv.ui.dialog.CastDialog;
 import com.fongmi.android.tv.ui.dialog.ContentDialog;
 import com.fongmi.android.tv.ui.dialog.ControlDialog;
 import com.fongmi.android.tv.ui.dialog.DanmakuDialog;
+import com.fongmi.android.tv.ui.dialog.DownloadEpisodeDialog;
 import com.fongmi.android.tv.ui.dialog.EpisodeListDialog;
 import com.fongmi.android.tv.ui.dialog.PanNetworkDiagnosticDialog;
 import com.fongmi.android.tv.ui.dialog.PlayerKernelDialog;
@@ -664,6 +668,7 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
     @SuppressLint("ClickableViewAccessibility")
     protected void initEvent() {
         mBinding.keep.setOnClickListener(view -> onKeep());
+        mBinding.download.setOnClickListener(view -> onDownloadEpisodes());
         mBinding.search.setOnClickListener(view -> onSearch());
         mBinding.video.setOnClickListener(view -> onVideo());
         mBinding.change1.setOnClickListener(view -> onChange());
@@ -1199,11 +1204,52 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
         if (shouldUseImmersiveAudio()) setAudioStageVisible(true);
         SpiderDebug.log("video-flow", "player audio stage cost=%dms visible=%s", System.currentTimeMillis() - step, isMusicLike());
         step = System.currentTimeMillis();
-        mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
+        if (!tryPlayOffline(flag, episode)) mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
         SpiderDebug.log("video-flow", "player content request dispatch cost=%dms", System.currentTimeMillis() - step);
         mBinding.widget.title.setSelected(true);
         updateHistory(episode);
         showProgress();
+    }
+
+    /**
+     * 离线播放：本集已下载完成时跳过在线解析，直接用 Download 的 resolvedUrl 播。
+     * 与在线共用同一条 History 进度（onPrepare 的 setPosition 里按 History 续播）。
+     * @return 已走离线返回 true，调用方不再发在线请求；未下载返回 false，走原有流程。
+     */
+    private boolean tryPlayOffline(Flag flag, Episode episode) {
+        if (mHistory == null || flag == null || episode == null) return false;
+        Download download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
+        if (download == null || TextUtils.isEmpty(download.getResolvedUrl())) return false;
+        setPlayer(offlineResult(download, flag));
+        return true;
+    }
+
+    /**
+     * 用已下载记录构造一个“直链结果”：setDirect() 让它不走解析（parse=0 / jx=0），
+     * PlaySpec 直接用 resolvedUrl 建直链；setOffline(true) 让引擎选择强制走 Exo，
+     * Exo 的 CacheDataSource 才能命中下载缓存。localPath 不用——v1 留空。
+     */
+    private Result offlineResult(Download download, Flag flag) {
+        Result result = Result.empty();
+        result.setUrl(download.getResolvedUrl());
+        result.setHeader(DownloadCenter.parseHeaders(download.getHeadersJson()));
+        result.setFlag(flag == null ? "" : flag.getFlag());
+        result.setDirect();
+        result.setOffline(true);
+        return result;
+    }
+
+    /**
+     * 详情页下载按钮：打开下载选集面板，点一集下载一集，也可全部下载。
+     * 单集下载（播控条）只在 mobile 端保留；TV 端没有播控条下载按钮，当前集也在面板里可点。
+     */
+    private void onDownloadEpisodes() {
+        if (mHistory == null) return;
+        Flag flag = getFlag();
+        if (flag == null) return;
+        List<Episode> episodes = flag.getEpisodes();
+        if (episodes == null || episodes.isEmpty()) return;
+        DownloadEpisodeDialog.create().history(mHistory).siteKey(mHistory.getSiteKey()).flagName(mHistory.getVodFlag()).episodes(episodes).show(this);
     }
 
     private void setPlayer(Result result) {
@@ -5606,7 +5652,8 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
             mHistory.resetPlaybackPosition();
             syncHistory();
         }
-        long position = Math.max(mHistory.getOpening(), mHistory.getPosition());
+        // 续播位置归一化：<5 秒、剩 <10 秒、≥95%、超出时长 → 从头播。
+        long position = Math.max(mHistory.getOpening(), ResumePolicy.normalizeResume(mHistory.getPosition(), mHistory.getDuration()));
         return position > 0 ? position : C.TIME_UNSET;
     }
 

@@ -64,4 +64,12 @@ public class Migrations {
             database.execSQL("CREATE INDEX IF NOT EXISTS `index_PlaybackDeleteTombstone_deletedAt` ON `PlaybackDeleteTombstone` (`deletedAt`)");
         }
     };
+
+    public static final Migration MIGRATION_37_38 = new Migration(37, 38) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `Download` (`id` TEXT NOT NULL, `historyKey` TEXT, `vodName` TEXT, `episodeName` TEXT, `episodeUrl` TEXT, `resolvedUrl` TEXT, `headersJson` TEXT, `mimeType` TEXT, `localPath` TEXT, `totalBytes` INTEGER NOT NULL, `downloadedBytes` INTEGER NOT NULL, `status` INTEGER NOT NULL, `createTime` INTEGER NOT NULL, `duration` INTEGER NOT NULL, PRIMARY KEY(`id`))");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_Download_historyKey` ON `Download` (`historyKey`)");
+        }
+    };
 }

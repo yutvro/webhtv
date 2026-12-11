@@ -145,6 +145,16 @@
             android:foregroundServiceType="dataSync|connectedDevice"
             android:stopWithTask="false" />
 
+        <service
+            android:name=".download.OfflineDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync">
+            <!-- Scheduler 用来重启服务的 action；v1 getScheduler() 返回 null，暂不使用，按官方示例保留 -->
+            <intent-filter>
+                <action android:name="androidx.media3.exoplayer.downloadService.action.RESTART" />
+            </intent-filter>
+        </service>
+
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

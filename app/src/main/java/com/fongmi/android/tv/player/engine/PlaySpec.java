@@ -35,13 +35,15 @@ public class PlaySpec {
     private Drm drm;
     private boolean parseSource;
     private boolean parseUseParse;
+    /** 离线播放：本集已下载完成，强制走 Exo（MPV/IJK 读不了 Media3 缓存）。 */
+    private boolean offline;
 
     public static PlaySpec from(String key, String url, Map<String, String> headers, MediaMetadata metadata) {
         return new PlaySpec(key, url, headers, null, null, null, null, metadata);
     }
 
     public static PlaySpec from(Result result, String key, MediaMetadata metadata) {
-        return new PlaySpec(key, result.getRealUrl(), result.getHeader(), result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata).setSource(result, false, false);
+        return new PlaySpec(key, result.getRealUrl(), result.getHeader(), result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata).setSource(result, false, false).setOffline(result.isOffline());
     }
 
     public static PlaySpec fromParse(Result result, String key, MediaMetadata metadata) {
@@ -104,7 +106,17 @@ public class PlaySpec {
         PlaySpec copy = new PlaySpec(key, url, headers, format, drm, subs, danmakus, metadata).setSource(parseResult, parseSource, parseUseParse);
         copy.playbackRoute = playbackRoute;
         copy.playbackTraceId = playbackTraceId;
+        copy.offline = offline;
         return copy;
+    }
+
+    public boolean isOffline() {
+        return offline;
+    }
+
+    public PlaySpec setOffline(boolean offline) {
+        this.offline = offline;
+        return this;
     }
 
     public PlaybackRoute.Resolution getPlaybackRoute() {

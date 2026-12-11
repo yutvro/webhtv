@@ -34,9 +34,11 @@ import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.SiteApi;
 import com.fongmi.android.tv.bean.Danmaku;
+import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.bean.Track;
+import com.fongmi.android.tv.download.DownloadEligibility;
 import com.fongmi.android.tv.impl.ParseCallback;
 import com.fongmi.android.tv.player.codec.CodecCapabilityInspector;
 import com.fongmi.android.tv.player.engine.ExoPlayerEngine;
@@ -199,6 +201,9 @@ public class PlayerManager implements ParseCallback {
     private PlayerEngine engine;
     private VideoSize videoSize;
     private ParseJob parseJob;
+    /** 解析失败兜底用的原始地址/请求头（parse() 里从 Result 取，成功或失败入口清空）。 */
+    private String parseFallbackUrl;
+    private Map<String, String> parseFallbackHeaders;
     private PlaySpec spec;
     private Player player;
     private String currentDanmakuUrl;
@@ -514,6 +519,14 @@ public class PlayerManager implements ParseCallback {
 
     public String getUrl() {
         return spec != null ? spec.getUrl() : null;
+    }
+
+    public String getFormat() {
+        return spec != null ? spec.getFormat() : null;
+    }
+
+    public Drm getDrm() {
+        return spec != null ? spec.getDrm() : null;
     }
 
     public String getKey() {
@@ -5121,6 +5134,22 @@ public class PlayerManager implements ParseCallback {
         };
     }
 
+    /**
+     * 离线播放强制切到 EXO（MPV/IJK 读不了 Media3 的 SimpleCache，离线播会失败）。
+     * 只改内存里的 playerType、不写偏好，下次打开仍用用户选的引擎；只重建引擎，
+     * 不触碰当前播放状态（调用方随后会 setMediaItem 新地址）。
+     */
+    public void forceExoEngine() {
+        if (playerType == PlayerSetting.EXO || engine == null || player == null) return;
+        int decode = engine.getDecode();
+        stopNativeAudioSession();
+        engine.release();
+        playerType = PlayerSetting.EXO;
+        engine = buildEngine(playerType, decode);
+        player = engine.getPlayer();
+        callback.onPlayerRebuild(player, true);
+    }
+
     public void browse(PlaySpec spec) {
         reset();
         clear();
@@ -5142,6 +5171,7 @@ public class PlayerManager implements ParseCallback {
         clearPendingSwitchRestore();
         clearDanmaku("start");
         this.spec = spec;
+        if (spec != null && spec.isOffline()) forceExoEngine();
         pendingInitialStartPositionMs = positionMs > 0 ? positionMs : C.TIME_UNSET;
         prepareMpvOutputForNewItem();
         beginPlaybackTrace("start", false);
@@ -5168,6 +5198,9 @@ public class PlayerManager implements ParseCallback {
         clearPendingSwitchRestore();
         clearDanmaku("parse");
         spec = PlaySpec.fromParse(result, key, metadata, useParse);
+        parseFallbackUrl = result.getRealUrl();
+        parseFallbackHeaders = result.getHeader();
+        if (result.isOffline()) forceExoEngine();
         pendingInitialStartPositionMs = positionMs > 0 ? positionMs : C.TIME_UNSET;
         prepareMpvOutputForNewItem();
         beginPlaybackTrace("parse", false);
@@ -6153,6 +6186,8 @@ public class PlayerManager implements ParseCallback {
         if (!TextUtils.isEmpty(from)) Notify.show(ResUtil.getString(R.string.parse_from, from));
         playbackTrace.mark(PlaybackTrace.Stage.PARSE_COMPLETE, "headers=" + (headers == null ? 0 : headers.size()));
         PlaybackTrace.log("player", playbackTrace.current(), "parseSuccess from=%s url=%s headers=%s", from, summarizeUrl(url), headers == null ? 0 : headers.size());
+        parseFallbackUrl = null;
+        parseFallbackHeaders = null;
         if (headers != null) headers.remove(HttpHeaders.RANGE);
         if (spec != null) spec.setHeaders(headers);
         if (spec != null) spec.setUrl(url);
@@ -6166,6 +6201,29 @@ public class PlayerManager implements ParseCallback {
             ijkRuntimeProfileController.onSwitchStartFailed(
                     playbackAutoSession, System.currentTimeMillis());
             publishIjkRuntimeSwitchStartFailure("reparse-failed");
+        }
+        // 解析失败兜底：爬虫给的原始地址本身可能可播（OK影视就是拿它播的），不要因为
+        // 解析接口失败就直接报错。先按直链（m3u8 / mp4 等）试，再按任意 http(s) 地址兜底；
+        // DRM 地址不走这条路。最坏情况是播放器报 Container Unsupported，跟解析失败没区别。
+        String fallbackUrl = parseFallbackUrl;
+        Map<String, String> fallbackHeaders = parseFallbackHeaders;
+        parseFallbackUrl = null;
+        parseFallbackHeaders = null;
+        if (spec != null && !TextUtils.isEmpty(fallbackUrl) && spec.getDrm() == null
+                && DownloadEligibility.check(fallbackUrl, spec.getFormat(), false, false) == DownloadEligibility.Result.SUPPORTED) {
+            if (fallbackHeaders != null) spec.setHeaders(fallbackHeaders);
+            spec.setUrl(fallbackUrl);
+            setMediaItem(Constant.TIMEOUT_PLAY);
+            restoreAfterSwitchReparse();
+            return;
+        }
+        if (spec != null && !TextUtils.isEmpty(fallbackUrl) && spec.getDrm() == null
+                && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))) {
+            if (fallbackHeaders != null) spec.setHeaders(fallbackHeaders);
+            spec.setUrl(fallbackUrl);
+            setMediaItem(Constant.TIMEOUT_PLAY);
+            restoreAfterSwitchReparse();
+            return;
         }
         clearPendingSwitchRestore();
         callback.onError(ResUtil.getString(R.string.error_play_parse));

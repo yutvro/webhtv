@@ -68,6 +68,10 @@ public class Result implements Parcelable {
 
     @SerializedName("subs")
     private List<Sub> subs;
+    /** 离线播放标记（transient，不参与序列化）：本集已下载完成，用 resolvedUrl 直接播，不解析。 */
+    private transient boolean offline;
+    /** 直播标记（transient）：解析时跳过 ParseJob，直接用 URL 播。 */
+    private transient boolean direct;
     @SerializedName("playUrl")
     private String playUrl;
     @SerializedName("artwork")
@@ -293,6 +297,26 @@ public class Result implements Parcelable {
 
     public void setParse(Integer parse) {
         this.parse = parse;
+    }
+
+    public void setDirect() {
+        parse = 0;
+        jx = 0;
+        playUrl = "";
+        direct = true;
+    }
+
+    /**
+     * 离线播放标记：本集已下载完成，用 resolvedUrl 直接播，不解析。
+     * PlaySpec 会把标记带给引擎选择（强制 Exo，MPV 读不了 Media3 缓存），
+     * localPath 不用——v1 留空，播放地址仍是 resolvedUrl。
+     */
+    public boolean isOffline() {
+        return offline;
+    }
+
+    public void setOffline(boolean offline) {
+        this.offline = offline;
     }
 
     public Integer getCode() {

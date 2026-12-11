@@ -13,8 +13,10 @@ import com.fongmi.android.tv.databinding.ActivitySettingPlayerBinding;
 import com.fongmi.android.tv.impl.BufferListener;
 import com.fongmi.android.tv.impl.SpeedListener;
 import com.fongmi.android.tv.impl.UaListener;
+import com.fongmi.android.tv.download.OfflineDownloadManager;
 import com.fongmi.android.tv.player.lut.LutSetting;
 import com.fongmi.android.tv.player.mpv.MpvConfigStore;
+import com.fongmi.android.tv.setting.DownloadSetting;
 import com.fongmi.android.tv.setting.PlaybackPerformanceSetting;
 import com.fongmi.android.tv.setting.PlayerButtonSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
@@ -92,6 +94,8 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
         setMpvRows();
         mBinding.renderText.setText((render = ResUtil.getStringArray(R.array.select_render))[PlayerSetting.getRender()]);
         mBinding.captionText.setText((caption = ResUtil.getStringArray(R.array.select_caption))[PlayerSetting.isCaption() ? 1 : 0]);
+        mBinding.downloadWifiText.setText(getSwitch(DownloadSetting.isWifiOnly()));
+        mBinding.downloadConcurrentText.setText(String.valueOf(DownloadSetting.getMaxConcurrent()));
         hidePerformanceRows();
     }
 
@@ -132,6 +136,8 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
         mBinding.audioDecode.setOnClickListener(this::setAudioDecode);
         mBinding.audioPassThrough.setOnClickListener(this::setAudioPassThrough);
         mBinding.videoDecode.setOnClickListener(this::setVideoDecode);
+        mBinding.downloadWifi.setOnClickListener(this::setDownloadWifi);
+        mBinding.downloadConcurrent.setOnClickListener(this::setDownloadConcurrent);
     }
 
     private void setVisible() {
@@ -448,5 +454,17 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
     private void onBackground(View view) {
         PlayerSetting.putBackground(PlayerSetting.isBackgroundOn() ? 0 : 1);
         mBinding.backgroundText.setText(getSwitch(PlayerSetting.isBackgroundOn()));
+    }
+
+    private void setDownloadWifi(View view) {
+        DownloadSetting.putWifiOnly(!DownloadSetting.isWifiOnly());
+        mBinding.downloadWifiText.setText(getSwitch(DownloadSetting.isWifiOnly()));
+    }
+
+    private void setDownloadConcurrent(View view) {
+        int count = DownloadSetting.getMaxConcurrent() % DownloadSetting.MAX_CONCURRENT + 1;
+        DownloadSetting.putMaxConcurrent(count);
+        mBinding.downloadConcurrentText.setText(String.valueOf(count));
+        OfflineDownloadManager.setMaxParallelDownloads(count);
     }
 }

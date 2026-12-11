@@ -89,7 +89,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
         return new PriorityTaskDataSource.Factory(recovered, PLAYBACK_PRIORITY_MANAGER, C.PRIORITY_PLAYBACK_PRELOAD, true);
     }
 
-    static synchronized Cache getCache() {
+    public static synchronized Cache getCache() {
         if (cache != null) return cache;
         File dir = Path.exoCache();
         DiskCacheCapacityPolicy.Decision decision = resolveCapacity(dir, FileUtil.getDirectorySize(dir));
