@@ -27,9 +27,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -61,8 +64,19 @@ public final class LxHost {
         thread.setDaemon(true);
         return thread;
     });
+    /**
+     * QuickJS 上下文只能在创建它的线程上使用（跨线程调用直接抛
+     * "Must be call same thread in QuickJSContext.create!"）。所以上下文的创建、
+     * 全部 evaluate（预加载 / 用户脚本 / 分发 / 网络回调 / 定时器）和销毁
+     * 一律收敛到这条专用单线程，调用方线程只等待结果。
+     */
+    private static final ExecutorService JS = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "lx-js");
+        thread.setDaemon(true);
+        return thread;
+    });
 
-    private static Object context;
+    private static volatile Object context;
     private static String loadedSourceId;
     private static volatile JsonObject inited;
     private static volatile CountDownLatch initedLatch;
@@ -102,27 +116,37 @@ public final class LxHost {
 
     private static void ensureLoaded(MusicSource source) throws IOException {
         CountDownLatch latch;
+        String script;
         synchronized (LOCK) {
             if (context != null && source.id.equals(loadedSourceId) && inited != null) return;
             closeLocked();
-            String script = MusicSourceManager.readScript(source);
-            try {
-                context = createContext();
-                bindHostFunctions(context);
-                evaluate(context, readPreload(), "lx-preload.js");
+            script = MusicSourceManager.readScript(source);
+            initedLatch = new CountDownLatch(1);
+            latch = initedLatch;
+        }
+        try {
+            // 上下文创建 + 全部 evaluate 必须在 JS 专用线程（见 JS 注释）。
+            callJs(() -> {
+                Object ctx = createContext();
+                context = ctx;
+                bindHostFunctions(ctx);
+                evaluate(ctx, readPreload(), "lx-preload.js");
                 // 洛雪脚本初始化时会读 lx.currentScriptInfo.version 等元数据，必须在运行用户脚本前注入，
                 // 否则混淆脚本会因 currentScriptInfo 为 undefined 直接抛错。
-                evaluate(context, "globalThis.lx.currentScriptInfo = " + currentScriptInfoJson(source, script) + ";", "lx-script-info.js");
-                initedLatch = new CountDownLatch(1);
-                latch = initedLatch;
-                evaluate(context, script, source.fileName);
-            } catch (IOException e) {
+                evaluate(ctx, "globalThis.lx.currentScriptInfo = " + currentScriptInfoJson(source, script) + ";", "lx-script-info.js");
+                evaluate(ctx, script, source.fileName);
+                return null;
+            });
+        } catch (IOException e) {
+            synchronized (LOCK) {
                 closeLocked();
-                throw e;
-            } catch (Throwable e) {
-                closeLocked();
-                throw new IOException("音源加载失败：" + message(e), e);
             }
+            throw e;
+        } catch (Throwable e) {
+            synchronized (LOCK) {
+                closeLocked();
+            }
+            throw new IOException("音源加载失败：" + message(e), e);
         }
         // 多数音源是异步初始化（先联网拉配置再 send inited）。等待时必须释放 LOCK，
         // 否则网络/定时器回调拿不到锁、无法把结果送回 JS，inited 永远不会到。
@@ -161,7 +185,11 @@ public final class LxHost {
     private static String dispatch(MusicTrack track, String quality) throws IOException {
         int id;
         CompletableFuture<String> future = new CompletableFuture<>();
+        Object ctx;
+        String payloadJson;
         synchronized (LOCK) {
+            ctx = context;
+            if (ctx == null) throw new IOException("音源未加载");
             id = ++nextDispatchId;
             pending.put(id, future);
             JsonObject payload = new JsonObject();
@@ -171,13 +199,20 @@ public final class LxHost {
             info.addProperty("type", quality);
             info.add("musicInfo", musicInfo(track));
             payload.add("info", info);
-            try {
-                evaluate(context, "__lxDispatch(" + id + "," + quote(payload.toString()) + ")", "lx-dispatch.js");
-            } catch (Throwable e) {
-                pending.remove(id);
-                throw new IOException(message(e), e);
-            }
+            payloadJson = payload.toString();
         }
+        // evaluate 必须在 JS 专用线程；失败直接异常完成 future，不要让调用方等满超时。
+        JS.execute(() -> {
+            if (context != ctx) {
+                future.completeExceptionally(new IOException("音源已切换"));
+                return;
+            }
+            try {
+                evaluate(ctx, "__lxDispatch(" + id + "," + quote(payloadJson) + ")", "lx-dispatch.js");
+            } catch (Throwable e) {
+                future.completeExceptionally(e instanceof Exception ? (Exception) e : new IOException(message(e), e));
+            }
+        });
         try {
             String result = future.get(25, TimeUnit.SECONDS);
             JsonElement element = JsonParser.parseString(result);
@@ -425,28 +460,15 @@ public final class LxHost {
     }
 
     private static void requestDone(int id, String error, String responseJson) {
-        synchronized (LOCK) {
-            if (context == null) return;
-            try {
-                evaluate(context, "__lxRequestDone(" + id + "," + quote(error == null ? "" : error) + "," + quote(responseJson == null ? "null" : responseJson) + ")", "lx-request.js");
-            } catch (Throwable e) {
-                Log.w(TAG, "音源网络回调失败", e);
-            }
-        }
+        // OkHttp 回调在网络线程，必须转到 JS 专用线程再 evaluate。
+        postEvaluate(context, "__lxRequestDone(" + id + "," + quote(error == null ? "" : error) + "," + quote(responseJson == null ? "null" : responseJson) + ")", "lx-request.js", "音源网络回调失败");
     }
 
     private static void setTimer(int id, long delay, boolean repeat) {
         ScheduledFuture<?> old = timers.remove(id);
         if (old != null) old.cancel(false);
         Runnable task = () -> {
-            synchronized (LOCK) {
-                if (context == null) return;
-                try {
-                    evaluate(context, "__lxFireTimer(" + id + ")", "lx-timer.js");
-                } catch (Throwable e) {
-                    Log.w(TAG, "音源定时器失败", e);
-                }
-            }
+            postEvaluate(context, "__lxFireTimer(" + id + ")", "lx-timer.js", "音源定时器失败");
             if (!repeat) timers.remove(id);
         };
         ScheduledFuture<?> future = repeat ? TIMERS.scheduleAtFixedRate(task, delay, Math.max(1, delay), TimeUnit.MILLISECONDS) : TIMERS.schedule(task, delay, TimeUnit.MILLISECONDS);
@@ -477,6 +499,7 @@ public final class LxHost {
         }
     }
 
+    /** 调用方须持有 LOCK。上下文销毁转到 JS 专用线程（跨线程 destroy 同样会抛线程错误）。 */
     private static void closeLocked() {
         for (Call call : calls.values()) call.cancel();
         calls.clear();
@@ -484,19 +507,49 @@ public final class LxHost {
         timers.clear();
         for (CompletableFuture<String> future : pending.values()) future.completeExceptionally(new IOException("音源已切换"));
         pending.clear();
-        if (context != null) {
-            try {
-                invoke(context, "destroy");
-            } catch (Throwable ignored) {
-                try {
-                    invoke(context, "close");
-                } catch (Throwable ignoredAgain) {
-                }
-            }
-        }
+        Object ctx = context;
         context = null;
         loadedSourceId = null;
         inited = null;
+        if (ctx != null) {
+            JS.execute(() -> {
+                try {
+                    invoke(ctx, "destroy");
+                } catch (Throwable ignored) {
+                    try {
+                        invoke(ctx, "close");
+                    } catch (Throwable ignoredAgain) {
+                    }
+                }
+            });
+        }
+    }
+
+    /** 在 JS 专用线程执行并等待结果，异常原样抛回调用方。 */
+    private static <T> T callJs(Callable<T> task) throws Exception {
+        try {
+            return JS.submit(task).get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException(cause.getMessage(), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("音源加载被中断", e);
+        }
+    }
+
+    /** 把一段 JS 投递到专用线程执行；上下文已切换 / 已销毁时直接跳过。 */
+    private static void postEvaluate(Object ctx, String script, String name, String failLog) {
+        if (ctx == null) return;
+        JS.execute(() -> {
+            if (context != ctx) return;
+            try {
+                evaluate(ctx, script, name);
+            } catch (Throwable e) {
+                Log.w(TAG, failLog, e);
+            }
+        });
     }
 
     private static String readPreload() throws IOException {
