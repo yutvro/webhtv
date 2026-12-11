@@ -70,6 +70,8 @@ public final class OfflineDownloadManager {
 
     private static volatile DownloadManager manager;
     private static int maxParallelDownloads = -1;
+    /** 下载用的 CacheDataSource.Factory（保留引用，供缓存重建监听刷新）。 */
+    private static CacheDataSource.Factory cacheDataSourceFactoryRef;
 
     private OfflineDownloadManager() {
     }
@@ -86,37 +88,13 @@ public final class OfflineDownloadManager {
             DataSource.Factory upstreamFactory = new OkHttpDataSource.Factory(createDownloadClient());
             // 不要把缓存实例写死：webhtv 的播放缓存会按容量释放重建
             //（MediaSourceFactory.releaseCacheSession / rebuildCacheLocked），写死后下载管理器
-            // 仍引用已释放的旧缓存，一用就抛异常，全部下载 0 字节失败。每次创建数据源时
-            // 现取最新的缓存实例，缓存重建后下载自动用新实例。缓存出错时忽略缓存走网络
+            // 仍引用已释放的旧缓存，一用就抛异常，全部下载 0 字节失败。Factory 本身不能被继承
+            //（CacheDataSource.Factory 是 final），所以保留 Factory 实例并注册缓存监听，
+            // 缓存重建时立即用 setCache 跟进最新实例；缓存出错时忽略缓存走网络
             //（与播放侧一致），避免缓存问题直接导致下载失败。
-            // 注意：DefaultDownloaderFactory 要求 CacheDataSource.Factory，不能用
-            // DataSource.Factory 的 lambda；用匿名子类重写三个 create 方法刷新缓存。
-            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory() {
-                @Override
-                public CacheDataSource createDataSource() {
-                    refreshCache();
-                    return super.createDataSource();
-                }
-
-                @Override
-                public CacheDataSource createDataSourceForDownloading() {
-                    refreshCache();
-                    return super.createDataSourceForDownloading();
-                }
-
-                @Override
-                public CacheDataSource createDataSourceForRemovingDownload() {
-                    refreshCache();
-                    return super.createDataSourceForRemovingDownload();
-                }
-
-                private void refreshCache() {
-                    Cache currentCache = MediaSourceFactory.getCache();
-                    if (currentCache != null) setCache(currentCache);
-                }
-            };
-            cacheDataSourceFactory.setUpstreamDataSourceFactory(upstreamFactory);
-            cacheDataSourceFactory.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory().setCache(MediaSourceFactory.getCache()).setUpstreamDataSourceFactory(upstreamFactory).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+            cacheDataSourceFactoryRef = cacheDataSourceFactory;
+            MediaSourceFactory.addCacheListener(cacheDataSourceFactory::setCache);
             DownloaderFactory downloaderFactory = new DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run);
             manager = new DownloadManager(appContext, downloadIndex, downloaderFactory);
             manager.setRequirements(DownloadManager.DEFAULT_REQUIREMENTS);

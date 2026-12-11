@@ -58,6 +58,34 @@ public class MediaSourceFactory implements MediaSource.Factory {
     private static StandaloneDatabaseProvider databaseProvider;
     private static Cache cache;
 
+    /** 缓存重建时通知：下载管理器持有 CacheDataSource.Factory，须跟进最新缓存实例。 */
+    public interface CacheListener {
+        void onCacheCreated(Cache cache);
+    }
+
+    private static final java.util.List<CacheListener> cacheListeners = new java.util.ArrayList<>();
+
+    public static synchronized void addCacheListener(CacheListener listener) {
+        if (listener != null && !cacheListeners.contains(listener)) cacheListeners.add(listener);
+    }
+
+    public static synchronized void removeCacheListener(CacheListener listener) {
+        cacheListeners.remove(listener);
+    }
+
+    private static void notifyCacheCreated(Cache created) {
+        java.util.List<CacheListener> snapshot;
+        synchronized (MediaSourceFactory.class) {
+            snapshot = new java.util.ArrayList<>(cacheListeners);
+        }
+        for (CacheListener listener : snapshot) {
+            try {
+                listener.onCacheCreated(created);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private final DefaultMediaSourceFactory defaultMediaSourceFactory;
     private OkHttpDataSource.Factory httpDataSourceFactory;
     private DataSource.Factory dataSourceFactory;
@@ -98,6 +126,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
         cache = created;
         CACHE_CAPACITY_STATE.recordCreated(capacityBytes);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("exo-cache", "created capacityBytes=%d policy=%s existingBytes=%d availableBytes=%d reserveBytes=%d", capacityBytes, decision.state(), decision.existingCacheBytes(), decision.availableStorageBytes(), decision.reserveBytes());
+        notifyCacheCreated(created);
         return created;
     }
 
