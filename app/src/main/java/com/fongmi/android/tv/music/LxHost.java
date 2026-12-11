@@ -124,7 +124,7 @@ public final class LxHost {
         }
         String platform = platformOf(track);
         // 多源时单次分发超时收紧，避免一个死源把整首歌拖太久；单源保持原有 25 秒。
-        long dispatchTimeoutSeconds = ordered.size() > 1 ? 15 : 25;
+        long dispatchTimeoutSeconds = ordered.size() > 1 ? 40 : 60;
         List<String> failures = new ArrayList<>();
         for (MusicSource source : ordered) {
             try {
@@ -220,7 +220,7 @@ public final class LxHost {
         // 否则网络/定时器回调拿不到锁、无法把结果送回 JS，inited 永远不会到。
         boolean ready;
         try {
-            ready = latch.await(15, TimeUnit.SECONDS);
+            ready = latch.await(30, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             ready = false;
@@ -497,7 +497,7 @@ public final class LxHost {
                 builder.method(method.toUpperCase(Locale.ROOT), body);
             }
             long timeout = longValue(options, "timeout");
-            Call call = OkHttp.client(timeout > 0 ? timeout : 20000).newCall(builder.build());
+            Call call = OkHttp.client(timeout > 0 ? timeout : 60000).newCall(builder.build());
             calls.put(id, call);
             call.enqueue(new Callback() {
                 @Override

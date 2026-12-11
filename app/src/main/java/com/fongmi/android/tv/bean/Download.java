@@ -3,6 +3,7 @@ package com.fongmi.android.tv.bean;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.room.Entity;
+import androidx.room.Ignore;
 import androidx.room.Index;
 import androidx.room.PrimaryKey;
 
@@ -168,10 +169,18 @@ public class Download implements Diffable<Download> {
         return status == FAILED;
     }
 
-    /** 0~100，未知总大小时返回 -1。 */
+    /** Media3 实时百分比（HLS 等总大小未知时按分片算），不入库，列表刷新时注入。 */
+    @Ignore
+    private transient int livePercent = -1;
+
+    public void setLivePercent(int livePercent) {
+        this.livePercent = livePercent;
+    }
+
+    /** 0~100；总大小未知时用 Media3 实时百分比（HLS 按分片），都没有返回 -1。 */
     public int getProgress() {
-        if (totalBytes <= 0 || downloadedBytes < 0) return -1;
-        return (int) Math.min(100, downloadedBytes * 100 / totalBytes);
+        if (totalBytes > 0 && downloadedBytes >= 0) return (int) Math.min(100, downloadedBytes * 100 / totalBytes);
+        return livePercent >= 0 ? Math.min(100, livePercent) : -1;
     }
 
     @NonNull

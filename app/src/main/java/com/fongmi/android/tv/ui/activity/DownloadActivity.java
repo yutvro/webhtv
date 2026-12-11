@@ -152,6 +152,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
             item.setStatus(status);
             item.setDownloadedBytes(downloaded);
             item.setTotalBytes(total);
+            item.setLivePercent((int) media3.getPercentDownloaded());
             if (status == Download.DOWNLOADING || status == Download.DONE) item.setFailureReason(null);
             if (changed) {
                 try {

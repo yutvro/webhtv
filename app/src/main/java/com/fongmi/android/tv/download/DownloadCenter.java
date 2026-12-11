@@ -532,13 +532,13 @@ public final class DownloadCenter {
 
     /** 解析 Download.headersJson，非法 / 为空返回空表。 */
     public static Map<String, String> parseHeaders(String headersJson) {
-        if (TextUtils.isEmpty(headersJson)) return Collections.emptyMap();
+        if (TextUtils.isEmpty(headersJson)) return new java.util.HashMap<>();
         try {
             Map<String, String> map = App.gson().fromJson(headersJson, new TypeToken<Map<String, String>>() {
             }.getType());
-            return map == null ? Collections.emptyMap() : map;
+            return map == null ? new java.util.HashMap<>() : new java.util.HashMap<>(map);
         } catch (Exception e) {
-            return Collections.emptyMap();
+            return new java.util.HashMap<>();
         }
     }
 
