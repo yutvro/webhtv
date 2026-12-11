@@ -485,6 +485,10 @@ public final class DownloadCenter {
 
         @Override
         public void onDownloadChanged(DownloadManager manager, androidx.media3.exoplayer.offline.Download download, @Nullable Exception finalException) {
+            // 失败时把 Media3 的原因记到 logcat，否则界面只看到 FAILED、看不到为什么失败。
+            if (download.state == androidx.media3.exoplayer.offline.Download.STATE_FAILED && finalException != null) {
+                android.util.Log.w("DownloadCenter", "download failed: " + download.request.id + " url=" + download.request.uri, finalException);
+            }
             syncDownload(download);
         }
 

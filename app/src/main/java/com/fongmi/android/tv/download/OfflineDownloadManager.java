@@ -81,12 +81,19 @@ public final class OfflineDownloadManager {
     public static synchronized DownloadManager getManager(Context context) {
         if (manager == null) {
             Context appContext = context.getApplicationContext();
-            // 必须复用 Exo 播放用的同一个 SimpleCache，否则离线播放命中不了下载缓存。
-            Cache cache = MediaSourceFactory.getCache();
             DatabaseProvider databaseProvider = new StandaloneDatabaseProvider(appContext);
             DefaultDownloadIndex downloadIndex = new DefaultDownloadIndex(databaseProvider);
             DataSource.Factory upstreamFactory = new OkHttpDataSource.Factory(createDownloadClient());
-            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstreamFactory);
+            // 不要把缓存实例写死：webhtv 的播放缓存会按容量释放重建
+            //（MediaSourceFactory.releaseCacheSession / rebuildCacheLocked），写死后下载管理器
+            // 仍引用已释放的旧缓存，一用就抛异常，全部下载 0 字节失败。每次创建数据源时
+            // 现取最新的缓存实例，缓存重建后下载自动用新实例。缓存出错时忽略缓存走网络
+            //（与播放侧一致），避免缓存问题直接导致下载失败。
+            DataSource.Factory cacheDataSourceFactory = () -> {
+                Cache currentCache = MediaSourceFactory.getCache();
+                if (currentCache == null) return upstreamFactory.createDataSource();
+                return new CacheDataSource.Factory().setCache(currentCache).setUpstreamDataSourceFactory(upstreamFactory).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource();
+            };
             DownloaderFactory downloaderFactory = new DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run);
             manager = new DownloadManager(appContext, downloadIndex, downloaderFactory);
             manager.setRequirements(DownloadManager.DEFAULT_REQUIREMENTS);
