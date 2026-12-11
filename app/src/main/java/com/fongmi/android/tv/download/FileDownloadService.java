@@ -31,11 +31,17 @@ public class FileDownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // startForegroundService 启动后必须先 startForeground，哪怕任务已结束，否则系统抛
+        // ForegroundServiceDidNotStartInTimeException 崩溃。
+        try {
+            startForegroundWithNotification();
+        } catch (Exception ignored) {
+        }
         if (!FileDownloadEngine.hasWork()) {
+            stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForegroundWithNotification();
         return START_STICKY;
     }
 
