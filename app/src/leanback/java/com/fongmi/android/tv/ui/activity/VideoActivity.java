@@ -264,6 +264,8 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
     private SiteViewModel mViewModel;
     private List<String> mBroken;
     private History mHistory;
+    /** 从下载列表点开的那条已下载记录，离线播放最稳的一层匹配（不依赖 historyKey/cid）。 */
+    private Download mOfflineDownload;
     private boolean fullscreen;
     private boolean initAuto;
     private boolean autoMode;
@@ -1110,6 +1112,7 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
             getDetail();
             return;
         }
+        mOfflineDownload = download;
         String[] parts = download.getHistoryKey() == null ? new String[0] : download.getHistoryKey().split(AppDatabase.SYMBOL);
         if (parts.length >= 2) getIntent().putExtra("key", parts[0]).putExtra("id", parts[1]);
         mHistory = History.find(getHistoryKey());
@@ -1277,8 +1280,17 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
      * @return 已走离线返回 true，调用方不再发在线请求；未下载返回 false，走原有流程。
      */
     private boolean tryPlayOffline(Flag flag, Episode episode) {
-        if (mHistory == null || flag == null || episode == null) return false;
-        Download download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
+        if (flag == null || episode == null) return false;
+        // 三层匹配，任一命中即离线播：1) 从下载列表点开的那条记录（集链接相同直接用，
+        // 不依赖任何 key）；2) historyKey + 集链接；3) 只按集链接（historyKey 含 cid，
+        // 下载时与播放时 cid 不一致时第 2 层会 miss）。切集时第 1 层不匹配自然落到 2/3 层。
+        Download download = null;
+        if (mOfflineDownload != null && mOfflineDownload.isDone()
+                && episode.getUrl() != null && episode.getUrl().equals(mOfflineDownload.getEpisodeUrl())) {
+            download = mOfflineDownload;
+        }
+        if (download == null && mHistory != null) download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
+        if (download == null) download = DownloadCenter.findDoneByEpisodeUrl(episode.getUrl());
         if (download == null || TextUtils.isEmpty(download.getResolvedUrl())) return false;
         setPlayer(offlineResult(download, flag));
         return true;

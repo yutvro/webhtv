@@ -22,6 +22,10 @@ public abstract class DownloadDao extends BaseDao<Download> {
     @Query("SELECT * FROM `Download` WHERE historyKey = :historyKey AND status = 3 ORDER BY createTime DESC")
     public abstract List<Download> findDoneByHistoryKey(String historyKey);
 
+    /** 按集链接单独查已完成记录：historyKey 含 cid，下载时与播放时 cid 不一致时兜底。 */
+    @Query("SELECT * FROM `Download` WHERE episodeUrl = :episodeUrl AND status = 3 ORDER BY createTime DESC LIMIT 1")
+    public abstract Download findDoneByEpisodeUrl(String episodeUrl);
+
     @Query("SELECT * FROM `Download` WHERE status IN (0, 1) ORDER BY createTime ASC")
     public abstract List<Download> findActive();
 

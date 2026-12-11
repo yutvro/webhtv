@@ -18,7 +18,7 @@ public class DownloadSetting {
     }
 
     public static int getMaxConcurrent() {
-        return Math.clamp(Prefers.getInt("download_max_concurrent", 1), MIN_CONCURRENT, MAX_CONCURRENT);
+        return Math.clamp(Prefers.getInt("download_max_concurrent", 2), MIN_CONCURRENT, MAX_CONCURRENT);
     }
 
     public static void putMaxConcurrent(int count) {

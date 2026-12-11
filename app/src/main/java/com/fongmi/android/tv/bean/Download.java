@@ -121,6 +121,19 @@ public class Download implements Diffable<Download> {
         return item != null && item.getStatus() == DONE ? item : null;
     }
 
+    /**
+     * 按集链接单独查已完成记录。historyKey 含 cid，下载时与播放时 cid 不一致
+     * （换配置 / 换源）时按 historyKey+episodeUrl 的 md5 id 会 miss，这里兜底。
+     */
+    public static Download findDoneByEpisodeUrl(String episodeUrl) {
+        if (episodeUrl == null || episodeUrl.isEmpty()) return null;
+        try {
+            return AppDatabase.get().getDownloadDao().findDoneByEpisodeUrl(episodeUrl);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public static boolean isDownloaded(String historyKey, String episodeUrl) {
         return findDone(historyKey, episodeUrl) != null;
     }

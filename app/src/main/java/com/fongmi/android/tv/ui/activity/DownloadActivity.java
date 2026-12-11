@@ -3,6 +3,7 @@ package com.fongmi.android.tv.ui.activity;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.MenuItem;
 import android.view.View;
 
@@ -16,13 +17,18 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.databinding.ActivityDownloadBinding;
 import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.OfflineDownloadManager;
 import com.fongmi.android.tv.ui.adapter.DownloadAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.utils.Notify;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * “我的下载”列表（移动端 / Leanback 共用，布局按 flavor 分放，id 一致）。
@@ -40,6 +46,10 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     private ActivityDownloadBinding mBinding;
     private DownloadAdapter mAdapter;
     private List<Download> mItems = new ArrayList<>();
+    /** 速度估算：id -> {上次已下字节, 上次采样时刻 uptimeMillis}。 */
+    private final Map<String, long[]> mLastSample = new HashMap<>();
+    /** 速度估算结果：id -> 字节/秒，算不出（首帧/暂停/回退）时不在表里，界面不显示。 */
+    private final Map<String, Long> mSpeeds = new HashMap<>();
 
     private final Runnable mRefresh = new Runnable() {
         @Override
@@ -89,11 +99,91 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
 
     private void refresh() {
         mItems = DownloadCenter.getAll();
+        syncLiveState();
+        mAdapter.setSpeeds(mSpeeds);
         // 保留勾选状态：只剔除已被删掉的 id，定时刷新不打扰多选。
         mAdapter.retainSelection(mItems);
         mAdapter.setItems(mItems, () -> mBinding.progressLayout.showContent(true, mAdapter.getItemCount()));
         updateStorageInfo();
         updateSelectionBar();
+    }
+
+    /**
+     * Media3 的 onDownloadChanged 不可靠地推送进度（下载中 Room 里 status/bytes
+     * 长期不更新，列表一直显示等待下载），所以刷新时主动拉 Media3 索引的实时状态
+     * 覆盖条目对象，状态映射与 DownloadCenter.ProgressListener 一致，并同步回 Room。
+     * 已完成条目跳过（终态已同步）；Media3 里查不到（还没入队/已被移除）保持 Room 值。
+     */
+    private void syncLiveState() {
+        long now = SystemClock.uptimeMillis();
+        Set<String> liveIds = new HashSet<>();
+        for (Download item : mItems) {
+            if (item.isDone()) continue;
+            androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
+            if (media3 == null) continue;
+            int status;
+            switch (media3.state) {
+                case androidx.media3.exoplayer.offline.Download.STATE_QUEUED:
+                    status = Download.QUEUED;
+                    break;
+                case androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING:
+                    status = Download.DOWNLOADING;
+                    break;
+                case androidx.media3.exoplayer.offline.Download.STATE_STOPPED:
+                    status = media3.stopReason != androidx.media3.exoplayer.offline.Download.STOP_REASON_NONE
+                            ? Download.PAUSED : Download.QUEUED;
+                    break;
+                case androidx.media3.exoplayer.offline.Download.STATE_COMPLETED:
+                    status = Download.DONE;
+                    break;
+                case androidx.media3.exoplayer.offline.Download.STATE_FAILED:
+                    status = Download.FAILED;
+                    break;
+                default:
+                    // STATE_REMOVING / STATE_RESTARTING：不动，等移除/重建。
+                    continue;
+            }
+            long downloaded = media3.getBytesDownloaded();
+            long total = media3.contentLength;
+            if (status == Download.DONE && total > 0) downloaded = total;
+            boolean changed = item.getStatus() != status
+                    || item.getDownloadedBytes() != downloaded
+                    || item.getTotalBytes() != total;
+            item.setStatus(status);
+            item.setDownloadedBytes(downloaded);
+            item.setTotalBytes(total);
+            if (status == Download.DOWNLOADING || status == Download.DONE) item.setFailureReason(null);
+            if (changed) {
+                try {
+                    item.save();
+                } catch (Exception ignored) {
+                    // 同步回 Room 失败不影响本次列表显示，下轮刷新再试。
+                }
+            }
+            if (status == Download.DOWNLOADING) {
+                liveIds.add(item.getId());
+                updateSpeed(item.getId(), downloaded, now);
+            }
+        }
+        // 不再下载中的条目清掉采样与速度，避免残留旧速度。
+        mLastSample.keySet().retainAll(liveIds);
+        mSpeeds.keySet().retainAll(liveIds);
+    }
+
+    /** 用相邻两次刷新的已下字节差估算速度；间隔太短保留旧采样拉长窗口。 */
+    private void updateSpeed(String id, long downloaded, long now) {
+        long[] last = mLastSample.get(id);
+        if (last == null) {
+            mLastSample.put(id, new long[]{downloaded, now});
+            return;
+        }
+        long elapsed = now - last[1];
+        if (elapsed < 500) return;
+        long delta = downloaded - last[0];
+        if (delta > 0) mSpeeds.put(id, delta * 1000 / elapsed);
+        else mSpeeds.remove(id);
+        last[0] = downloaded;
+        last[1] = now;
     }
 
     /** 顶部存储占用：条数 + 已下载（DONE）总大小。 */

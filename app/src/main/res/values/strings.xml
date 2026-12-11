@@ -1553,7 +1553,7 @@
     <string name="download_paused">已暂停</string>
     <string name="download_done">已下载</string>
     <string name="download_failed">下载失败</string>
-    <string name="download_queued">排队中</string>
+    <string name="download_queued">等待下载</string>
     <string name="download_cancelled">下载已取消</string>
     <string name="download_unsupported">该源不支持下载</string>
     <string name="download_unsupported_live">直播无法下载</string>

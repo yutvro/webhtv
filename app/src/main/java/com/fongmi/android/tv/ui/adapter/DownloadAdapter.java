@@ -15,7 +15,9 @@ import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 
@@ -30,6 +32,8 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
 
     private final OnClickListener listener;
     private final Set<String> selectedIds = new HashSet<>();
+    /** 下载速度（字节/秒），Activity 按相邻刷新字节差估算后喂进来，算不出的不在表里。 */
+    private final Map<String, Long> speeds = new HashMap<>();
     private boolean selectMode;
 
     public DownloadAdapter(OnClickListener listener) {
@@ -47,6 +51,11 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         void onDelete(Download item);
 
         void onSelectionChanged();
+    }
+
+    public void setSpeeds(Map<String, Long> speeds) {
+        this.speeds.clear();
+        if (speeds != null) this.speeds.putAll(speeds);
     }
 
     public boolean isSelectMode() {
@@ -105,8 +114,14 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         holder.binding.episode.setText(item.getEpisodeName());
         holder.binding.status.setText(statusText(item));
         int progress = item.getProgress();
-        holder.binding.progress.setIndeterminate(progress < 0 && item.isActive());
-        if (progress >= 0) holder.binding.progress.setProgress(progress, true);
+        // 只有下载中且总大小未知才用不确定进度；等待下载/暂停/完成都用确定进度，不闪。
+        // 值没变时不重复 set，避免不确定动画每轮刷新被重启看起来闪动。
+        boolean indeterminate = item.getStatus() == Download.DOWNLOADING && progress < 0;
+        if (holder.binding.progress.isIndeterminate() != indeterminate) holder.binding.progress.setIndeterminate(indeterminate);
+        if (!indeterminate) {
+            int value = Math.max(progress, 0);
+            if (holder.binding.progress.getProgress() != value) holder.binding.progress.setProgress(value, false);
+        }
         boolean selected = selectMode && isSelected(item);
         holder.binding.check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
         holder.binding.check.setChecked(selected);
@@ -148,13 +163,21 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         String text = ResUtil.getString(res);
         if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) text += "：" + item.getFailureReason();
         int progress = item.getProgress();
-        if (progress >= 0) text += " · " + progress + "%";
+        if (progress >= 0 && (item.getStatus() == Download.DOWNLOADING || item.isPaused())) text += " · " + progress + "%";
         String size = sizeText(item);
         if (!size.isEmpty()) text += " · " + size;
+        if (item.getStatus() == Download.DOWNLOADING) {
+            Long speed = speeds.get(item.getId());
+            if (speed != null && speed > 0) text += " · " + formatSize(speed) + "/s";
+        }
         return text;
     }
 
     private String sizeText(Download item) {
+        if (item.isDone()) {
+            long bytes = item.getDownloadedBytes() > 0 ? item.getDownloadedBytes() : item.getTotalBytes();
+            return bytes > 0 ? formatSize(bytes) : "";
+        }
         if (item.getTotalBytes() > 0) return formatSize(item.getDownloadedBytes()) + " / " + formatSize(item.getTotalBytes());
         if (item.getDownloadedBytes() > 0) return formatSize(item.getDownloadedBytes());
         return "";

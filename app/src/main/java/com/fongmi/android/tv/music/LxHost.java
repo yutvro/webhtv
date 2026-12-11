@@ -104,31 +104,82 @@ public final class LxHost {
         Prefers.put("music_quality", TextUtils.isEmpty(quality) ? "auto" : quality);
     }
 
+    /**
+     * 解析播放地址：按顺序尝试全部已导入音源（当前激活源优先，其余按列表顺序）。
+     * 某个源加载失败、未声明该平台或解析失败（包括后端域名失效这类网络错误）
+     * 就自动换下一个源；全部失败才抛错，并汇总每个源的失败原因。
+     * 成功解析的源设为激活源，后续歌曲直接用能用的源。
+     */
     public static String resolve(MusicTrack track) throws IOException {
         if (track == null || TextUtils.isEmpty(track.id)) throw new IOException("歌曲信息无效");
-        MusicSource source = MusicSourceManager.getActive();
-        if (source == null) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        List<MusicSource> imported = MusicSourceManager.getSources();
+        if (imported.isEmpty()) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        MusicSource active = MusicSourceManager.getActive();
+        List<MusicSource> ordered = new ArrayList<>();
+        if (active != null) ordered.add(active);
+        for (MusicSource source : imported) {
+            boolean duplicate = false;
+            for (MusicSource added : ordered) if (added.id.equals(source.id)) duplicate = true;
+            if (!duplicate) ordered.add(source);
+        }
         String platform = platformOf(track);
+        // 多源时单次分发超时收紧，避免一个死源把整首歌拖太久；单源保持原有 25 秒。
+        long dispatchTimeoutSeconds = ordered.size() > 1 ? 15 : 25;
+        List<String> failures = new ArrayList<>();
+        for (MusicSource source : ordered) {
+            try {
+                String url = resolveWithSource(source, track, platform, dispatchTimeoutSeconds);
+                if (active == null || !source.id.equals(active.id)) {
+                    // 设为激活源：数据源弹窗能看到变化，后续歌曲优先用这个能用的源。
+                    // setActive 会 reset 已加载上下文，下一首歌会重载一次该源，之后走缓存。
+                    MusicSourceManager.setActive(source.id);
+                }
+                return url;
+            } catch (IOException e) {
+                Log.w(TAG, "音源解析失败，尝试下一个：" + source.displayName() + "：" + e.getMessage());
+                failures.add(source.displayName() + "：" + e.getMessage());
+            }
+        }
+        if (failures.size() == 1) throw new IOException("音源解析失败：" + failures.get(0));
+        throw new IOException("全部音源解析失败（" + String.join("；", failures) + "），请导入其它音源");
+    }
+
+    /** 用单个音源解析；失败抛 IOException，原因不带源名前缀，由调用方汇总。 */
+    private static String resolveWithSource(MusicSource source, MusicTrack track, String platform, long dispatchTimeoutSeconds) throws IOException {
         ensureLoaded(source);
         synchronized (LOCK) {
             JsonObject sources = object(inited, "sources");
             if (sources == null || !sources.has(platform)) {
-                throw new IOException("当前音源不支持" + platformName(platform) + "，请切换音源或平台");
+                throw new IOException("不支持" + platformName(platform));
             }
         }
         List<String> qualities = qualities(platform);
-        if (qualities.isEmpty()) throw new IOException("当前音源不支持" + platformName(platform) + "或未声明可用音质");
+        if (qualities.isEmpty()) throw new IOException("不支持" + platformName(platform) + "或未声明可用音质");
         IOException last = null;
         for (String quality : qualities) {
             try {
-                String url = dispatch(track, quality);
+                String url = dispatch(track, quality, dispatchTimeoutSeconds);
                 if (url.startsWith("http://") || url.startsWith("https://")) return url;
-                last = new IOException("音源返回了无效的播放地址");
+                last = new IOException("返回了无效的播放地址");
             } catch (IOException e) {
                 last = e;
+                // 后端连不上（域名失效/超时/连接失败）时换音质也没用，直接换下一个源，
+                // 不要在死源上把每个音质都等一遍。
+                if (isBackendUnreachable(e)) break;
             }
         }
-        throw last == null ? new IOException("音源解析失败") : new IOException("音源解析失败：" + last.getMessage(), last);
+        throw last == null ? new IOException("解析失败") : last;
+    }
+
+    /** 是否后端不可达类错误：这类错误与音质无关，继续尝试其它音质只会白等。 */
+    private static boolean isBackendUnreachable(IOException e) {
+        String text = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+        return text.contains("unable to resolve host")
+                || text.contains("no address associated")
+                || text.contains("failed to connect")
+                || text.contains("connection refused")
+                || text.contains("timed out")
+                || text.contains("timeout");
     }
 
     private static void ensureLoaded(MusicSource source) throws IOException {
@@ -163,7 +214,7 @@ public final class LxHost {
             synchronized (LOCK) {
                 closeLocked();
             }
-            throw new IOException("音源加载失败：" + message(e), e);
+            throw new IOException("加载失败：" + message(e), e);
         }
         // 多数音源是异步初始化（先联网拉配置再 send inited）。等待时必须释放 LOCK，
         // 否则网络/定时器回调拿不到锁、无法把结果送回 JS，inited 永远不会到。
@@ -177,12 +228,12 @@ public final class LxHost {
         synchronized (LOCK) {
             if (!ready || inited == null) {
                 closeLocked();
-                throw new IOException("音源未完成初始化，可能已失效");
+                throw new IOException("未完成初始化，可能已失效");
             }
             JsonObject sources = object(inited, "sources");
             if (sources == null || sources.size() == 0) {
                 closeLocked();
-                throw new IOException("当前音源未声明任何平台，请切换音源");
+                throw new IOException("未声明任何平台");
             }
             loadedSourceId = source.id;
         }
@@ -199,7 +250,7 @@ public final class LxHost {
         return info.toString();
     }
 
-    private static String dispatch(MusicTrack track, String quality) throws IOException {
+    private static String dispatch(MusicTrack track, String quality, long timeoutSeconds) throws IOException {
         int id;
         CompletableFuture<String> future = new CompletableFuture<>();
         Object ctx;
@@ -231,7 +282,7 @@ public final class LxHost {
             }
         });
         try {
-            String result = future.get(25, TimeUnit.SECONDS);
+            String result = future.get(timeoutSeconds, TimeUnit.SECONDS);
             JsonElement element = JsonParser.parseString(result);
             if (element.isJsonPrimitive()) return element.getAsString();
             if (element.isJsonObject()) {

@@ -81,6 +81,11 @@ public final class DownloadCenter {
         return Download.findDone(historyKey, episodeUrl);
     }
 
+    /** 按集链接单独查已完成记录，historyKey（含 cid）对不上时的离线播放兜底。 */
+    public static Download findDoneByEpisodeUrl(String episodeUrl) {
+        return Download.findDoneByEpisodeUrl(episodeUrl);
+    }
+
     /**
      * 同一剧（historyKey）全部已下载完成的记录，按集数顺序排好（离线连播拼选集列表用）。
      * 集数从 episodeName 提取（第2集 / EP02 等），提取不到的排在后面并按创建时间；
