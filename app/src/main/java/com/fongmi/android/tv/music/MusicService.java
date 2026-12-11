@@ -100,7 +100,7 @@ public class MusicService extends Service implements Player.Listener, AudioManag
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                         .build();
             }
-        }).build();
+        }).setId("music").build();
         startForegroundNotification();
         handler.post(progress);
     }
