@@ -89,7 +89,20 @@ public final class NeteaseApi implements MusicApi {
 
     @Override
     public List<MusicTrack> playlistTracks(String playlistId) throws IOException {
-        JsonObject root = get("/api/playlist/detail?id=" + encode(playlistId));
+        IOException last = null;
+        for (String path : new String[]{"/api/playlist/detail?id=", "/api/v6/playlist/detail?id="}) {
+            try {
+                List<MusicTrack> tracks = fetchPlaylistTracks(path + encode(playlistId));
+                if (!tracks.isEmpty()) return tracks;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("歌单里没有可加载的歌曲");
+    }
+
+    private List<MusicTrack> fetchPlaylistTracks(String path) throws IOException {
+        JsonObject root = get(path);
         JsonObject playlist = object(root, "result");
         if (playlist == null) playlist = object(root, "playlist");
         List<MusicTrack> tracks = tracks(array(playlist, "tracks"));
@@ -157,12 +170,13 @@ public final class NeteaseApi implements MusicApi {
             JsonObject item = asObject(element);
             if (item == null) continue;
             MusicTrack track = new MusicTrack();
+            track.source = "wy";
             track.id = string(item, "id");
             track.name = string(item, "name");
             track.durationMs = number(item, "duration");
             if (track.durationMs == 0) track.durationMs = number(item, "dt");
             JsonArray artists = array(item, "artists");
-            if (artists == null) artists = array(item, "ar");
+            if (artists.isEmpty()) artists = array(item, "ar");
             track.singer = joinArtists(artists);
             JsonObject album = object(item, "album");
             if (album == null) album = object(item, "al");
@@ -230,10 +244,11 @@ public final class NeteaseApi implements MusicApi {
         return parent == null ? null : asObject(parent.get(key));
     }
 
+    /** 字段缺失 / 类型不符时返回空数组（不返回 null），调用方直接迭代不会 NPE。 */
     private static JsonArray array(JsonObject parent, String key) {
-        if (parent == null) return null;
+        if (parent == null) return new JsonArray();
         JsonElement element = parent.get(key);
-        return element != null && element.isJsonArray() ? element.getAsJsonArray() : null;
+        return element != null && element.isJsonArray() ? element.getAsJsonArray() : new JsonArray();
     }
 
     private static String first(JsonObject object, String... keys) {

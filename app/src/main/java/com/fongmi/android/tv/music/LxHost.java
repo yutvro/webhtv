@@ -98,9 +98,16 @@ public final class LxHost {
         if (track == null || TextUtils.isEmpty(track.id)) throw new IOException("歌曲信息无效");
         MusicSource source = MusicSourceManager.getActive();
         if (source == null) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        String platform = platformOf(track);
         ensureLoaded(source);
-        List<String> qualities = qualities();
-        if (qualities.isEmpty()) throw new IOException("当前音源不支持网易云或未声明可用音质");
+        synchronized (LOCK) {
+            JsonObject sources = object(inited, "sources");
+            if (sources == null || !sources.has(platform)) {
+                throw new IOException("当前音源不支持" + platformName(platform) + "，请切换音源或平台");
+            }
+        }
+        List<String> qualities = qualities(platform);
+        if (qualities.isEmpty()) throw new IOException("当前音源不支持" + platformName(platform) + "或未声明可用音质");
         IOException last = null;
         for (String quality : qualities) {
             try {
@@ -163,9 +170,9 @@ public final class LxHost {
                 throw new IOException("音源未完成初始化，可能已失效");
             }
             JsonObject sources = object(inited, "sources");
-            if (sources == null || !sources.has("wy")) {
+            if (sources == null || sources.size() == 0) {
                 closeLocked();
-                throw new IOException("当前音源不支持网易云，请切换音源");
+                throw new IOException("当前音源未声明任何平台，请切换音源");
             }
             loadedSourceId = source.id;
         }
@@ -193,7 +200,7 @@ public final class LxHost {
             id = ++nextDispatchId;
             pending.put(id, future);
             JsonObject payload = new JsonObject();
-            payload.addProperty("source", "wy");
+            payload.addProperty("source", platformOf(track));
             payload.addProperty("action", "musicUrl");
             JsonObject info = new JsonObject();
             info.addProperty("type", quality);
@@ -236,9 +243,12 @@ public final class LxHost {
         JsonObject info = new JsonObject();
         info.addProperty("name", track.name);
         info.addProperty("singer", track.singer);
-        info.addProperty("source", "wy");
+        info.addProperty("source", platformOf(track));
         info.addProperty("songmid", track.id);
         info.addProperty("id", track.id);
+        // 酷狗脚本取 hash、咪咕脚本取 copyrightId；元数据层没给时用 id 兜底，避免脚本读到空值。
+        info.addProperty("hash", TextUtils.isEmpty(track.hash) ? track.id : track.hash);
+        info.addProperty("copyrightId", TextUtils.isEmpty(track.copyrightId) ? track.id : track.copyrightId);
         info.addProperty("img", track.cover);
         info.addProperty("albumName", track.album);
         info.addProperty("albumId", track.albumId);
@@ -258,13 +268,13 @@ public final class LxHost {
         return info;
     }
 
-    private static List<String> qualities() {
+    private static List<String> qualities(String platform) {
         List<String> declared = new ArrayList<>();
         synchronized (LOCK) {
             JsonObject sources = object(inited, "sources");
-            JsonObject wy = object(sources, "wy");
-            JsonArray array = wy == null ? null : array(wy, "qualitys");
-            if (array == null && wy != null) array = array(wy, "qualities");
+            JsonObject declaredSource = object(sources, platform);
+            JsonArray array = declaredSource == null ? null : array(declaredSource, "qualitys");
+            if (array == null && declaredSource != null) array = array(declaredSource, "qualities");
             if (array != null) for (JsonElement element : array) declared.add(element.getAsString());
         }
         List<String> preferred = Arrays.asList("320k", "flac", "128k", "flac24bit");
@@ -272,6 +282,23 @@ public final class LxHost {
         for (String quality : preferred) if (declared.contains(quality)) result.add(quality);
         for (String quality : declared) if (!result.contains(quality)) result.add(quality);
         return result;
+    }
+
+    /** 歌曲所属平台（洛雪 source id）；旧数据没写 source 时按网易云处理。 */
+    private static String platformOf(MusicTrack track) {
+        return track == null || TextUtils.isEmpty(track.source) ? "wy" : track.source;
+    }
+
+    private static String platformName(String platform) {
+        if (platform == null) return "";
+        return switch (platform) {
+            case "wy" -> "网易云";
+            case "tx" -> "QQ音乐";
+            case "kw" -> "酷我";
+            case "kg" -> "酷狗";
+            case "mg" -> "咪咕";
+            default -> platform;
+        };
     }
 
     private static Object createContext() throws Exception {

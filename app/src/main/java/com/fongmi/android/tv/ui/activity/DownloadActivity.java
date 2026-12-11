@@ -13,9 +13,7 @@ import androidx.viewbinding.ViewBinding;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
-import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.databinding.ActivityDownloadBinding;
-import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.download.DownloadCenter;
 import com.fongmi.android.tv.ui.adapter.DownloadAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -88,14 +86,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
             Notify.show(statusString(item));
             return;
         }
-        History history = History.find(item.getHistoryKey());
-        if (history != null) {
-            VideoActivity.start(this, history.getSiteKey(), history.getVodId(), history.getVodName(), history.getVodPic());
-            return;
-        }
-        String[] parts = item.getHistoryKey().split(AppDatabase.SYMBOL);
-        if (parts.length < 2) return;
-        VideoActivity.start(this, parts[0], parts[1], item.getVodName());
+        // 已下载直接离线播放这一集（哔哩式），不绕详情页在线加载，断网也能播。
+        VideoActivity.startOffline(this, item.getId(), item.getVodName());
     }
 
     @Override

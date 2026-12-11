@@ -13,8 +13,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicSearchBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
-import com.fongmi.android.tv.music.api.MusicApi;
-import com.fongmi.android.tv.music.api.NeteaseApi;
+import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -25,7 +24,6 @@ import java.util.List;
 
 public class MusicSearchActivity extends BaseActivity {
 
-    private final MusicApi api = new NeteaseApi();
     private ActivityMusicSearchBinding binding;
     private MusicTrackAdapter adapter;
     private MusicMiniBar miniBar;
@@ -41,6 +39,7 @@ public class MusicSearchActivity extends BaseActivity {
         binding.recycler.setLayoutManager(new LinearLayoutManager(this));
         binding.recycler.setAdapter(adapter);
         miniBar = new MusicMiniBar(binding.mini);
+        binding.keyword.setHint("搜索" + MusicPlatforms.nameOf(MusicPlatforms.currentId()) + "歌曲");
         binding.keyword.requestFocus();
     }
 
@@ -69,7 +68,7 @@ public class MusicSearchActivity extends BaseActivity {
         setStatus(getString(R.string.music_loading));
         Task.execute(() -> {
             try {
-                List<MusicTrack> result = api.search(keyword);
+                List<MusicTrack> result = MusicPlatforms.currentApi().search(keyword);
                 App.post(() -> {
                     adapter.setItems(result);
                     setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");

@@ -11,6 +11,10 @@ public class MusicTrack implements Serializable {
     public String cover = "";
     public long durationMs;
     public String source = "wy";
+    /** 酷狗歌曲 hash（洛雪 musicInfo.hash），其它平台为空。 */
+    public String hash = "";
+    /** 咪咕 copyrightId（洛雪 musicInfo.copyrightId），其它平台为空。 */
+    public String copyrightId = "";
 
     public String subtitle() {
         return album == null || album.isEmpty() ? singer : singer + " · " + album;

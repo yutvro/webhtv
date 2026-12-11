@@ -17,8 +17,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
-import com.fongmi.android.tv.music.api.MusicApi;
-import com.fongmi.android.tv.music.api.NeteaseApi;
+import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicLyricAdapter;
@@ -34,7 +33,6 @@ import java.util.List;
 /** 羊壳式全屏播放器：旋转唱片、同步歌词、播放模式与队列。 */
 public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Listener {
 
-    private final MusicApi api = new NeteaseApi();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ActivityMusicPlayerBinding binding;
     private MusicLyricAdapter lyricAdapter;
@@ -199,7 +197,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         if (lyricsVisible) toggleLyricsVisibilityOnly();
         Task.execute(() -> {
             try {
-                List<MusicLyric> lyrics = api.lyrics(track.id);
+                List<MusicLyric> lyrics = MusicPlatforms.api(track.source).lyrics(track.id);
                 App.post(() -> {
                     if (!track.id.equals(lyricTrackId)) return;
                     lyricAdapter.setItems(lyrics);

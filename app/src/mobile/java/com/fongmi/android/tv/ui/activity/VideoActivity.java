@@ -453,6 +453,14 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         activity.startActivity(intent);
     }
 
+    /** 从“我的下载”直接离线播放已下载的这一集，不依赖详情页在线加载（断网也能播）。 */
+    public static void startOffline(Activity activity, String downloadId, String name) {
+        Intent intent = new Intent(activity, VideoActivity.class);
+        intent.putExtra("downloadId", downloadId);
+        intent.putExtra("name", name);
+        activity.startActivity(intent);
+    }
+
     private String getName() {
         return Objects.toString(getIntent().getStringExtra("name"), "");
     }
@@ -1232,9 +1240,48 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     }
 
     private void checkId() {
+        String downloadId = Objects.toString(getIntent().getStringExtra("downloadId"), "");
+        if (!downloadId.isEmpty()) {
+            playOfflineDownload(downloadId);
+            return;
+        }
         if (getId().startsWith("push://")) getIntent().putExtra("key", SiteApi.PUSH).putExtra("id", getId().substring(7));
         if (getId().isEmpty() || getId().startsWith("msearch:")) setEmpty(false);
         else getDetail();
+    }
+
+    /**
+     * 离线直达播放：用 Download 记录拼出最小详情状态（History + 单集 Flag），
+     * 再走 getPlayer 的离线路由播缓存。详情接口断网/失效时也能播已下载内容；
+     * 记录不存在或未下载完成时退回正常详情加载。
+     */
+    private void playOfflineDownload(String downloadId) {
+        Download download = Download.find(downloadId);
+        if (download == null || !download.isDone() || TextUtils.isEmpty(download.getResolvedUrl())) {
+            getDetail();
+            return;
+        }
+        String[] parts = download.getHistoryKey() == null ? new String[0] : download.getHistoryKey().split(AppDatabase.SYMBOL);
+        if (parts.length >= 2) getIntent().putExtra("key", parts[0]).putExtra("id", parts[1]);
+        mHistory = History.find(getHistoryKey());
+        if (mHistory == null) {
+            mHistory = new History();
+            mHistory.setKey(getHistoryKey());
+            mHistory.setCid(VodConfig.getCid());
+            mHistory.setVodName(download.getVodName());
+        }
+        mBinding.name.setText(download.getVodName());
+        mBinding.progressLayout.showContent();
+        Flag flag = new Flag(download.getFlagName() == null ? "" : download.getFlagName());
+        Episode episode = Episode.create(download.getEpisodeName(), download.getEpisodeUrl());
+        episode.setSelected(true);
+        flag.getEpisodes().add(episode);
+        List<Flag> flags = new ArrayList<>();
+        flags.add(flag);
+        mFlagAdapter.addAll(flags);
+        mFlagAdapter.setSelected(flag);
+        setEpisodeAdapter(flag.getEpisodes());
+        getPlayer(flag, episode);
     }
 
     private void checkLand() {

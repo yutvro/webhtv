@@ -7,6 +7,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -21,8 +22,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.FragmentMusicBinding;
 import com.fongmi.android.tv.music.MusicSource;
 import com.fongmi.android.tv.music.MusicSourceManager;
-import com.fongmi.android.tv.music.api.MusicApi;
-import com.fongmi.android.tv.music.api.NeteaseApi;
+import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
 import com.fongmi.android.tv.ui.activity.MusicPlaylistActivity;
@@ -39,10 +39,9 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 羊壳式音乐首页：搜索、音源、歌单/榜单与迷你播放条。 */
+/** 羊壳式音乐首页：平台切换、搜索、音源、歌单/榜单与迷你播放条。 */
 public class MusicFragment extends BaseFragment {
 
-    private final MusicApi api = new NeteaseApi();
     private final ActivityResultLauncher<String[]> fileLauncher = registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onSourceFileSelected);
 
     private FragmentMusicBinding binding;
@@ -67,8 +66,37 @@ public class MusicFragment extends BaseFragment {
         playlistAdapter = new MusicPlaylistAdapter(this::openPlaylist);
         chartAdapter = new MusicChartAdapter(this::openChart);
         miniBar = new MusicMiniBar(binding.mini);
+        buildPlatformChips();
         refreshSource();
         showPlaylists();
+    }
+
+    /** 平台切换条：网易云 / QQ音乐 / 酷我 / 酷狗 / 咪咕，切换后歌单榜单按新平台重载。 */
+    private void buildPlatformChips() {
+        binding.platforms.removeAllViews();
+        String current = MusicPlatforms.currentId();
+        int margin = (int) (8 * getResources().getDisplayMetrics().density);
+        for (MusicPlatforms.Platform platform : MusicPlatforms.all()) {
+            com.google.android.material.button.MaterialButton chip = new com.google.android.material.button.MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+            chip.setText(platform.name);
+            chip.setAllCaps(false);
+            chip.setMinHeight(0);
+            boolean selected = platform.id.equals(current);
+            chip.setAlpha(selected ? 1f : 0.6f);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (int) (40 * getResources().getDisplayMetrics().density));
+            params.setMarginEnd(margin);
+            chip.setLayoutParams(params);
+            chip.setOnClickListener(view -> {
+                if (platform.id.equals(MusicPlatforms.currentId())) return;
+                MusicPlatforms.setCurrentId(platform.id);
+                playlists = null;
+                charts = null;
+                buildPlatformChips();
+                if (showingCharts) showCharts();
+                else showPlaylists();
+            });
+            binding.platforms.addView(chip);
+        }
     }
 
     @Override
@@ -104,11 +132,12 @@ public class MusicFragment extends BaseFragment {
             return;
         }
         setStatus(getString(R.string.music_loading));
+        String platformId = MusicPlatforms.currentId();
         Task.execute(() -> {
             try {
-                List<MusicPlaylist> result = api.playlists();
+                List<MusicPlaylist> result = MusicPlatforms.api(platformId).playlists();
                 App.post(() -> {
-                    if (binding == null) return;
+                    if (binding == null || !platformId.equals(MusicPlatforms.currentId())) return;
                     playlists = result;
                     if (!showingCharts) {
                         playlistAdapter.setItems(result);
@@ -132,11 +161,12 @@ public class MusicFragment extends BaseFragment {
             return;
         }
         setStatus(getString(R.string.music_loading));
+        String platformId = MusicPlatforms.currentId();
         Task.execute(() -> {
             try {
-                List<MusicChart> result = api.charts();
+                List<MusicChart> result = MusicPlatforms.api(platformId).charts();
                 App.post(() -> {
-                    if (binding == null) return;
+                    if (binding == null || !platformId.equals(MusicPlatforms.currentId())) return;
                     charts = result;
                     if (showingCharts) {
                         chartAdapter.setItems(result);
@@ -157,11 +187,11 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void openPlaylist(MusicPlaylist item) {
-        MusicPlaylistActivity.start(requireContext(), item.id, item.name, item.cover, item.description);
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), item.id, item.name, item.cover, item.description);
     }
 
     private void openChart(MusicChart item) {
-        MusicPlaylistActivity.start(requireContext(), item.id, item.name, item.cover, item.description);
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), item.id, item.name, item.cover, item.description);
     }
 
     private void refreshSource() {

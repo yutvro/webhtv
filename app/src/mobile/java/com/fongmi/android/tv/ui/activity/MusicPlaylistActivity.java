@@ -13,8 +13,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlaylistBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
-import com.fongmi.android.tv.music.api.MusicApi;
-import com.fongmi.android.tv.music.api.NeteaseApi;
+import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -27,19 +26,20 @@ import java.util.List;
 
 public class MusicPlaylistActivity extends BaseActivity {
 
+    private static final String EXTRA_PLATFORM = "platform";
     private static final String EXTRA_ID = "id";
     private static final String EXTRA_TITLE = "title";
     private static final String EXTRA_COVER = "cover";
     private static final String EXTRA_SUBTITLE = "subtitle";
 
-    private final MusicApi api = new NeteaseApi();
     private ActivityMusicPlaylistBinding binding;
     private MusicTrackAdapter adapter;
     private MusicMiniBar miniBar;
     private List<MusicTrack> tracks = new ArrayList<>();
 
-    public static void start(Context context, String id, String title, String cover, String subtitle) {
+    public static void start(Context context, String platform, String id, String title, String cover, String subtitle) {
         Intent intent = new Intent(context, MusicPlaylistActivity.class);
+        intent.putExtra(EXTRA_PLATFORM, platform);
         intent.putExtra(EXTRA_ID, id);
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_COVER, cover);
@@ -81,11 +81,12 @@ public class MusicPlaylistActivity extends BaseActivity {
     }
 
     private void load() {
+        String platform = getIntent().getStringExtra(EXTRA_PLATFORM);
         String id = getIntent().getStringExtra(EXTRA_ID);
         setStatus(getString(R.string.music_loading));
         Task.execute(() -> {
             try {
-                List<MusicTrack> result = api.playlistTracks(id);
+                List<MusicTrack> result = MusicPlatforms.api(platform).playlistTracks(id);
                 App.post(() -> {
                     tracks = result;
                     adapter.setItems(result);
