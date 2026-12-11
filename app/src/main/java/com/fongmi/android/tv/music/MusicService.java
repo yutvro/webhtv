@@ -46,8 +46,10 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     public static final String ACTION_NEXT = "com.fongmi.android.tv.music.NEXT";
     public static final String ACTION_PREVIOUS = "com.fongmi.android.tv.music.PREVIOUS";
     public static final String ACTION_SEEK = "com.fongmi.android.tv.music.SEEK";
+    public static final String ACTION_SPEED = "com.fongmi.android.tv.music.SPEED";
     public static final String ACTION_STOP = "com.fongmi.android.tv.music.STOP";
     public static final String EXTRA_POSITION = "position";
+    public static final String EXTRA_SPEED = "speed";
 
     private static final String CHANNEL_ID = "music_playback";
     private static final int NOTIFICATION_ID = 7311;
@@ -117,6 +119,8 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         else if (ACTION_SEEK.equals(action)) {
             if (player != null) player.seekTo(Math.max(0, intent.getLongExtra(EXTRA_POSITION, 0)));
             publish();
+        } else if (ACTION_SPEED.equals(action)) {
+            if (player != null) player.setPlaybackSpeed(intent.getFloatExtra(EXTRA_SPEED, 1f));
         } else if (ACTION_STOP.equals(action)) {
             stopPlayback();
             stopSelf();
@@ -210,6 +214,7 @@ public class MusicService extends Service implements Player.Listener, AudioManag
                                     .build())
                             .build());
                     player.prepare();
+                    player.setPlaybackSpeed(MusicPlayer.speed());
                     player.play();
                     publish();
                     startForegroundNotification();

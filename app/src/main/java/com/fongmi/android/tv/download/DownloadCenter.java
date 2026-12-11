@@ -17,10 +17,12 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.History;
+import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.download.DownloadEligibility.Probed;
 import com.fongmi.android.tv.setting.DownloadSetting;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
 import com.fongmi.android.tv.utils.Task;
 import com.google.gson.reflect.TypeToken;
@@ -31,6 +33,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +79,31 @@ public final class DownloadCenter {
 
     public static Download findDone(String historyKey, String episodeUrl) {
         return Download.findDone(historyKey, episodeUrl);
+    }
+
+    /**
+     * 同一剧（historyKey）全部已下载完成的记录，按集数顺序排好（离线连播拼选集列表用）。
+     * 集数从 episodeName 提取（第2集 / EP02 等），提取不到的排在后面并按创建时间；
+     * 集数相同也按创建时间。查询失败返回空表，调用方退回单集播放。
+     */
+    public static List<Download> findDoneByHistoryKey(String historyKey) {
+        if (TextUtils.isEmpty(historyKey)) return Collections.emptyList();
+        List<Download> items;
+        try {
+            items = AppDatabase.get().getDownloadDao().findDoneByHistoryKey(historyKey);
+        } catch (Exception e) {
+            return Collections.emptyList();
+        }
+        if (items == null || items.isEmpty()) return Collections.emptyList();
+        List<Download> sorted = new ArrayList<>(items);
+        sorted.sort(Comparator
+                .comparingInt((Download item) -> {
+                    int number = Util.getNumber(item.getEpisodeName() == null ? "" : item.getEpisodeName());
+                    return number < 0 ? Integer.MAX_VALUE : number;
+                })
+                .thenComparingLong(Download::getCreateTime)
+                .thenComparing(item -> item.getEpisodeName() == null ? "" : item.getEpisodeName()));
+        return sorted;
     }
 
     /**

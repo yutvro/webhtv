@@ -42,6 +42,7 @@ public final class MusicPlayer {
     private static long positionMs;
     private static long durationMs;
     private static String error = "";
+    private static float speed = 1f;
 
     private MusicPlayer() {
     }
@@ -50,12 +51,7 @@ public final class MusicPlayer {
         if (tracks == null || tracks.isEmpty()) return;
         queue = new ArrayList<>(tracks);
         index = Math.max(0, Math.min(startIndex, queue.size() - 1));
-        error = "";
-        loading = true;
-        playing = false;
-        positionMs = 0;
-        durationMs = current() == null ? 0 : current().durationMs;
-        notifyChanged();
+        prepareTrackChange();
         send(MusicService.ACTION_PLAY);
     }
 
@@ -128,6 +124,18 @@ public final class MusicPlayer {
         start(intent);
     }
 
+    public static synchronized float speed() {
+        return speed;
+    }
+
+    public static synchronized void setSpeed(float value) {
+        speed = value <= 0 ? 1f : value;
+        Intent intent = intent(MusicService.ACTION_SPEED);
+        intent.putExtra(MusicService.EXTRA_SPEED, speed);
+        start(intent);
+        notifyChanged();
+    }
+
     public static synchronized MusicTrack current() {
         return index >= 0 && index < queue.size() ? queue.get(index) : null;
     }
@@ -177,12 +185,14 @@ public final class MusicPlayer {
         notifyChanged();
     }
 
+    /** 所有切歌入口（play/playAt/next/previous/autoNext）最终都走这里，统一记最近播放。 */
     private static void prepareTrackChange() {
         error = "";
         loading = true;
         playing = false;
         positionMs = 0;
         durationMs = current() == null ? 0 : current().durationMs;
+        MusicRecent.record(current());
         notifyChanged();
     }
 

@@ -1,0 +1,59 @@
+package com.fongmi.android.tv.music;
+
+import android.text.TextUtils;
+
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.github.catvod.utils.Prefers;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+
+import java.lang.reflect.Type;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 最近播放记录：JSON 存在 Prefers，按 source+id 去重，最新在前，上限 100 首。 */
+public final class MusicRecent {
+
+    private static final String KEY = "music_recent";
+    private static final int MAX = 100;
+    private static final Type LIST_TYPE = new TypeToken<List<MusicTrack>>() {
+    }.getType();
+
+    private MusicRecent() {
+    }
+
+    public static synchronized void record(MusicTrack track) {
+        if (track == null || TextUtils.isEmpty(track.id)) return;
+        List<MusicTrack> list = all();
+        for (int i = 0; i < list.size(); i++) {
+            if (same(list.get(i), track)) {
+                list.remove(i);
+                break;
+            }
+        }
+        list.add(0, track);
+        while (list.size() > MAX) list.remove(list.size() - 1);
+        Prefers.put(KEY, new Gson().toJson(list));
+    }
+
+    public static synchronized List<MusicTrack> all() {
+        String json = Prefers.getString(KEY, "");
+        if (TextUtils.isEmpty(json)) return new ArrayList<>();
+        try {
+            List<MusicTrack> list = new Gson().fromJson(json, LIST_TYPE);
+            return list == null ? new ArrayList<>() : list;
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    public static synchronized void clear() {
+        Prefers.put(KEY, "");
+    }
+
+    private static boolean same(MusicTrack a, MusicTrack b) {
+        return a != null && b != null
+                && TextUtils.equals(a.source, b.source)
+                && TextUtils.equals(a.id, b.id);
+    }
+}

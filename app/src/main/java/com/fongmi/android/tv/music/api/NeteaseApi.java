@@ -2,6 +2,8 @@ package com.fongmi.android.tv.music.api;
 
 import android.text.TextUtils;
 
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -85,6 +87,95 @@ public final class NeteaseApi implements MusicApi {
             if (!chart.id.isEmpty()) list.add(chart);
         }
         return list;
+    }
+
+    @Override
+    public List<MusicArtist> artists() throws IOException {
+        IOException last = null;
+        for (String path : new String[]{"/api/artist/list?cat=1001&limit=60&offset=0", "/api/toplist/artist"}) {
+            try {
+                JsonObject root = get(path);
+                JsonArray array = array(root, "artists");
+                if (array.isEmpty()) array = array(object(root, "list"), "artists");
+                List<MusicArtist> list = new ArrayList<>();
+                for (JsonElement element : array) {
+                    JsonObject item = asObject(element);
+                    if (item == null) continue;
+                    MusicArtist artist = new MusicArtist();
+                    artist.id = string(item, "id");
+                    artist.name = string(item, "name");
+                    artist.cover = first(item, "picUrl", "img1v1Url", "cover");
+                    if (!artist.id.isEmpty() && !artist.name.isEmpty()) list.add(artist);
+                }
+                if (!list.isEmpty()) return list;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("网易云歌手加载失败");
+    }
+
+    @Override
+    public List<MusicTrack> artistTracks(String artistId) throws IOException {
+        IOException last = null;
+        for (String path : new String[]{
+                "/api/artist/top/song?id=" + encode(artistId),
+                "/api/artist/songs?id=" + encode(artistId) + "&limit=50&offset=0&order=hot"}) {
+            try {
+                JsonObject root = get(path);
+                List<MusicTrack> tracks = tracks(array(root, "songs"));
+                if (tracks.isEmpty()) tracks = tracks(array(root, "hotSongs"));
+                if (!tracks.isEmpty()) return tracks;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("网易云歌手歌曲加载失败");
+    }
+
+    @Override
+    public List<MusicAlbum> newAlbums() throws IOException {
+        IOException last = null;
+        for (String path : new String[]{"/api/album/newest", "/api/discovery/new-albums?limit=50&offset=0"}) {
+            try {
+                JsonObject root = get(path);
+                List<MusicAlbum> list = new ArrayList<>();
+                for (JsonElement element : array(root, "albums")) {
+                    JsonObject item = asObject(element);
+                    if (item == null) continue;
+                    MusicAlbum album = new MusicAlbum();
+                    album.id = string(item, "id");
+                    album.name = string(item, "name");
+                    album.cover = first(item, "picUrl", "blurPicUrl", "cover");
+                    album.trackCount = number(item, "size");
+                    JsonObject artist = object(item, "artist");
+                    album.artist = artist != null ? string(artist, "name") : joinArtists(array(item, "artists"));
+                    if (!album.id.isEmpty() && !album.name.isEmpty()) list.add(album);
+                }
+                if (!list.isEmpty()) return list;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new IOException("网易云新碟加载失败");
+    }
+
+    @Override
+    public List<MusicTrack> albumTracks(String albumId) throws IOException {
+        JsonObject root = get("/api/album/" + encode(albumId));
+        JsonObject album = object(root, "album");
+        List<MusicTrack> tracks = tracks(array(album, "songs"));
+        if (tracks.isEmpty()) tracks = tracks(array(root, "songs"));
+        // 专辑内歌曲的 album 字段可能不全，用专辑本身的名字/封面补齐。
+        String albumName = string(album, "name");
+        String albumCover = first(album, "picUrl", "blurPicUrl");
+        for (MusicTrack track : tracks) {
+            if (track.album.isEmpty()) track.album = albumName;
+            if (track.albumId.isEmpty()) track.albumId = albumId == null ? "" : albumId;
+            if (track.cover.isEmpty()) track.cover = albumCover;
+        }
+        if (tracks.isEmpty()) throw new IOException("网易云专辑里没有可加载的歌曲");
+        return tracks;
     }
 
     @Override

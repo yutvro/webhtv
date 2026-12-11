@@ -3,6 +3,7 @@ package com.fongmi.android.tv.music.api;
 import android.text.TextUtils;
 import android.util.Base64;
 
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -87,6 +88,70 @@ public final class KugouApi implements MusicApi {
         if (list.isEmpty()) throw new IOException("酷狗榜单加载失败");
         return list;
     }
+
+    @Override
+    public List<MusicArtist> artists() throws IOException {
+        // m.kugou.com 经典歌手列表（88 为华语男歌手分类），形状防御解析。
+        JsonObject root = getJson("https://m.kugou.com/singer/list/88?json=true");
+        JsonArray array = array(object(object(root, "singers"), "list"), "info");
+        if (array.isEmpty()) array = array(object(root, "data"), "info");
+        if (array.isEmpty()) array = array(root, "info");
+        List<MusicArtist> list = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicArtist artist = new MusicArtist();
+            artist.id = first(item, "singerid", "singerId", "id");
+            artist.name = first(item, "singername", "singerName", "name");
+            artist.cover = cover(first(item, "imgurl", "img", "pic"));
+            if (!artist.id.isEmpty() && !artist.name.isEmpty()) list.add(artist);
+        }
+        if (list.isEmpty()) throw new IOException("酷狗歌手加载失败");
+        return list;
+    }
+
+    @Override
+    public List<MusicTrack> artistTracks(String artistId) throws IOException {
+        JsonObject root = getJson("https://m.kugou.com/singer/info/" + encode(artistId) + "?json=true");
+        JsonObject info = object(root, "info");
+        String singer = first(info, "singername", "singerName", "name");
+        String singerCover = cover(first(info, "imgurl", "img", "pic"));
+        JsonArray array = array(object(root, "songs"), "list");
+        if (array.isEmpty()) array = array(object(root, "data"), "info");
+        List<MusicTrack> list = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicTrack track = new MusicTrack();
+            track.source = "kg";
+            track.hash = first(item, "hash", "Hash", "filehash");
+            track.id = track.hash;
+            track.name = first(item, "songname", "name");
+            track.singer = first(item, "singername", "author_name");
+            if (track.name.isEmpty()) {
+                // filename 形如「歌手 - 歌名」，拆出歌名；拆不出就整串当歌名。
+                String filename = string(item, "filename");
+                int split = filename.indexOf(" - ");
+                if (split > 0) {
+                    if (track.singer.isEmpty()) track.singer = filename.substring(0, split).trim();
+                    track.name = filename.substring(split + 3).trim();
+                } else {
+                    track.name = filename;
+                }
+            }
+            if (track.singer.isEmpty()) track.singer = singer;
+            track.album = first(item, "album_name", "albumname", "album");
+            track.albumId = first(item, "album_id", "albumid", "albumId");
+            track.durationMs = number(item, "duration") * 1000;
+            track.cover = cover(first(item, "imgurl", "album_img", "img", "pic"));
+            if (track.cover.isEmpty()) track.cover = singerCover;
+            if (!track.id.isEmpty() && !track.name.isEmpty()) list.add(track);
+        }
+        if (list.isEmpty()) throw new IOException("酷狗歌手歌曲加载失败");
+        return list;
+    }
+
+    // 新碟：酷狗没有可靠的公开新碟端点，保留接口默认抛错（界面显示中文提示）。
 
     @Override
     public List<MusicTrack> playlistTracks(String playlistId) throws IOException {

@@ -1,14 +1,18 @@
 package com.fongmi.android.tv.ui.activity;
 
 import android.animation.ObjectAnimator;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.LinearInterpolator;
 import android.widget.SeekBar;
+import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
@@ -16,6 +20,8 @@ import androidx.viewbinding.ViewBinding;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
+import com.fongmi.android.tv.music.LxHost;
+import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicLyric;
@@ -26,12 +32,31 @@ import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
+import com.github.catvod.net.OkHttp;
+import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Prefers;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.List;
+import java.util.Locale;
 
-/** 羊壳式全屏播放器：旋转唱片、同步歌词、播放模式与队列。 */
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/** 羊壳式全屏播放器：黑胶唱机（两种样式）、同步歌词、收藏、音质、倍速、下载、定时关闭、播放模式与队列。 */
 public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Listener {
+
+    private static final String KEY_STYLE = "music_player_style";
+    private static final int STYLE_TURNTABLE = 0;
+    private static final int STYLE_VINYL = 1;
+    private static final float[] SPEEDS = {0.75f, 1f, 1.25f, 1.5f, 2f};
+    private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
+    private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ActivityMusicPlayerBinding binding;
@@ -39,6 +64,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private ObjectAnimator rotation;
     private boolean lyricsVisible;
     private boolean seeking;
+    private boolean tonearmDown;
+    private boolean downloading;
+    private int style;
+    private long timerEndAt;
     private String loadedTrackId = "";
     private String lyricTrackId = "";
 
@@ -46,8 +75,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         @Override
         public void run() {
             refreshProgress();
+            refreshTimerLabel();
             handler.postDelayed(this, 300);
         }
+    };
+
+    private final Runnable sleepTimer = () -> {
+        timerEndAt = 0;
+        if (MusicPlayer.isPlaying()) MusicPlayer.toggle();
+        Notify.show("定时关闭：已暂停播放");
+        refreshTimerLabel();
     };
 
     @Override
@@ -60,20 +97,47 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricAdapter = new MusicLyricAdapter();
         binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
         binding.lyrics.setAdapter(lyricAdapter);
-        rotation = ObjectAnimator.ofFloat(binding.cover, View.ROTATION, 0f, 360f);
+        // 歌词行颜色来自主题（深色），浅色背景下强制改深色字。
+        binding.lyrics.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
+            @Override
+            public void onChildViewAttachedToWindow(@NonNull View view) {
+                if (view instanceof TextView) ((TextView) view).setTextColor(Color.parseColor("#22242A"));
+            }
+
+            @Override
+            public void onChildViewDetachedFromWindow(@NonNull View view) {
+            }
+        });
+        rotation = ObjectAnimator.ofFloat(binding.disc, View.ROTATION, 0f, 360f);
         rotation.setDuration(24000);
         rotation.setInterpolator(new LinearInterpolator());
         rotation.setRepeatCount(ObjectAnimator.INFINITE);
+        style = Prefers.getInt(KEY_STYLE, STYLE_TURNTABLE);
+        applyStyle();
+        refreshSpeed();
+        refreshQuality();
         MusicPlayer.addListener(this);
         refresh();
     }
 
     @Override
     protected void initEvent() {
+        binding.close.setOnClickListener(view -> finish());
+        binding.styleSwitch.setOnClickListener(view -> {
+            style = style == STYLE_TURNTABLE ? STYLE_VINYL : STYLE_TURNTABLE;
+            Prefers.put(KEY_STYLE, style);
+            applyStyle();
+        });
         binding.stage.setOnClickListener(view -> toggleLyrics());
-        binding.cover.setOnClickListener(view -> toggleLyrics());
+        binding.turntable.setOnClickListener(view -> toggleLyrics());
         binding.lyrics.setOnClickListener(view -> toggleLyrics());
         binding.lyricEmpty.setOnClickListener(view -> toggleLyrics());
+        binding.favorite.setOnClickListener(view -> toggleFavorite());
+        binding.lyricsBtn.setOnClickListener(view -> toggleLyrics());
+        binding.quality.setOnClickListener(view -> showQualityDialog());
+        binding.speed.setOnClickListener(view -> cycleSpeed());
+        binding.download.setOnClickListener(view -> downloadCurrent());
+        binding.timer.setOnClickListener(view -> showTimerDialog());
         binding.play.setOnClickListener(view -> MusicPlayer.toggle());
         binding.next.setOnClickListener(view -> MusicPlayer.next());
         binding.previous.setOnClickListener(view -> MusicPlayer.previous());
@@ -118,6 +182,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     @Override
     protected void onDestroy() {
         MusicPlayer.removeListener(this);
+        handler.removeCallbacks(sleepTimer);
         if (rotation != null) rotation.cancel();
         super.onDestroy();
     }
@@ -127,26 +192,54 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         refresh();
     }
 
+    /** 样式A「唱机」浅灰底座；样式B「黑胶」米色背景大唱片。 */
+    private void applyStyle() {
+        boolean vinyl = style == STYLE_VINYL;
+        binding.root.setBackgroundColor(Color.parseColor(vinyl ? "#F1E9DC" : "#F7F7F8"));
+        binding.turntableBase.setVisibility(vinyl ? View.GONE : View.VISIBLE);
+        setSize(binding.disc, vinyl ? 300 : 252);
+        setSize(binding.cover, vinyl ? 205 : 142);
+    }
+
+    private void setSize(View view, int dp) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        int px = (int) (dp * getResources().getDisplayMetrics().density + 0.5f);
+        params.width = px;
+        params.height = px;
+        view.setLayoutParams(params);
+    }
+
     private void refresh() {
         if (binding == null) return;
         MusicTrack track = MusicPlayer.current();
+        int total = MusicPlayer.queue().size();
+        int index = MusicPlayer.index();
+        binding.queuePosition.setText((index >= 0 ? index + 1 : 0) + " / " + total);
         if (track == null) {
             binding.title.setText("暂无播放歌曲");
             binding.artist.setText("");
-            binding.play.setText("▶");
+            binding.play.setImageResource(R.drawable.ic_music_play);
+            binding.playLoading.setVisibility(View.GONE);
+            binding.favorite.setImageResource(R.drawable.ic_music_favorite);
+            updateTonearm(false);
             return;
         }
         if (!track.id.equals(loadedTrackId)) {
             loadedTrackId = track.id;
-            binding.cover.setRotation(0f);
+            if (rotation != null) rotation.cancel();
+            binding.disc.setRotation(0f);
             ImgUtil.load(track.name, track.cover, binding.cover);
             loadLyrics(track);
         }
         binding.title.setText(track.name);
         binding.artist.setText(track.subtitle());
-        binding.play.setText(MusicPlayer.isPlaying() ? "⏸" : "▶");
+        boolean loading = MusicPlayer.isLoading();
+        binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
+        binding.play.setImageResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
+        binding.play.setImageAlpha(loading ? 0 : 255);
+        binding.favorite.setImageResource(MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite);
         String error = MusicPlayer.error();
-        String status = MusicPlayer.isLoading() ? "正在解析播放地址…" : error;
+        String status = loading ? "正在解析播放地址…" : error;
         binding.status.setText(status);
         binding.status.setVisibility(TextUtils.isEmpty(status) ? View.GONE : View.VISIBLE);
         refreshMode();
@@ -169,11 +262,13 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void updateRotation() {
+        boolean playing = MusicPlayer.isPlaying();
+        updateTonearm(playing);
         if (rotation == null || lyricsVisible) {
             if (rotation != null && rotation.isRunning()) rotation.pause();
             return;
         }
-        if (MusicPlayer.isPlaying()) {
+        if (playing) {
             if (!rotation.isStarted()) rotation.start();
             else if (rotation.isPaused()) rotation.resume();
         } else if (rotation.isRunning()) {
@@ -181,14 +276,248 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         }
     }
 
+    /** 唱臂绕轴座旋转：播放时落到唱片上，暂停时抬起停靠右侧。 */
+    private void updateTonearm(boolean playing) {
+        if (binding == null || tonearmDown == playing) return;
+        tonearmDown = playing;
+        View arm = binding.tonearm;
+        arm.post(() -> {
+            float density = getResources().getDisplayMetrics().density;
+            arm.setPivotX(arm.getWidth() - 23 * density);
+            arm.setPivotY(23 * density);
+            arm.animate().rotation(playing ? -19f : 0f).setDuration(650).start();
+        });
+    }
+
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
-        binding.cover.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
+        binding.turntable.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
         boolean hasLyrics = lyricAdapter.getItemCount() > 0;
         binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
         binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
         updateRotation();
         refreshProgress();
+    }
+
+    private void toggleFavorite() {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null) return;
+        boolean favorite = MusicFavorites.toggle(track);
+        binding.favorite.setImageResource(favorite ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite);
+        Notify.show(favorite ? "已收藏" : "已取消收藏");
+    }
+
+    private void cycleSpeed() {
+        float current = MusicPlayer.speed();
+        float next = SPEEDS[0];
+        for (int i = 0; i < SPEEDS.length; i++) {
+            if (Math.abs(SPEEDS[i] - current) < 0.01f) {
+                next = SPEEDS[(i + 1) % SPEEDS.length];
+                break;
+            }
+        }
+        MusicPlayer.setSpeed(next);
+        refreshSpeed();
+    }
+
+    private void refreshSpeed() {
+        float speed = MusicPlayer.speed();
+        String text = speed == Math.round(speed)
+                ? String.format(Locale.US, "%dx", Math.round(speed))
+                : String.format(Locale.US, "%sx", trimZero(speed));
+        binding.speed.setText(text);
+    }
+
+    private String trimZero(float value) {
+        String text = String.format(Locale.US, "%.2f", value);
+        while (text.endsWith("0")) text = text.substring(0, text.length() - 1);
+        if (text.endsWith(".")) text = text.substring(0, text.length() - 1);
+        return text;
+    }
+
+    private void refreshQuality() {
+        String value = LxHost.qualityPreference();
+        String label = "自动";
+        for (int i = 0; i < QUALITY_VALUES.length; i++) {
+            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i];
+        }
+        binding.quality.setText(label);
+    }
+
+    private void showQualityDialog() {
+        String current = LxHost.qualityPreference();
+        int checked = 0;
+        for (int i = 0; i < QUALITY_VALUES.length; i++) if (QUALITY_VALUES[i].equals(current)) checked = i;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("音质选择")
+                .setSingleChoiceItems(QUALITY_LABELS, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    String value = QUALITY_VALUES[which];
+                    if (value.equals(LxHost.qualityPreference())) return;
+                    LxHost.setQualityPreference(value);
+                    refreshQuality();
+                    int index = MusicPlayer.index();
+                    if (MusicPlayer.current() != null && index >= 0) {
+                        // 立即按新音质重解析当前歌（会从头播放）。
+                        MusicPlayer.playAt(index);
+                        Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，正在重新解析");
+                    } else {
+                        Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，下首歌生效");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 下载当前歌曲到 /TV/music/，地址用洛雪音源按当前音质偏好解析。 */
+    private void downloadCurrent() {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || downloading) return;
+        downloading = true;
+        setDownloadLabel("解析中");
+        Task.execute(() -> {
+            File part = null;
+            try {
+                String url = LxHost.resolve(track);
+                File dir = new File(Path.tv(), "music");
+                if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建下载目录");
+                String base = fileBaseName(track);
+                String ext = extensionFromUrl(url);
+                if (ext != null) {
+                    File existing = new File(dir, base + "." + ext);
+                    if (existing.exists() && existing.length() > 0) {
+                        finishDownload("已下载：" + existing.getAbsolutePath());
+                        return;
+                    }
+                }
+                Request request = new Request.Builder().url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                        .build();
+                try (Response response = OkHttp.client(30000).newCall(request).execute()) {
+                    if (!response.isSuccessful()) throw new IllegalStateException("下载失败（HTTP " + response.code() + "）");
+                    ResponseBody body = response.body();
+                    if (body == null) throw new IllegalStateException("下载失败：无响应数据");
+                    if (ext == null) ext = extensionFromContentType(body.contentType() == null ? "" : body.contentType().toString());
+                    File target = new File(dir, base + "." + ext);
+                    if (target.exists() && target.length() > 0) {
+                        finishDownload("已下载：" + target.getAbsolutePath());
+                        return;
+                    }
+                    part = new File(dir, base + "." + ext + ".part");
+                    long total = body.contentLength();
+                    long done = 0;
+                    int lastPercent = -1;
+                    try (InputStream input = body.byteStream(); OutputStream output = new FileOutputStream(part)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                            done += read;
+                            if (total > 0) {
+                                int percent = (int) Math.min(100, done * 100 / total);
+                                if (percent != lastPercent) {
+                                    lastPercent = percent;
+                                    setDownloadLabel(percent + "%");
+                                }
+                            }
+                        }
+                    }
+                    if (done <= 0) throw new IllegalStateException("下载失败：文件为空");
+                    if (target.exists()) target.delete();
+                    if (!part.renameTo(target)) throw new IllegalStateException("下载失败：无法保存文件");
+                    part = null;
+                    finishDownload("下载完成：" + target.getAbsolutePath());
+                }
+            } catch (Exception e) {
+                if (part != null && part.exists()) part.delete();
+                String message = e.getMessage();
+                finishDownload(TextUtils.isEmpty(message) ? "下载失败" : message.startsWith("下载失败") ? message : "下载失败：" + message);
+            }
+        });
+    }
+
+    private void setDownloadLabel(String text) {
+        App.post(() -> {
+            if (binding == null) return;
+            binding.download.setEnabled(false);
+            binding.download.setText(text);
+        });
+    }
+
+    private void finishDownload(String message) {
+        App.post(() -> {
+            downloading = false;
+            if (binding != null) {
+                binding.download.setEnabled(true);
+                binding.download.setText("");
+            }
+            Notify.show(message);
+        });
+    }
+
+    private static String fileBaseName(MusicTrack track) {
+        String singer = sanitize(track.singer);
+        String name = sanitize(track.name);
+        if (name.isEmpty()) name = "未知歌曲";
+        return singer.isEmpty() ? name : singer + " - " + name;
+    }
+
+    private static String sanitize(String text) {
+        if (text == null) return "";
+        return text.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+    }
+
+    private static String extensionFromUrl(String url) {
+        if (url == null) return null;
+        String path = url.split("[?#]")[0].toLowerCase(Locale.US);
+        for (String ext : new String[]{"mp3", "flac", "m4a", "aac", "ogg", "wav"}) {
+            if (path.endsWith("." + ext)) return ext;
+        }
+        return null;
+    }
+
+    private static String extensionFromContentType(String contentType) {
+        String type = contentType == null ? "" : contentType.toLowerCase(Locale.US);
+        if (type.contains("flac")) return "flac";
+        if (type.contains("mp4") || type.contains("m4a")) return "m4a";
+        if (type.contains("aac")) return "aac";
+        if (type.contains("ogg")) return "ogg";
+        if (type.contains("wav")) return "wav";
+        return "mp3";
+    }
+
+    private void showTimerDialog() {
+        String[] options = {"关闭", "15 分钟", "30 分钟", "45 分钟", "60 分钟"};
+        int[] minutes = {0, 15, 30, 45, 60};
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("定时关闭")
+                .setItems(options, (dialog, which) -> setSleepTimer(minutes[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void setSleepTimer(int minutes) {
+        handler.removeCallbacks(sleepTimer);
+        if (minutes <= 0) {
+            timerEndAt = 0;
+            Notify.show("定时关闭已取消");
+        } else {
+            timerEndAt = System.currentTimeMillis() + minutes * 60_000L;
+            handler.postDelayed(sleepTimer, minutes * 60_000L);
+            Notify.show(minutes + " 分钟后暂停播放");
+        }
+        refreshTimerLabel();
+    }
+
+    private void refreshTimerLabel() {
+        if (binding == null) return;
+        if (timerEndAt <= 0) {
+            binding.timer.setText("");
+            return;
+        }
+        long remain = Math.max(0, timerEndAt - System.currentTimeMillis());
+        long minutes = (remain + 59_999) / 60_000;
+        binding.timer.setText(minutes + "分");
     }
 
     private void loadLyrics(MusicTrack track) {
@@ -221,13 +550,13 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void refreshMode() {
-        int text = switch (MusicPlayer.mode()) {
-            case SEQUENCE -> R.string.music_mode_sequence;
-            case SHUFFLE -> R.string.music_mode_shuffle;
-            case REPEAT_ONE -> R.string.music_mode_repeat_one;
-            case REPEAT_ALL -> R.string.music_mode_repeat_all;
+        int icon = switch (MusicPlayer.mode()) {
+            case SEQUENCE -> R.drawable.ic_music_mode_sequence;
+            case SHUFFLE -> R.drawable.ic_music_mode_shuffle;
+            case REPEAT_ONE -> R.drawable.ic_music_mode_repeat_one;
+            case REPEAT_ALL -> R.drawable.ic_music_mode_repeat_all;
         };
-        binding.mode.setText(text);
+        binding.mode.setImageResource(icon);
     }
 
     private void showQueue() {

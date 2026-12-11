@@ -7,6 +7,7 @@ import android.util.Log;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.github.catvod.net.OkHttp;
+import com.github.catvod.utils.Prefers;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -92,6 +93,15 @@ public final class LxHost {
         synchronized (LOCK) {
             closeLocked();
         }
+    }
+
+    /** 音质偏好：auto/128k/320k/flac/flac24bit，默认 auto（按内置顺序尝试）。 */
+    public static String qualityPreference() {
+        return Prefers.getString("music_quality", "auto");
+    }
+
+    public static void setQualityPreference(String quality) {
+        Prefers.put("music_quality", TextUtils.isEmpty(quality) ? "auto" : quality);
     }
 
     public static String resolve(MusicTrack track) throws IOException {
@@ -281,6 +291,9 @@ public final class LxHost {
         List<String> result = new ArrayList<>();
         for (String quality : preferred) if (declared.contains(quality)) result.add(quality);
         for (String quality : declared) if (!result.contains(quality)) result.add(quality);
+        // 用户选了具体音质且音源声明了它：排到第一位先试，其余顺序不变作兜底。
+        String chosen = qualityPreference();
+        if (!"auto".equals(chosen) && result.remove(chosen)) result.add(0, chosen);
         return result;
     }
 

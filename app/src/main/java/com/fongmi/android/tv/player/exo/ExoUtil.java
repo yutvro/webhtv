@@ -287,6 +287,8 @@ public class ExoUtil {
         builder.setImageDurationMs(15000);
         builder.setMediaId(spec.getKey());
         builder.setDecode(decode);
+        // 离线播放标记：MediaSourceFactory 据此改读下载专用缓存（DownloadCache）。
+        if (spec.isOffline()) builder.setTag(MediaSourceFactory.OFFLINE_TAG);
         return builder.build();
     }
 

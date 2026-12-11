@@ -2,6 +2,8 @@ package com.fongmi.android.tv.music.api;
 
 import android.text.TextUtils;
 
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -67,6 +69,26 @@ public final class MiguApi implements MusicApi {
     @Override
     public List<MusicChart> charts() throws IOException {
         throw new IOException("咪咕暂不支持榜单，请用搜索");
+    }
+
+    @Override
+    public List<MusicArtist> artists() throws IOException {
+        throw new IOException("咪咕暂不支持歌手，请用搜索");
+    }
+
+    @Override
+    public List<MusicTrack> artistTracks(String artistId) throws IOException {
+        throw new IOException("咪咕暂不支持歌手，请用搜索");
+    }
+
+    @Override
+    public List<MusicAlbum> newAlbums() throws IOException {
+        throw new IOException("咪咕暂不支持新碟，请用搜索");
+    }
+
+    @Override
+    public List<MusicTrack> albumTracks(String albumId) throws IOException {
+        throw new IOException("咪咕暂不支持新碟，请用搜索");
     }
 
     @Override

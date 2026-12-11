@@ -3,6 +3,8 @@ package com.fongmi.android.tv.music.api;
 import android.text.TextUtils;
 import android.util.Base64;
 
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -89,6 +91,96 @@ public final class QQApi implements MusicApi {
         }
         if (list.isEmpty()) throw new IOException("QQ音乐榜单加载失败");
         return list;
+    }
+
+    @Override
+    public List<MusicArtist> artists() throws IOException {
+        String url = "https://c.y.qq.com/v8/fcg-bin/v8.fcg?channel=singer&page=list&key=all_all_all"
+                + "&pagesize=60&pagenum=1&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8"
+                + "&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0";
+        JsonObject root = getJson(url, REFERER);
+        List<MusicArtist> list = new ArrayList<>();
+        for (JsonElement element : array(object(root, "data"), "list")) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicArtist artist = new MusicArtist();
+            artist.id = first(item, "Fsinger_mid", "singer_mid", "mid");
+            artist.name = first(item, "Fsinger_name", "singer_name", "name");
+            if (!artist.id.isEmpty()) {
+                artist.cover = "https://y.gtimg.cn/music/photo_new/T001R300x300M000" + artist.id + ".jpg";
+            }
+            if (!artist.id.isEmpty() && !artist.name.isEmpty()) list.add(artist);
+        }
+        if (list.isEmpty()) throw new IOException("QQ音乐歌手加载失败");
+        return list;
+    }
+
+    @Override
+    public List<MusicTrack> artistTracks(String artistId) throws IOException {
+        String url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_track_cp.fcg?g_tk=5381&loginUin=0&hostUin=0"
+                + "&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+                + "&singermid=" + encode(artistId) + "&order=listen&begin=0&num=50&songstatus=1";
+        JsonObject root = getJson(url, REFERER);
+        // 每项是 {musicData: {...}} 包裹，也可能直接是歌曲对象。
+        List<JsonElement> unwrapped = new ArrayList<>();
+        for (JsonElement element : array(object(root, "data"), "list")) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            JsonObject song = object(item, "musicData");
+            unwrapped.add(song != null ? song : item);
+        }
+        List<MusicTrack> tracks = tracks(unwrapped);
+        if (tracks.isEmpty()) throw new IOException("QQ音乐歌手歌曲加载失败");
+        return tracks;
+    }
+
+    @Override
+    public List<MusicAlbum> newAlbums() throws IOException {
+        String url = "https://c.y.qq.com/v8/fcg-bin/album_library?g_tk=5381&loginUin=0&hostUin=0&format=json"
+                + "&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&cmd=firstpage"
+                + "&page=0&pagesize=50&sort=1&language=-1&genre=0&year=1&pay=0&type=-1&company=-1";
+        JsonObject root = getJson(url, REFERER);
+        JsonObject data = object(root, "data");
+        JsonArray array = array(data, "albumlist");
+        if (array.isEmpty()) array = array(data, "list");
+        List<MusicAlbum> list = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicAlbum album = new MusicAlbum();
+            album.id = first(item, "album_mid", "albummid", "mid");
+            album.name = first(item, "album_name", "albumname", "name");
+            album.artist = first(item, "singer_name", "singername", "singer");
+            album.trackCount = number(item, "song_count");
+            if (album.trackCount == 0) album.trackCount = number(item, "songnum");
+            album.cover = first(item, "album_pic", "pic", "cover");
+            if (album.cover.isEmpty() && !album.id.isEmpty()) {
+                album.cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + album.id + ".jpg";
+            }
+            if (!album.id.isEmpty() && !album.name.isEmpty()) list.add(album);
+        }
+        if (list.isEmpty()) throw new IOException("QQ音乐新碟加载失败");
+        return list;
+    }
+
+    @Override
+    public List<MusicTrack> albumTracks(String albumId) throws IOException {
+        String url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=" + encode(albumId)
+                + "&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0"
+                + "&platform=yqq.json&needNewCode=0";
+        JsonObject root = getJson(url, REFERER);
+        JsonObject data = object(root, "data");
+        List<MusicTrack> tracks = tracks(array(data, "list"));
+        String albumName = first(data, "name", "albumname");
+        for (MusicTrack track : tracks) {
+            if (track.album.isEmpty()) track.album = albumName;
+            if (track.albumId.isEmpty()) track.albumId = albumId == null ? "" : albumId;
+            if (track.cover.isEmpty() && !track.albumId.isEmpty()) {
+                track.cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + track.albumId + ".jpg";
+            }
+        }
+        if (tracks.isEmpty()) throw new IOException("QQ音乐专辑里没有可加载的歌曲");
+        return tracks;
     }
 
     @Override

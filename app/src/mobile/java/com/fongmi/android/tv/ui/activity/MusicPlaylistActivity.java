@@ -26,7 +26,12 @@ import java.util.List;
 
 public class MusicPlaylistActivity extends BaseActivity {
 
+    public static final String TYPE_PLAYLIST = "playlist";
+    public static final String TYPE_ARTIST = "artist";
+    public static final String TYPE_ALBUM = "album";
+
     private static final String EXTRA_PLATFORM = "platform";
+    private static final String EXTRA_TYPE = "type";
     private static final String EXTRA_ID = "id";
     private static final String EXTRA_TITLE = "title";
     private static final String EXTRA_COVER = "cover";
@@ -38,8 +43,13 @@ public class MusicPlaylistActivity extends BaseActivity {
     private List<MusicTrack> tracks = new ArrayList<>();
 
     public static void start(Context context, String platform, String id, String title, String cover, String subtitle) {
+        start(context, platform, TYPE_PLAYLIST, id, title, cover, subtitle);
+    }
+
+    public static void start(Context context, String platform, String type, String id, String title, String cover, String subtitle) {
         Intent intent = new Intent(context, MusicPlaylistActivity.class);
         intent.putExtra(EXTRA_PLATFORM, platform);
+        intent.putExtra(EXTRA_TYPE, type);
         intent.putExtra(EXTRA_ID, id);
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_COVER, cover);
@@ -82,11 +92,16 @@ public class MusicPlaylistActivity extends BaseActivity {
 
     private void load() {
         String platform = getIntent().getStringExtra(EXTRA_PLATFORM);
+        String type = getIntent().getStringExtra(EXTRA_TYPE);
         String id = getIntent().getStringExtra(EXTRA_ID);
         setStatus(getString(R.string.music_loading));
         Task.execute(() -> {
             try {
-                List<MusicTrack> result = MusicPlatforms.api(platform).playlistTracks(id);
+                com.fongmi.android.tv.music.api.MusicApi api = MusicPlatforms.api(platform);
+                List<MusicTrack> result;
+                if (TYPE_ARTIST.equals(type)) result = api.artistTracks(id);
+                else if (TYPE_ALBUM.equals(type)) result = api.albumTracks(id);
+                else result = api.playlistTracks(id);
                 App.post(() -> {
                     tracks = result;
                     adapter.setItems(result);

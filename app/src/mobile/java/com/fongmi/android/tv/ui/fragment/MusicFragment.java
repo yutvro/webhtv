@@ -20,15 +20,25 @@ import androidx.viewbinding.ViewBinding;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.FragmentMusicBinding;
+import com.fongmi.android.tv.music.MusicFavorites;
+import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.MusicRecent;
 import com.fongmi.android.tv.music.MusicSource;
 import com.fongmi.android.tv.music.MusicSourceManager;
+import com.fongmi.android.tv.music.api.MusicApi;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
+import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.activity.MusicPlaylistActivity;
 import com.fongmi.android.tv.ui.activity.MusicSearchActivity;
+import com.fongmi.android.tv.ui.adapter.MusicAlbumAdapter;
+import com.fongmi.android.tv.ui.adapter.MusicArtistAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicChartAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicPlaylistAdapter;
+import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 import com.fongmi.android.tv.utils.Notify;
@@ -39,18 +49,34 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 羊壳式音乐首页：平台切换、搜索、音源、歌单/榜单与迷你播放条。 */
+/** 羊壳式音乐首页：平台切换、搜索、音源、歌单/榜单/歌手/新碟/收藏/最近与迷你播放条。 */
 public class MusicFragment extends BaseFragment {
+
+    private enum Tab {PLAYLISTS, CHARTS, ARTISTS, ALBUMS, FAVORITES, RECENT}
+
+    private interface ApiCall<T> {
+        List<T> run(MusicApi api) throws Exception;
+    }
+
+    private interface ApiApply<T> {
+        void apply(List<T> result, boolean current);
+    }
 
     private final ActivityResultLauncher<String[]> fileLauncher = registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onSourceFileSelected);
 
     private FragmentMusicBinding binding;
     private MusicPlaylistAdapter playlistAdapter;
     private MusicChartAdapter chartAdapter;
+    private MusicArtistAdapter artistAdapter;
+    private MusicAlbumAdapter albumAdapter;
+    private MusicTrackAdapter trackAdapter;
     private MusicMiniBar miniBar;
+    private final List<com.google.android.material.button.MaterialButton> tabButtons = new ArrayList<>();
     private List<MusicPlaylist> playlists;
     private List<MusicChart> charts;
-    private boolean showingCharts;
+    private List<MusicArtist> artists;
+    private List<MusicAlbum> albums;
+    private Tab currentTab = Tab.PLAYLISTS;
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -65,35 +91,75 @@ public class MusicFragment extends BaseFragment {
     protected void initView() {
         playlistAdapter = new MusicPlaylistAdapter(this::openPlaylist);
         chartAdapter = new MusicChartAdapter(this::openChart);
+        artistAdapter = new MusicArtistAdapter(this::openArtist);
+        albumAdapter = new MusicAlbumAdapter(this::openAlbum);
+        trackAdapter = new MusicTrackAdapter((tracks, position) -> MusicPlayer.play(tracks, position));
         miniBar = new MusicMiniBar(binding.mini);
         buildPlatformChips();
+        buildTabs();
         refreshSource();
-        showPlaylists();
+        showTab(Tab.PLAYLISTS);
+    }
+
+    /** 羊壳式页签行（横向可滚动）：歌单 / 榜单 / 歌手 / 新碟 / 收藏 / 最近。 */
+    private void buildTabs() {
+        binding.tabs.removeAllViews();
+        tabButtons.clear();
+        int[] labels = {R.string.music_playlists, R.string.music_charts, R.string.music_artists,
+                R.string.music_new_albums, R.string.music_favorites, R.string.music_recent};
+        Tab[] tabs = Tab.values();
+        float density = getResources().getDisplayMetrics().density;
+        for (int i = 0; i < tabs.length; i++) {
+            Tab tab = tabs[i];
+            com.google.android.material.button.MaterialButton button = new com.google.android.material.button.MaterialButton(requireContext());
+            button.setText(labels[i]);
+            button.setAllCaps(false);
+            button.setMinHeight(0);
+            button.setMinWidth(0);
+            button.setTextSize(16);
+            button.setCornerRadius((int) (12 * density));
+            button.setPadding((int) (22 * density), 0, (int) (22 * density), 0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, (int) (46 * density));
+            if (i > 0) params.setMarginStart((int) (12 * density));
+            button.setLayoutParams(params);
+            button.setOnClickListener(view -> showTab(tab));
+            tabButtons.add(button);
+            binding.tabs.addView(button);
+        }
+        updateTabs();
     }
 
     /** 平台切换条：网易云 / QQ音乐 / 酷我 / 酷狗 / 咪咕，切换后歌单榜单按新平台重载。 */
     private void buildPlatformChips() {
         binding.platforms.removeAllViews();
         String current = MusicPlatforms.currentId();
-        int margin = (int) (8 * getResources().getDisplayMetrics().density);
+        int margin = (int) (10 * getResources().getDisplayMetrics().density);
         for (MusicPlatforms.Platform platform : MusicPlatforms.all()) {
-            com.google.android.material.button.MaterialButton chip = new com.google.android.material.button.MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+            com.google.android.material.button.MaterialButton chip = new com.google.android.material.button.MaterialButton(requireContext());
             chip.setText(platform.name);
             chip.setAllCaps(false);
             chip.setMinHeight(0);
+            chip.setTextSize(15);
+            chip.setCornerRadius((int) (12 * getResources().getDisplayMetrics().density));
             boolean selected = platform.id.equals(current);
-            chip.setAlpha(selected ? 1f : 0.6f);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (int) (40 * getResources().getDisplayMetrics().density));
+            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF3A3F52 : 0xFF16171D));
+            chip.setTextColor(selected ? 0xFFF2F3F7 : 0xFF8B93A7);
+            chip.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
+            chip.setStrokeWidth(selected ? 0 : 1);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (int) (44 * getResources().getDisplayMetrics().density));
             params.setMarginEnd(margin);
             chip.setLayoutParams(params);
             chip.setOnClickListener(view -> {
                 if (platform.id.equals(MusicPlatforms.currentId())) return;
                 MusicPlatforms.setCurrentId(platform.id);
+                // 平台相关页签缓存失效重载；收藏/最近是本地数据，不随平台变。
                 playlists = null;
                 charts = null;
+                artists = null;
+                albums = null;
                 buildPlatformChips();
-                if (showingCharts) showCharts();
-                else showPlaylists();
+                showTab(currentTab);
             });
             binding.platforms.addView(chip);
         }
@@ -103,14 +169,20 @@ public class MusicFragment extends BaseFragment {
     protected void initEvent() {
         binding.source.setOnClickListener(view -> showSourceManager());
         binding.search.setOnClickListener(view -> startActivity(new Intent(requireContext(), MusicSearchActivity.class)));
-        binding.tabPlaylists.setOnClickListener(view -> showPlaylists());
-        binding.tabCharts.setOnClickListener(view -> showCharts());
+        binding.clearRecent.setOnClickListener(view -> {
+            MusicRecent.clear();
+            if (currentTab == Tab.RECENT) showRecent();
+        });
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (binding != null) refreshSource();
+        if (binding == null) return;
+        refreshSource();
+        // 从播放页回来时收藏/最近可能已变化，本地数据直接重读。
+        if (currentTab == Tab.FAVORITES) showFavorites();
+        else if (currentTab == Tab.RECENT) showRecent();
     }
 
     @Override
@@ -121,9 +193,21 @@ public class MusicFragment extends BaseFragment {
         super.onDestroyView();
     }
 
-    private void showPlaylists() {
-        showingCharts = false;
+    private void showTab(Tab tab) {
+        currentTab = tab;
         updateTabs();
+        if (tab != Tab.RECENT) binding.clearRecent.setVisibility(View.GONE);
+        switch (tab) {
+            case PLAYLISTS -> showPlaylists();
+            case CHARTS -> showCharts();
+            case ARTISTS -> showArtists();
+            case ALBUMS -> showAlbums();
+            case FAVORITES -> showFavorites();
+            case RECENT -> showRecent();
+        }
+    }
+
+    private void showPlaylists() {
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
         binding.recycler.setAdapter(playlistAdapter);
         if (playlists != null) {
@@ -131,28 +215,15 @@ public class MusicFragment extends BaseFragment {
             setStatus(playlists.isEmpty() ? getString(R.string.music_empty) : "");
             return;
         }
-        setStatus(getString(R.string.music_loading));
-        String platformId = MusicPlatforms.currentId();
-        Task.execute(() -> {
-            try {
-                List<MusicPlaylist> result = MusicPlatforms.api(platformId).playlists();
-                App.post(() -> {
-                    if (binding == null || !platformId.equals(MusicPlatforms.currentId())) return;
-                    playlists = result;
-                    if (!showingCharts) {
-                        playlistAdapter.setItems(result);
-                        setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
-                    }
-                });
-            } catch (Exception e) {
-                App.post(() -> setStatus("歌单加载失败：" + e.getMessage()));
-            }
+        loadPlatform(Tab.PLAYLISTS, "歌单加载失败：", MusicApi::playlists, (result, current) -> {
+            playlists = result;
+            if (!current) return;
+            playlistAdapter.setItems(result);
+            setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
         });
     }
 
     private void showCharts() {
-        showingCharts = true;
-        updateTabs();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.recycler.setAdapter(chartAdapter);
         if (charts != null) {
@@ -160,38 +231,115 @@ public class MusicFragment extends BaseFragment {
             setStatus(charts.isEmpty() ? getString(R.string.music_empty) : "");
             return;
         }
+        loadPlatform(Tab.CHARTS, "榜单加载失败：", MusicApi::charts, (result, current) -> {
+            charts = result;
+            if (!current) return;
+            chartAdapter.setItems(result);
+            setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
+        });
+    }
+
+    private void showArtists() {
+        binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
+        binding.recycler.setAdapter(artistAdapter);
+        if (artists != null) {
+            artistAdapter.setItems(artists);
+            setStatus(artists.isEmpty() ? getString(R.string.music_empty) : "");
+            return;
+        }
+        loadPlatform(Tab.ARTISTS, "歌手加载失败：", MusicApi::artists, (result, current) -> {
+            artists = result;
+            if (!current) return;
+            artistAdapter.setItems(result);
+            setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
+        });
+    }
+
+    private void showAlbums() {
+        binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
+        binding.recycler.setAdapter(albumAdapter);
+        if (albums != null) {
+            albumAdapter.setItems(albums);
+            setStatus(albums.isEmpty() ? getString(R.string.music_empty) : "");
+            return;
+        }
+        loadPlatform(Tab.ALBUMS, "新碟加载失败：", MusicApi::newAlbums, (result, current) -> {
+            albums = result;
+            if (!current) return;
+            albumAdapter.setItems(result);
+            setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
+        });
+    }
+
+    private void showFavorites() {
+        binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
+        binding.recycler.setAdapter(trackAdapter);
+        List<MusicTrack> list = MusicFavorites.all();
+        trackAdapter.setItems(list);
+        setStatus(list.isEmpty() ? getString(R.string.music_favorites_empty) : "");
+    }
+
+    private void showRecent() {
+        binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
+        binding.recycler.setAdapter(trackAdapter);
+        List<MusicTrack> list = MusicRecent.all();
+        trackAdapter.setItems(list);
+        binding.clearRecent.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
+        setStatus(list.isEmpty() ? getString(R.string.music_recent_empty) : "");
+    }
+
+    /** 平台数据异步加载：结果回来时平台已切换则丢弃；页签已切换则只存缓存不刷界面。 */
+    private <T> void loadPlatform(Tab tab, String failLabel, ApiCall<T> call, ApiApply<T> apply) {
         setStatus(getString(R.string.music_loading));
         String platformId = MusicPlatforms.currentId();
         Task.execute(() -> {
             try {
-                List<MusicChart> result = MusicPlatforms.api(platformId).charts();
+                List<T> result = call.run(MusicPlatforms.api(platformId));
                 App.post(() -> {
                     if (binding == null || !platformId.equals(MusicPlatforms.currentId())) return;
-                    charts = result;
-                    if (showingCharts) {
-                        chartAdapter.setItems(result);
-                        setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
-                    }
+                    apply.apply(result, currentTab == tab);
                 });
             } catch (Exception e) {
-                App.post(() -> setStatus("榜单加载失败：" + e.getMessage()));
+                App.post(() -> {
+                    if (binding == null || !platformId.equals(MusicPlatforms.currentId())) return;
+                    if (currentTab == tab) setStatus(failLabel + e.getMessage());
+                });
             }
         });
     }
 
     private void updateTabs() {
-        binding.tabPlaylists.setEnabled(showingCharts);
-        binding.tabCharts.setEnabled(!showingCharts);
-        binding.tabPlaylists.setAlpha(showingCharts ? 0.65f : 1f);
-        binding.tabCharts.setAlpha(showingCharts ? 1f : 0.65f);
+        Tab[] tabs = Tab.values();
+        for (int i = 0; i < tabButtons.size() && i < tabs.length; i++) {
+            styleTab(tabButtons.get(i), tabs[i] == currentTab);
+        }
+    }
+
+    private void styleTab(com.google.android.material.button.MaterialButton tab, boolean selected) {
+        tab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF3A3F52 : 0xFF16171D));
+        tab.setTextColor(selected ? 0xFFF2F3F7 : 0xFF8B93A7);
+        tab.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
+        tab.setStrokeWidth(selected ? 0 : 1);
     }
 
     private void openPlaylist(MusicPlaylist item) {
-        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), item.id, item.name, item.cover, item.description);
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), MusicPlaylistActivity.TYPE_PLAYLIST,
+                item.id, item.name, item.cover, item.description);
     }
 
     private void openChart(MusicChart item) {
-        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), item.id, item.name, item.cover, item.description);
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), MusicPlaylistActivity.TYPE_PLAYLIST,
+                item.id, item.name, item.cover, item.description);
+    }
+
+    private void openArtist(MusicArtist item) {
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), MusicPlaylistActivity.TYPE_ARTIST,
+                item.id, item.name, item.cover, MusicPlatforms.nameOf(MusicPlatforms.currentId()));
+    }
+
+    private void openAlbum(MusicAlbum item) {
+        MusicPlaylistActivity.start(requireContext(), MusicPlatforms.currentId(), MusicPlaylistActivity.TYPE_ALBUM,
+                item.id, item.name, item.cover, item.artist);
     }
 
     private void refreshSource() {
@@ -199,23 +347,137 @@ public class MusicFragment extends BaseFragment {
         binding.source.setText(active == null ? getString(R.string.music_no_source) : active.displayName() + "|音乐");
     }
 
+    /** 羊壳式数据源选择：底部弹窗 + 单选列表，选中项高亮；长按可删除。 */
     private void showSourceManager() {
         List<MusicSource> sources = MusicSourceManager.getSources();
         MusicSource active = MusicSourceManager.getActive();
-        String[] names = new String[sources.size()];
-        for (int i = 0; i < sources.size(); i++) {
-            MusicSource source = sources.get(i);
-            names[i] = (active != null && active.id.equals(source.id) ? "● " : "○ ") + source.displayName()
-                    + (TextUtils.isEmpty(source.version) ? "" : "  v" + source.version);
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout root = new LinearLayout(requireContext());
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF14151B);
+        root.setPadding((int) (20 * density), (int) (18 * density), (int) (20 * density), (int) (20 * density));
+
+        LinearLayout header = new LinearLayout(requireContext());
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.TextView title = new android.widget.TextView(requireContext());
+        title.setText("选择数据源");
+        title.setTextColor(0xFFF2F3F7);
+        title.setTextSize(22);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        android.widget.TextView count = new android.widget.TextView(requireContext());
+        count.setText(sources.size() + " 个可选项");
+        count.setTextColor(0xFF8B93A7);
+        count.setTextSize(15);
+        header.addView(title);
+        header.addView(count);
+        root.addView(header);
+
+        com.google.android.material.bottomsheet.BottomSheetDialog dialog = new com.google.android.material.bottomsheet.BottomSheetDialog(requireContext());
+        if (sources.isEmpty()) {
+            android.widget.TextView empty = new android.widget.TextView(requireContext());
+            empty.setText("尚未导入音源。应用不内置音源，请导入你自己的洛雪音源脚本。");
+            empty.setTextColor(0xFF8B93A7);
+            empty.setTextSize(15);
+            empty.setPadding(0, (int) (24 * density), 0, (int) (8 * density));
+            root.addView(empty);
         }
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.music_source_title)
-                .setMessage(sources.isEmpty() ? "尚未导入音源。应用不内置音源，请导入你自己的洛雪音源脚本。" : getString(R.string.music_source_current, active == null ? "无" : active.displayName()))
-                .setPositiveButton(R.string.music_source_import_url, (dialog, which) -> showImportUrl())
-                .setNeutralButton(R.string.music_source_import_file, (dialog, which) -> fileLauncher.launch(new String[]{"*/*"}))
-                .setNegativeButton(android.R.string.cancel, null);
-        if (!sources.isEmpty()) builder.setItems(names, (dialog, which) -> showSourceOptions(sources.get(which)));
-        builder.show();
+        for (MusicSource source : sources) {
+            boolean selected = active != null && active.id.equals(source.id);
+            LinearLayout row = new LinearLayout(requireContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding((int) (16 * density), (int) (16 * density), (int) (16 * density), (int) (16 * density));
+            if (selected) {
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(0xFF23242E);
+                bg.setCornerRadius(16 * density);
+                row.setBackground(bg);
+            }
+            android.widget.TextView radio = new android.widget.TextView(requireContext());
+            radio.setText(selected ? "✓" : "");
+            radio.setTextColor(0xFFFFFFFF);
+            radio.setTextSize(16);
+            radio.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+            circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            if (selected) circle.setColor(0xFF7C9BFF);
+            else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
+            radio.setBackground(circle);
+            radio.setLayoutParams(new LinearLayout.LayoutParams((int) (34 * density), (int) (34 * density)));
+            row.addView(radio);
+
+            LinearLayout texts = new LinearLayout(requireContext());
+            texts.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            textsParams.setMarginStart((int) (18 * density));
+            texts.setLayoutParams(textsParams);
+            android.widget.TextView name = new android.widget.TextView(requireContext());
+            name.setText(source.displayName());
+            name.setTextColor(selected ? 0xFF9DB8FF : 0xFFF2F3F7);
+            name.setTextSize(20);
+            if (selected) name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            android.widget.TextView sub = new android.widget.TextView(requireContext());
+            sub.setText("洛雪音源" + (TextUtils.isEmpty(source.version) ? "" : " · v" + source.version));
+            sub.setTextColor(0xFF8B93A7);
+            sub.setTextSize(14);
+            texts.addView(name);
+            texts.addView(sub);
+            row.addView(texts);
+
+            row.setOnClickListener(view -> {
+                MusicSourceManager.setActive(source.id);
+                refreshSource();
+                Notify.show("已切换音源");
+                dialog.dismiss();
+            });
+            row.setOnLongClickListener(view -> {
+                dialog.dismiss();
+                showSourceOptions(source);
+                return true;
+            });
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.topMargin = (int) (6 * density);
+            row.setLayoutParams(rowParams);
+            root.addView(row);
+        }
+
+        LinearLayout actions = new LinearLayout(requireContext());
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsParams.topMargin = (int) (18 * density);
+        actions.setLayoutParams(actionsParams);
+        com.google.android.material.button.MaterialButton importUrl = new com.google.android.material.button.MaterialButton(requireContext());
+        importUrl.setText(R.string.music_source_import_url);
+        importUrl.setTextColor(0xFFF2F3F7);
+        importUrl.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF23242E));
+        importUrl.setCornerRadius((int) (12 * density));
+        importUrl.setLayoutParams(new LinearLayout.LayoutParams(0, (int) (48 * density), 1));
+        importUrl.setOnClickListener(view -> {
+            dialog.dismiss();
+            showImportUrl();
+        });
+        com.google.android.material.button.MaterialButton importFile = new com.google.android.material.button.MaterialButton(requireContext());
+        importFile.setText(R.string.music_source_import_file);
+        importFile.setTextColor(0xFFF2F3F7);
+        importFile.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF23242E));
+        importFile.setCornerRadius((int) (12 * density));
+        LinearLayout.LayoutParams fileParams = new LinearLayout.LayoutParams(0, (int) (48 * density), 1);
+        fileParams.setMarginStart((int) (12 * density));
+        importFile.setLayoutParams(fileParams);
+        importFile.setOnClickListener(view -> {
+            dialog.dismiss();
+            fileLauncher.launch(new String[]{"*/*"});
+        });
+        actions.addView(importUrl);
+        actions.addView(importFile);
+        root.addView(actions);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(requireContext());
+        scroll.addView(root);
+        dialog.setContentView(scroll);
+        dialog.show();
     }
 
     private void showSourceOptions(MusicSource source) {

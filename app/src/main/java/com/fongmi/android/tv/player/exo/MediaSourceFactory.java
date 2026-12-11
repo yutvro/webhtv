@@ -28,6 +28,7 @@ import androidx.media3.extractor.ExtractorsFactory;
 import androidx.media3.extractor.ts.TsExtractor;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.download.DownloadCache;
 import com.fongmi.android.tv.player.exo.ass.AssFontSet;
 import com.fongmi.android.tv.player.exo.ass.ExoAssSession;
 import com.fongmi.android.tv.player.cache.DiskCacheCapacityPolicy;
@@ -47,6 +48,9 @@ import java.util.List;
 import java.util.Map;
 
 public class MediaSourceFactory implements MediaSource.Factory {
+
+    /** 离线播放标记（MediaItem tag）：命中时改读下载专用缓存 {@link DownloadCache}。 */
+    public static final String OFFLINE_TAG = "offline-download";
 
     private static final String CONCAT_SOURCE_SEPARATOR = "***";
     private static final String CONCAT_SOURCE_SEPARATOR_REGEX = "\\*\\*\\*";
@@ -237,6 +241,13 @@ public class MediaSourceFactory implements MediaSource.Factory {
     @Override
     public MediaSource createMediaSource(@NonNull MediaItem mediaItem) {
         applyHeaders(getHttpDataSourceFactory(), ExoUtil.extractHeaders(mediaItem));
+        // 离线播放：读下载专用缓存（永不驱逐），不走在线播放的 LRU 缓存。
+        // 上游保留网络：缓存里没有时在线能兜底播，断网则明确报错。
+        if (mediaItem.localConfiguration != null && OFFLINE_TAG.equals(mediaItem.localConfiguration.tag)) {
+            return new DefaultMediaSourceFactory(getOfflineDataSourceFactory(), Media3DiagnosticBridge.extractors(getExtractorsFactory(), mediaItem))
+                    .setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled())
+                    .createMediaSource(mediaItem);
+        }
         String url = mediaItem.requestMetadata.mediaUri != null ? mediaItem.requestMetadata.mediaUri.toString() : "";
         AssFontSet fonts = assSession == null ? null : assSession.beginMediaFonts();
         if (isConcatenatingUrl(url)) return createConcatenatingMediaSource(mediaItem, url);
@@ -312,6 +323,14 @@ public class MediaSourceFactory implements MediaSource.Factory {
                 .setCacheWriteDataSinkFactory(null)
                 .setEventListener(PlaybackCacheMetrics.listener())
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+    }
+
+    /** 离线播放数据源：下载专用缓存 + 网络上游（请求头已由 applyHeaders 写入 http 工厂）。 */
+    private DataSource.Factory getOfflineDataSourceFactory() {
+        return new CacheDataSource.Factory()
+                .setCache(DownloadCache.get())
+                .setUpstreamDataSourceFactory(new HttpEofRecoveryDataSource.Factory(new DefaultDataSource.Factory(App.get(), getHttpDataSourceFactory())))
+                .setCacheWriteDataSinkFactory(null);
     }
 
     private OkHttpDataSource.Factory getHttpDataSourceFactory() {

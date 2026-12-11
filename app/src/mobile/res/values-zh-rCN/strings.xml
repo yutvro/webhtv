@@ -150,4 +150,11 @@
     <string name="music_mode_repeat_one">单曲</string>
     <string name="music_mode_repeat_all">循环</string>
     <string name="music_track_count">%1$d 首</string>
+    <string name="music_artists">歌手</string>
+    <string name="music_new_albums">新碟</string>
+    <string name="music_favorites">收藏</string>
+    <string name="music_recent">最近</string>
+    <string name="music_clear_recent">清空最近播放</string>
+    <string name="music_favorites_empty">还没有收藏的歌曲</string>
+    <string name="music_recent_empty">还没有播放记录</string>
 </resources>

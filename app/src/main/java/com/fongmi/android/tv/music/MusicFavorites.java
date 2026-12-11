@@ -1,0 +1,66 @@
+package com.fongmi.android.tv.music;
+
+import android.text.TextUtils;
+
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.github.catvod.utils.Prefers;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+
+import java.lang.reflect.Type;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 收藏歌曲存取：JSON 存在 Prefers，按 source+id 判重。 */
+public final class MusicFavorites {
+
+    private static final String KEY = "music_favorites";
+    private static final Type LIST_TYPE = new TypeToken<List<MusicTrack>>() {
+    }.getType();
+
+    private MusicFavorites() {
+    }
+
+    public static synchronized List<MusicTrack> all() {
+        String json = Prefers.getString(KEY, "");
+        if (TextUtils.isEmpty(json)) return new ArrayList<>();
+        try {
+            List<MusicTrack> list = new Gson().fromJson(json, LIST_TYPE);
+            return list == null ? new ArrayList<>() : list;
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    public static synchronized boolean isFavorite(MusicTrack track) {
+        if (track == null) return false;
+        for (MusicTrack item : all()) if (same(item, track)) return true;
+        return false;
+    }
+
+    /** 切换收藏状态，返回切换后是否已收藏。 */
+    public static synchronized boolean toggle(MusicTrack track) {
+        if (track == null) return false;
+        List<MusicTrack> list = all();
+        for (int i = 0; i < list.size(); i++) {
+            if (same(list.get(i), track)) {
+                list.remove(i);
+                save(list);
+                return false;
+            }
+        }
+        list.add(0, track);
+        save(list);
+        return true;
+    }
+
+    private static boolean same(MusicTrack a, MusicTrack b) {
+        return a != null && b != null
+                && TextUtils.equals(a.source, b.source)
+                && TextUtils.equals(a.id, b.id);
+    }
+
+    private static void save(List<MusicTrack> list) {
+        Prefers.put(KEY, new Gson().toJson(list));
+    }
+}

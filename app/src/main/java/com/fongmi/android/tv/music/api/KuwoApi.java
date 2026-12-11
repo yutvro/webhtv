@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.music.api;
 
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
 import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -79,6 +81,85 @@ public final class KuwoApi implements MusicApi {
     }
 
     @Override
+    public List<MusicArtist> artists() throws IOException {
+        JsonObject root = getJson("https://www.kuwo.cn/api/www/artist/artistList?category=0&prefix=&pn=1&rn=60&httpsStatus=1",
+                "https://www.kuwo.cn/");
+        JsonObject data = object(root, "data");
+        JsonArray array = array(data, "artistList");
+        if (array.isEmpty()) array = array(data, "list");
+        if (array.isEmpty()) array = array(root, "artistlist");
+        List<MusicArtist> list = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicArtist artist = new MusicArtist();
+            artist.id = first(item, "id", "artistId", "artistid");
+            artist.name = first(item, "name", "artistName", "artist");
+            String pic = first(item, "pic", "artistPic", "img");
+            if (pic.startsWith("http")) artist.cover = pic;
+            if (!artist.id.isEmpty() && !artist.name.isEmpty()) list.add(artist);
+        }
+        if (list.isEmpty()) throw new IOException("酷我歌手加载失败");
+        return list;
+    }
+
+    @Override
+    public List<MusicTrack> artistTracks(String artistId) throws IOException {
+        JsonObject root = getJson("https://www.kuwo.cn/api/www/artist/artistMusic?artistid=" + encode(artistId)
+                + "&pn=1&rn=50&httpsStatus=1", "https://www.kuwo.cn/");
+        JsonObject data = object(root, "data");
+        JsonArray array = array(data, "list");
+        if (array.isEmpty()) array = array(data, "musicList");
+        List<MusicTrack> tracks = tracks(array);
+        if (tracks.isEmpty()) throw new IOException("酷我歌手歌曲加载失败");
+        return tracks;
+    }
+
+    @Override
+    public List<MusicAlbum> newAlbums() throws IOException {
+        JsonObject root = getJson("https://www.kuwo.cn/api/www/album/albumList?pn=1&rn=50&httpsStatus=1",
+                "https://www.kuwo.cn/");
+        JsonObject data = object(root, "data");
+        JsonArray array = array(data, "albumList");
+        if (array.isEmpty()) array = array(data, "list");
+        List<MusicAlbum> list = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject item = asObject(element);
+            if (item == null) continue;
+            MusicAlbum album = new MusicAlbum();
+            album.id = first(item, "albumId", "albumid", "id");
+            album.name = first(item, "albumName", "album", "name");
+            album.artist = first(item, "artist", "artistName");
+            album.trackCount = number(item, "musicCnt");
+            if (album.trackCount == 0) album.trackCount = number(item, "songnum");
+            String pic = first(item, "pic", "albumPic", "img");
+            if (pic.startsWith("http")) album.cover = pic;
+            if (!album.id.isEmpty() && !album.name.isEmpty()) list.add(album);
+        }
+        if (list.isEmpty()) throw new IOException("酷我新碟加载失败");
+        return list;
+    }
+
+    @Override
+    public List<MusicTrack> albumTracks(String albumId) throws IOException {
+        JsonObject root = getJson("https://www.kuwo.cn/api/www/album/albumInfo?albumId=" + encode(albumId)
+                + "&httpsStatus=1", "https://www.kuwo.cn/");
+        JsonObject data = object(root, "data");
+        JsonArray array = array(data, "musicList");
+        if (array.isEmpty()) array = array(data, "list");
+        List<MusicTrack> tracks = tracks(array);
+        String albumName = first(data, "albumName", "album", "name");
+        String albumPic = first(data, "pic", "albumPic");
+        for (MusicTrack track : tracks) {
+            if (track.album.isEmpty()) track.album = albumName;
+            if (track.albumId.isEmpty()) track.albumId = albumId == null ? "" : albumId;
+            if (track.cover.isEmpty() && albumPic.startsWith("http")) track.cover = albumPic;
+        }
+        if (tracks.isEmpty()) throw new IOException("酷我专辑里没有可加载的歌曲");
+        return tracks;
+    }
+
+    @Override
     public List<MusicTrack> playlistTracks(String playlistId) throws IOException {
         String id = playlistId == null ? "" : playlistId.trim();
         String url;
@@ -120,7 +201,7 @@ public final class KuwoApi implements MusicApi {
             if (item == null) continue;
             MusicTrack track = new MusicTrack();
             track.source = "kw";
-            String rid = first(item, "MUSICRID", "id", "musicrid");
+            String rid = first(item, "MUSICRID", "id", "musicrid", "rid");
             track.id = rid.startsWith("MUSIC_") ? rid.substring(6) : rid;
             track.name = first(item, "NAME", "name");
             track.singer = first(item, "ARTIST", "artist");
@@ -140,7 +221,13 @@ public final class KuwoApi implements MusicApi {
     }
 
     private JsonObject getJson(String url) throws IOException {
-        Request request = new Request.Builder().url(url).header("User-Agent", UA).build();
+        return getJson(url, null);
+    }
+
+    private JsonObject getJson(String url, String referer) throws IOException {
+        Request.Builder builder = new Request.Builder().url(url).header("User-Agent", UA);
+        if (referer != null && !referer.isEmpty()) builder.header("Referer", referer);
+        Request request = builder.build();
         try (Response response = OkHttp.client(20000).newCall(request).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             if (!response.isSuccessful()) throw new IOException("酷我接口请求失败（" + response.code() + "）");

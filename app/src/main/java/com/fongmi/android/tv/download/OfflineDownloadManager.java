@@ -8,7 +8,13 @@ import android.text.TextUtils;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.database.DatabaseProvider;
 import androidx.media3.database.StandaloneDatabaseProvider;
@@ -16,15 +22,18 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex;
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory;
+import androidx.media3.exoplayer.offline.DownloadHelper;
 import androidx.media3.exoplayer.offline.DownloadManager;
 import androidx.media3.exoplayer.offline.DownloadRequest;
 import androidx.media3.exoplayer.offline.DownloaderFactory;
+import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.trackselection.MappingTrackSelector;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.bean.Download;
-import com.fongmi.android.tv.player.exo.MediaSourceFactory;
 import com.fongmi.android.tv.setting.DownloadSetting;
 import com.github.catvod.net.OkHttp;
 import com.fongmi.android.tv.utils.Task;
@@ -34,6 +43,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
@@ -45,8 +55,9 @@ import okhttp3.Response;
  *
  * <p>关键设计：</p>
  * <ul>
- *   <li>缓存：复用 {@link MediaSourceFactory#getCache()} 的同一个 {@code SimpleCache}，
- *   离线播放时 Exo 的 {@code CacheDataSource} 才能直接命中下载内容；不要另外建缓存目录。</li>
+ *   <li>缓存：下载专用独立缓存 {@link DownloadCache}（NoOpCacheEvictor，永不驱逐/重建），
+ *   不再与在线播放共用 LRU 缓存——共用时已下载内容会被播放缓存驱逐，断网播不了。
+ *   离线播放由 MediaSourceFactory 按 offline 标记读这个缓存。</li>
  *   <li>索引：{@link DefaultDownloadIndex} + {@code new StandaloneDatabaseProvider(context)}，
  *   下载状态持久化在 Media3 自己的索引库（默认 exoplayer.db），与 Room 的 Download 表是两份记录，
  *   由 {@link DownloadCenter.ProgressListener} 负责同步。</li>
@@ -70,8 +81,6 @@ public final class OfflineDownloadManager {
 
     private static volatile DownloadManager manager;
     private static int maxParallelDownloads = -1;
-    /** 下载用的 CacheDataSource.Factory（保留引用，供缓存重建监听刷新）。 */
-    private static CacheDataSource.Factory cacheDataSourceFactoryRef;
 
     private OfflineDownloadManager() {
     }
@@ -86,15 +95,10 @@ public final class OfflineDownloadManager {
             DatabaseProvider databaseProvider = new StandaloneDatabaseProvider(appContext);
             DefaultDownloadIndex downloadIndex = new DefaultDownloadIndex(databaseProvider);
             DataSource.Factory upstreamFactory = new OkHttpDataSource.Factory(createDownloadClient());
-            // 不要把缓存实例写死：webhtv 的播放缓存会按容量释放重建
-            //（MediaSourceFactory.releaseCacheSession / rebuildCacheLocked），写死后下载管理器
-            // 仍引用已释放的旧缓存，一用就抛异常，全部下载 0 字节失败。Factory 本身不能被继承
-            //（CacheDataSource.Factory 是 final），所以保留 Factory 实例并注册缓存监听，
-            // 缓存重建时立即用 setCache 跟进最新实例；缓存出错时忽略缓存走网络
-            //（与播放侧一致），避免缓存问题直接导致下载失败。
-            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory().setCache(MediaSourceFactory.getCache()).setUpstreamDataSourceFactory(upstreamFactory).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
-            cacheDataSourceFactoryRef = cacheDataSourceFactory;
-            MediaSourceFactory.addCacheListener(cacheDataSourceFactory::setCache);
+            // 下载专用独立缓存（见 DownloadCache）：永不驱逐/重建，不存在引用已释放缓存的问题。
+            // 不加 FLAG_IGNORE_CACHE_ON_ERROR：缓存写失败必须让下载明确失败，
+            // 否则会出现“下载完成但内容没存进去”的假下载。
+            CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory().setCache(DownloadCache.get()).setUpstreamDataSourceFactory(upstreamFactory);
             DownloaderFactory downloaderFactory = new DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run);
             manager = new DownloadManager(appContext, downloadIndex, downloaderFactory);
             manager.setRequirements(DownloadManager.DEFAULT_REQUIREMENTS);
@@ -138,7 +142,164 @@ public final class OfflineDownloadManager {
     public static void enqueue(Download item) {
         if (item == null || TextUtils.isEmpty(item.getResolvedUrl())) return;
         DownloadCenter.registerHeaders(item.getResolvedUrl(), DownloadCenter.parseHeaders(item.getHeadersJson()));
-        OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+        if (DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType())) {
+            enqueueDash(item);
+        } else {
+            OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+        }
+    }
+
+    /** DASH 选轨 prepare 的超时：清单拉不到就回退普通入队，不能让下载卡死在选轨阶段。 */
+    private static final long DASH_PREPARE_TIMEOUT_MS = 20_000;
+
+    /**
+     * DASH 入队前先选轨：不带 streamKeys 的请求会把清单里全部清晰度码率都下下来
+     * （哔哩一集能膨胀数倍）。用 {@link DownloadHelper} 解析清单，只选最高码率的
+     * 一条视频轨 + 一条音频轨，得到带 streamKeys 的请求再入队。
+     *
+     * <p>prepare 是异步回调（回调在主线程），enqueue 本身不阻塞；prepare 失败、
+     * 超时、选轨异常或选不出轨时一律回退 {@link #buildRequest} 普通入队。
+     * 数据源复用下载 client 的请求头拦截器（清单/分片同走补头逻辑）；
+     * MediaItem 不设 customCacheKey，getDownloadRequest 透传 null，保持
+     * 「清单按 resolvedUrl 索引、离线播放靠原样地址命中」的现有约束。</p>
+     */
+    private static void enqueueDash(Download item) {
+        DownloadHelper helper;
+        try {
+            MediaItem mediaItem = new MediaItem.Builder()
+                    .setUri(item.getResolvedUrl())
+                    .setMimeType(MimeTypes.APPLICATION_MPD)
+                    .build();
+            DataSource.Factory dataSourceFactory = new OkHttpDataSource.Factory(createDownloadClient());
+            helper = new DownloadHelper.Factory()
+                    .setDataSourceFactory(dataSourceFactory)
+                    .setRenderersFactory(new DefaultRenderersFactory(App.get()))
+                    .create(mediaItem);
+        } catch (Throwable e) {
+            android.util.Log.w("OfflineDownloadManager", "dash helper create failed, fallback: " + item.getResolvedUrl(), e);
+            OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+            return;
+        }
+        AtomicBoolean settled = new AtomicBoolean(false);
+        Handler handler = new Handler(Looper.getMainLooper());
+        Runnable timeout = () -> {
+            if (!settled.compareAndSet(false, true)) return;
+            android.util.Log.w("OfflineDownloadManager", "dash prepare timeout, fallback: " + item.getResolvedUrl());
+            releaseQuietly(helper);
+            OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+        };
+        handler.postDelayed(timeout, DASH_PREPARE_TIMEOUT_MS);
+        try {
+            helper.prepare(new DownloadHelper.Callback() {
+                @Override
+                public void onPrepared(DownloadHelper prepared, boolean tracksInfoAvailable) {
+                    if (!settled.compareAndSet(false, true)) return;
+                    handler.removeCallbacks(timeout);
+                    DownloadRequest request = null;
+                    try {
+                        if (tracksInfoAvailable) request = buildDashRequest(prepared, item);
+                    } catch (Throwable e) {
+                        android.util.Log.w("OfflineDownloadManager", "dash track select failed, fallback: " + item.getResolvedUrl(), e);
+                    } finally {
+                        releaseQuietly(prepared);
+                    }
+                    OfflineDownloadService.addDownload(App.get(), request != null ? request : buildRequest(item));
+                }
+
+                @Override
+                public void onPrepareError(DownloadHelper prepared, IOException e) {
+                    if (!settled.compareAndSet(false, true)) return;
+                    handler.removeCallbacks(timeout);
+                    android.util.Log.w("OfflineDownloadManager", "dash prepare failed, fallback: " + item.getResolvedUrl(), e);
+                    releaseQuietly(prepared);
+                    OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+                }
+            });
+        } catch (Throwable e) {
+            if (settled.compareAndSet(false, true)) {
+                handler.removeCallbacks(timeout);
+                android.util.Log.w("OfflineDownloadManager", "dash prepare start failed, fallback: " + item.getResolvedUrl(), e);
+                releaseQuietly(helper);
+                OfflineDownloadService.addDownload(App.get(), buildRequest(item));
+            }
+        }
+    }
+
+    private static void releaseQuietly(DownloadHelper helper) {
+        try {
+            helper.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 从已 prepare 的 helper 里选轨并构建带 streamKeys 的请求：
+     * 每 period 只留最高码率视频轨 + 最高码率音频轨（优先设备能解的轨，
+     * 避免选了 AV1/HEVC 最高码率却离线播不了），其余类型全部禁用。
+     * 选不出任何轨或 streamKeys 为空返回 null，调用方回退普通入队。
+     */
+    @Nullable
+    private static DownloadRequest buildDashRequest(DownloadHelper helper, Download item) {
+        int periodCount = helper.getPeriodCount();
+        if (periodCount <= 0) return null;
+        boolean anySelected = false;
+        for (int periodIndex = 0; periodIndex < periodCount; periodIndex++) {
+            MappingTrackSelector.MappedTrackInfo mapped = helper.getMappedTrackInfo(periodIndex);
+            TrackSelectionOverride video = bestTrackOverride(mapped, C.TRACK_TYPE_VIDEO);
+            TrackSelectionOverride audio = bestTrackOverride(mapped, C.TRACK_TYPE_AUDIO);
+            if (video == null && audio == null) continue;
+            TrackSelectionParameters.Builder builder = new TrackSelectionParameters.Builder();
+            if (video != null) builder.setOverrideForType(video);
+            else builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true);
+            if (audio != null) builder.setOverrideForType(audio);
+            else builder.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_IMAGE, true);
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_METADATA, true);
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_CAMERA_MOTION, true);
+            helper.clearTrackSelections(periodIndex);
+            helper.addTrackSelection(periodIndex, builder.build());
+            anySelected = true;
+        }
+        if (!anySelected) return null;
+        DownloadRequest request = helper.getDownloadRequest(item.getId(), buildRequestData(item));
+        return request.streamKeys.isEmpty() ? null : request;
+    }
+
+    /** 某类型最高码率轨的 override：先在设备支持（FORMAT_HANDLED）的轨里选，没有再放宽到全部轨。 */
+    @Nullable
+    private static TrackSelectionOverride bestTrackOverride(MappingTrackSelector.MappedTrackInfo mapped, int trackType) {
+        TrackGroup bestGroup = null;
+        int bestIndex = -1;
+        long bestScore = -1;
+        boolean bestSupported = false;
+        for (int rendererIndex = 0; rendererIndex < mapped.getRendererCount(); rendererIndex++) {
+            if (mapped.getRendererType(rendererIndex) != trackType) continue;
+            TrackGroupArray groups = mapped.getTrackGroups(rendererIndex);
+            for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+                TrackGroup group = groups.get(groupIndex);
+                for (int trackIndex = 0; trackIndex < group.length; trackIndex++) {
+                    boolean supported = mapped.getTrackSupport(rendererIndex, groupIndex, trackIndex) == C.FORMAT_HANDLED;
+                    if (bestSupported && !supported) continue;
+                    long score = trackScore(group.getFormat(trackIndex));
+                    if ((supported && !bestSupported) || score > bestScore) {
+                        bestGroup = group;
+                        bestIndex = trackIndex;
+                        bestScore = score;
+                        bestSupported = supported;
+                    }
+                }
+            }
+        }
+        return bestGroup == null ? null : new TrackSelectionOverride(bestGroup, bestIndex);
+    }
+
+    /** 码率优先（average/peak 取大者），清单没写码率时用分辨率估算，避免全是 -1 时乱选。 */
+    private static long trackScore(Format format) {
+        long bitrate = Math.max(format.averageBitrate, format.peakBitrate);
+        if (bitrate > 0) return bitrate;
+        if (format.width > 0 && format.height > 0) return (long) format.width * format.height;
+        return 0;
     }
 
     /** 暂停：stopReason 置 1，下载进入 STATE_STOPPED，断点保留在缓存里。 */

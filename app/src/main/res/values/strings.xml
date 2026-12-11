@@ -1575,4 +1575,12 @@
     <string name="download_play_offline">离线播放</string>
     <string name="download_retry_resolving">正在重新解析下载地址…</string>
     <string name="download_retry_fail">重新解析失败，请稍后再试</string>
+    <string name="download_batch_manage">批量管理</string>
+    <string name="download_selected_count">已选 %1$d 项</string>
+    <string name="download_select_all">全选</string>
+    <string name="download_cancel_selection">取消</string>
+    <string name="download_delete_selected">删除</string>
+    <string name="download_delete_selected_confirm">确定删除已选的 %1$d 集下载吗？删除后已下载文件也会一并清除。</string>
+    <string name="download_storage_info">共 %1$d 集 · 已占用 %2$s</string>
+    <string name="download_storage_count">共 %1$d 集</string>
 </resources>

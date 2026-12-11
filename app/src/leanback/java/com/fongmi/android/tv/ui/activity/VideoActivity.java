@@ -1095,9 +1095,14 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
     }
 
     /**
-     * 离线直达播放：用 Download 记录拼出最小详情状态（History + 单集 Flag），
+     * 离线直达播放：用 Download 记录拼出最小详情状态（History + 已下载集 Flag），
      * 再走 getPlayer 的离线路由播缓存。详情接口断网/失效时也能播已下载内容；
      * 记录不存在或未下载完成时退回正常详情加载。
+     *
+     * <p>同剧所有已下载完成的集都拼进选集列表（按集数排序），选中用户点的那集：
+     * 播完 checkNext 自动下一集、手动切集也走 getPlayer → tryPlayOffline 命中缓存。
+     * Episode 的 url 必须用 Download 记录里的 episodeUrl 原值，tryPlayOffline 靠
+     * historyKey + episodeUrl 匹配已下载记录。</p>
      */
     private void playOfflineDownload(String downloadId) {
         Download download = Download.find(downloadId);
@@ -1117,9 +1122,17 @@ public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.
         mBinding.name.setText(download.getVodName());
         mBinding.progressLayout.showContent();
         Flag flag = new Flag(download.getFlagName() == null ? "" : download.getFlagName());
-        Episode episode = Episode.create(download.getEpisodeName(), download.getEpisodeUrl());
-        episode.setSelected(true);
-        flag.getEpisodes().add(episode);
+        Episode episode = null;
+        for (Download item : DownloadCenter.findDoneByHistoryKey(download.getHistoryKey())) {
+            Episode itemEpisode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
+            flag.getEpisodes().add(itemEpisode);
+            if (item.getId().equals(download.getId())) episode = itemEpisode;
+        }
+        if (episode == null) {
+            episode = Episode.create(download.getEpisodeName(), download.getEpisodeUrl());
+            flag.getEpisodes().add(episode);
+        }
+        flag.toggle(true, episode);
         List<Flag> flags = new ArrayList<>();
         flags.add(flag);
         mFlagAdapter.addAll(flags);
