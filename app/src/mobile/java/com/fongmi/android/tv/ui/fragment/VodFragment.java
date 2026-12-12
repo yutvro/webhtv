@@ -46,12 +46,12 @@ import com.fongmi.android.tv.ui.activity.HomeActivity;
 import com.fongmi.android.tv.ui.activity.HistoryActivity;
 import com.fongmi.android.tv.ui.activity.KeepActivity;
 import com.fongmi.android.tv.ui.activity.SearchActivity;
+import com.fongmi.android.tv.ui.adapter.FilterAdapter;
 import com.fongmi.android.tv.ui.adapter.TypeAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.dialog.ApkPushDialog;
 import com.fongmi.android.tv.ui.dialog.ApkPushMethodDialog;
 import com.fongmi.android.tv.ui.dialog.ApkPushUrlDialog;
-import com.fongmi.android.tv.ui.dialog.FilterDialog;
 import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.LinkDialog;
 import com.fongmi.android.tv.ui.dialog.OneKeySyncDialog;
@@ -89,6 +89,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private String mChromeMode = WebHomeChrome.NORMAL;
     private int mHomeWebTopMargin;
     private Device pendingApkDevice;
+    private boolean mFilterExpanded = true;
 
     public static VodFragment newInstance() {
         return new VodFragment();
@@ -152,6 +153,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                 mBinding.type.smoothScrollToPosition(position);
                 mAdapter.setSelected(position);
                 setFabVisible(position);
+                updateFilterPanel(position);
             }
         });
     }
@@ -160,6 +162,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.type.setHasFixedSize(true);
         mBinding.type.setItemAnimator(null);
         mBinding.type.setAdapter(mAdapter = new TypeAdapter(this));
+        mBinding.filterRows.setHasFixedSize(true);
+        mBinding.filterRows.setItemAnimator(null);
         mBinding.pager.setAdapter(new PageAdapter(getChildFragmentManager()));
     }
 
@@ -178,6 +182,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mAdapter.addAll(mResult = result);
         notifyPagerAdapter();
         setFabVisible(0);
+        updateFilterPanel(0);
         mBinding.typeMore.setVisibility(View.GONE);
         mBinding.type.post(this::updateTypeMoreVisible);
         updateToolbarMenu();
@@ -284,7 +289,19 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onFilter(View view) {
-        if (mAdapter.getItemCount() > 0) FilterDialog.create().filter(mAdapter.get(mBinding.pager.getCurrentItem()).getFilters()).show(this);
+        mFilterExpanded = !mFilterExpanded;
+        updateFilterPanel(mBinding.pager.getCurrentItem());
+    }
+
+    /** TV 版式内嵌筛选：当前分类有 filters 时在分类行下方展开多排 chips，点选即刷新列表。 */
+    private void updateFilterPanel(int position) {
+        if (mBinding == null || mAdapter == null || position < 0 || position >= mAdapter.getItemCount()
+                || mAdapter.get(position).getFilters().isEmpty() || isNativeChromeHidden()) {
+            if (mBinding != null) mBinding.filterRows.setVisibility(View.GONE);
+            return;
+        }
+        mBinding.filterRows.setAdapter(new FilterAdapter(this, mAdapter.get(position).getFilters()));
+        mBinding.filterRows.setVisibility(mFilterExpanded ? View.VISIBLE : View.GONE);
     }
 
     private boolean onMenuItemClick(MenuItem item) {
@@ -372,12 +389,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void hideContent() {
+        mBinding.filterRows.setVisibility(View.GONE);
         mBinding.type.setVisibility(View.INVISIBLE);
         mBinding.typeMore.setVisibility(View.INVISIBLE);
         mBinding.pager.setVisibility(View.INVISIBLE);
     }
 
     private void showContent() {
+        updateFilterPanel(mBinding.pager.getCurrentItem());
         mBinding.type.setVisibility(View.VISIBLE);
         updateTypeMoreVisible();
         mBinding.pager.setVisibility(View.VISIBLE);
@@ -504,8 +523,15 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public void onItemClick(int position, Class item) {
+        if (position == mBinding.pager.getCurrentItem() && !item.getFilters().isEmpty()) {
+            mFilterExpanded = !mFilterExpanded;
+            updateFilterPanel(position);
+            return;
+        }
+        mFilterExpanded = true;
         mBinding.pager.setCurrentItem(position);
         mAdapter.setSelected(position);
+        updateFilterPanel(position);
     }
 
     @Override
@@ -515,14 +541,16 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public boolean canBack() {
+        if (!isAdded() || mBinding == null) return true;
         if (mWeb != null && mWeb.handleBack()) return false;
         if (isNativeChromeHidden()) {
             requestNormalChrome();
             return false;
         }
         if (mBinding.pager.getAdapter() == null || mBinding.pager.getAdapter().getCount() == 0) return true;
-        if (!getFragment().canBack()) return true;
-        getFragment().goBack();
+        FolderFragment fragment = getFragment();
+        if (fragment == null || !fragment.isAdded() || !fragment.canBack()) return true;
+        fragment.goBack();
         return false;
     }
 
@@ -627,6 +655,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.appBar.setVisibility(hidden ? View.GONE : View.VISIBLE);
         setHomeWebTopMargin(hidden ? 0 : mHomeWebTopMargin);
         mBinding.type.setVisibility(View.GONE);
+        mBinding.filterRows.setVisibility(View.GONE);
         mBinding.typeMore.setVisibility(View.GONE);
         mBinding.pager.setVisibility(View.GONE);
         mBinding.filter.setVisibility(View.GONE);

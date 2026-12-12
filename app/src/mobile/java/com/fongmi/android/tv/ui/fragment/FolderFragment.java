@@ -51,6 +51,7 @@ public class FolderFragment extends BaseFragment {
     }
 
     private TypeFragment getChild() {
+        if (!isAdded()) return null;
         return (TypeFragment) getChildFragmentManager().findFragmentById(R.id.container);
     }
 
@@ -72,6 +73,7 @@ public class FolderFragment extends BaseFragment {
     }
 
     public void openFolder(String typeId, HashMap<String, String> extend) {
+        if (!isAdded()) return;
         TypeFragment next = TypeFragment.newInstance(getKey(), typeId, mType.getStyle(), extend, mType.isFolder(), getY());
         FragmentTransaction ft = getChildFragmentManager().beginTransaction();
         Optional.ofNullable(getChild()).ifPresent(ft::hide);
@@ -97,10 +99,10 @@ public class FolderFragment extends BaseFragment {
     }
 
     public boolean canBack() {
-        return getChildFragmentManager().getBackStackEntryCount() > 0;
+        return isAdded() && getChildFragmentManager().getBackStackEntryCount() > 0;
     }
 
     public void goBack() {
-        getChildFragmentManager().popBackStack();
+        if (isAdded()) getChildFragmentManager().popBackStack();
     }
 }

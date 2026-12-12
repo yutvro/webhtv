@@ -79,6 +79,9 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
         Class item = mItems.get(position);
         holder.binding.text.setText(item.getTypeName());
         holder.binding.text.setSelected(item.isSelected());
+        boolean hasFilter = !item.getFilters().isEmpty();
+        holder.binding.text.setCompoundDrawablesWithIntrinsicBounds(0, 0, hasFilter ? R.drawable.ic_fab_filter : 0, 0);
+        holder.binding.text.setCompoundDrawablePadding(hasFilter ? ResUtil.dp2px(2) : 0);
         holder.binding.text.setOnClickListener(v -> listener.onItemClick(position, item));
     }
 
