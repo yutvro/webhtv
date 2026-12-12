@@ -257,9 +257,14 @@
                     android:textAllCaps="false"
                     android:textColor="#3A3D45"
                     android:textSize="14sp"
-                    app:backgroundTint="#FFFFFF"
+                    app:backgroundTint="#E9E4E6"
                     app:cornerRadius="19dp"
-                    app:strokeColor="#D5D0E4" />
+                    app:icon="@drawable/ic_music_speed"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="18dp"
+                    app:iconTint="#3A3D45"
+                    app:strokeWidth="0dp" />
             </FrameLayout>
 
             <ImageButton

@@ -7,6 +7,7 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
+    <!-- 顶部：♪音乐 + 右上数据源药丸（默认当前源，点开在首页内切换） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -45,20 +46,19 @@
             app:cornerRadius="21dp" />
     </LinearLayout>
 
+    <!-- 搜索框：首页内搜索当前源 -->
     <LinearLayout
-        android:id="@+id/search"
+        android:id="@+id/searchRow"
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:layout_marginStart="20dp"
         android:layout_marginTop="18dp"
         android:layout_marginEnd="20dp"
         android:background="@drawable/shape_music_search_bg"
-        android:clickable="true"
-        android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
-        android:paddingEnd="16dp">
+        android:paddingEnd="8dp">
 
         <ImageView
             android:layout_width="22dp"
@@ -66,23 +66,43 @@
             android:src="@drawable/ic_music_search"
             app:tint="#8B93A7" />
 
-        <com.google.android.material.textview.MaterialTextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <EditText
+            android:id="@+id/searchInput"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
             android:layout_marginStart="10dp"
-            android:text="@string/music_search_hint"
-            android:textColor="#8B93A7"
+            android:layout_weight="1"
+            android:background="@null"
+            android:hint="@string/music_search_hint"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="#F2F3F7"
+            android:textColorHint="#8B93A7"
             android:textSize="16sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/searchGo"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:backgroundTint="#3A3F52"
+            android:text="@string/music_search"
+            android:textAllCaps="false"
+            android:textColor="#F2F3F7"
+            android:textSize="14sp"
+            app:cornerRadius="12dp" />
     </LinearLayout>
 
+    <!-- 分类页签（当前源的分类，切换源后直接刷新） -->
     <HorizontalScrollView
+        android:id="@+id/categoryScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:scrollbars="none">
 
         <LinearLayout
-            android:id="@+id/platforms"
+            android:id="@+id/categories"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
@@ -90,10 +110,11 @@
             android:paddingEnd="20dp" />
     </HorizontalScrollView>
 
+    <!-- 收藏 / 最近 / 已下载 -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="12dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -104,6 +125,147 @@
             android:paddingStart="20dp"
             android:paddingEnd="20dp" />
     </HorizontalScrollView>
+
+    <!-- 歌单详情头（首页内二级视图） -->
+    <LinearLayout
+        android:id="@+id/detailHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="20dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/detailBack"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="8dp"
+            android:rotation="90"
+            android:src="@drawable/ic_music_chevron_down"
+            app:tint="#F2F3F7" />
+
+        <com.google.android.material.imageview.ShapeableImageView
+            android:id="@+id/detailCover"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:layout_marginStart="6dp"
+            android:scaleType="centerCrop"
+            app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/detailTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="#F2F3F7"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/detailSubtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#8B93A7"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/playAll"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:backgroundTint="#3A3F52"
+            android:text="@string/music_play_all"
+            android:textAllCaps="false"
+            android:textColor="#F2F3F7"
+            app:cornerRadius="12dp" />
+    </LinearLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/flagScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/flags"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp" />
+    </HorizontalScrollView>
+
+    <!-- 已下载批量删除栏 -->
+    <LinearLayout
+        android:id="@+id/downloadBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="20dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/downloadInfo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="#8B93A7"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadSelectAll"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:backgroundTint="#23242E"
+            android:text="@string/music_select_all"
+            android:textAllCaps="false"
+            android:textColor="#F2F3F7"
+            android:textSize="14sp"
+            app:cornerRadius="12dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadDelete"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="#5A2430"
+            android:text="@string/music_delete_selected"
+            android:textAllCaps="false"
+            android:textColor="#FFD7DE"
+            android:textSize="14sp"
+            app:cornerRadius="12dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadCancel"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="#23242E"
+            android:text="@string/music_cancel"
+            android:textAllCaps="false"
+            android:textColor="#F2F3F7"
+            android:textSize="14sp"
+            app:cornerRadius="12dp" />
+    </LinearLayout>
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/clearRecent"

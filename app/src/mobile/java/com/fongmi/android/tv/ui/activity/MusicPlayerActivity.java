@@ -21,6 +21,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
 import com.fongmi.android.tv.music.LxHost;
+import com.fongmi.android.tv.music.MusicDownloads;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicT4;
@@ -116,7 +117,6 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             style = style == STYLE_VINYL ? STYLE_TURNTABLE : style == STYLE_TURNTABLE ? STYLE_COVER : STYLE_VINYL;
             Prefers.put(KEY_STYLE, style);
             applyStyle();
-            Notify.show(style == STYLE_VINYL ? "黑胶" : style == STYLE_TURNTABLE ? "唱机" : "全屏封面");
         });
         binding.stage.setOnClickListener(view -> toggleLyrics());
         binding.turntable.setOnClickListener(view -> toggleLyrics());
@@ -191,6 +191,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void applyStyle() {
         boolean cover = style == STYLE_COVER;
         boolean turntable = style == STYLE_TURNTABLE;
+        binding.root.setBackgroundResource(turntable
+                ? R.drawable.shape_music_player_bg_white : R.drawable.shape_music_player_bg);
         binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
@@ -458,6 +460,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 if (ext != null) {
                     File existing = new File(dir, base + "." + ext);
                     if (existing.exists() && existing.length() > 0) {
+                        MusicDownloads.record(track, existing);
                         finishDownload("已下载：" + existing.getAbsolutePath());
                         return;
                     }
@@ -475,6 +478,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (ext == null) ext = extensionFromContentType(body.contentType() == null ? "" : body.contentType().toString());
                     File target = new File(dir, base + "." + ext);
                     if (target.exists() && target.length() > 0) {
+                        MusicDownloads.record(track, target);
                         finishDownload("已下载：" + target.getAbsolutePath());
                         return;
                     }
@@ -501,6 +505,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (target.exists()) target.delete();
                     if (!part.renameTo(target)) throw new IllegalStateException("下载失败：无法保存文件");
                     part = null;
+                    MusicDownloads.record(track, target);
                     finishDownload("下载完成：" + target.getAbsolutePath());
                 }
             } catch (Exception e) {

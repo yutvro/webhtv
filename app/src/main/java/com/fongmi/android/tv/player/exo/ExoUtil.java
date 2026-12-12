@@ -277,6 +277,14 @@ public class ExoUtil {
     }
 
     public static MediaItem getMediaItem(PlaySpec spec, int decode) {
+        // 兜底：data: 内嵌 m3u8 清单解码落盘 + 明确 mime，否则 Exo 推断不出 HLS。
+        if (com.fongmi.android.tv.player.DataManifest.isDataHls(spec.getUrl())) {
+            String local = com.fongmi.android.tv.player.DataManifest.materializeHls(spec.getUrl());
+            if (local != null) {
+                spec.setUrl(local);
+                spec.setFormat(MimeTypes.APPLICATION_M3U8);
+            }
+        }
         MediaItem.Builder builder = new MediaItem.Builder().setUri(spec.getUri());
         builder.setSubtitleConfigurations(buildSubtitleConfigs(spec.getSubs()));
         builder.setDrmConfiguration(buildDrmConfig(spec.getDrm()));

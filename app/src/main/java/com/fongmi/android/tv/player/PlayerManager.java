@@ -5323,6 +5323,9 @@ public class PlayerManager implements ParseCallback {
 
     static boolean isMediaUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
+        // 解析服务返回的 data: 内嵌清单（爱奇艺 data:application/vnd.apple.mpegurl;base64,...）
+        // 是有效媒体，不能当页面地址丢弃/换解析。
+        if (DataManifest.isDataMedia(url)) return true;
         String lower = url.toLowerCase();
         if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".mpd")
                 || lower.contains(".flv") || lower.contains(".mkv") || lower.contains("/proxy/")) return true;
@@ -5443,6 +5446,15 @@ public class PlayerManager implements ParseCallback {
 
     private void setMediaItemNow(long timeout, boolean notifyPrepare) {
         if (spec == null || spec.getUrl() == null || engine == null) return;
+        // data: 内嵌 m3u8 清单（解析返回或 spider 直返）先解码落盘再播：
+        // Exo 靠 Uri/mime 推断不出 HLS，MPV/IJK 也读不了 data 清单。请求头原样保留。
+        if (DataManifest.isDataHls(spec.getUrl())) {
+            String local = DataManifest.materializeHls(spec.getUrl());
+            if (!TextUtils.isEmpty(local)) {
+                spec.setUrl(local);
+                spec.setFormat("application/x-mpegURL");
+            }
+        }
         prepareExoFrameSchedulingForNewPlayback();
         spec.setPlaybackTraceId(playbackTrace.ensure());
         spec.refreshPlaybackRoute();
@@ -6343,7 +6355,7 @@ public class PlayerManager implements ParseCallback {
             return;
         }
         if (spec != null && !TextUtils.isEmpty(fallbackUrl) && spec.getDrm() == null && !isPageUrl(fallbackUrl)
-                && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))) {
+                && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://") || DataManifest.isDataHls(fallbackUrl))) {
             if (fallbackHeaders != null) spec.setHeaders(fallbackHeaders);
             spec.setUrl(fallbackUrl);
             setMediaItem(Constant.TIMEOUT_PLAY);

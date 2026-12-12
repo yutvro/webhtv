@@ -36,6 +36,8 @@ public final class DownloadEligibility {
         if (hasDrm) return Result.DRM;
         if (TextUtils.isEmpty(url)) return Result.EMPTY_URL;
         String lower = url.toLowerCase();
+        // data: 内嵌 m3u8 清单（爱奇艺解析返回）可下载：引擎解码清单后下分片。
+        if (isDataHls(url)) return Result.SUPPORTED;
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return Result.UNSUPPORTED_SCHEME;
         if (isDash(url, format)) return Result.SUPPORTED;
         if (lower.contains(".m3u8")) return Result.SUPPORTED;
@@ -46,7 +48,19 @@ public final class DownloadEligibility {
         return Result.UNSUPPORTED_FORMAT;
     }
 
+    /** data: 内嵌 HLS 清单（data:application/vnd.apple.mpegurl;base64,...）。 */
+    public static boolean isDataHls(@Nullable String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase();
+        if (!lower.startsWith("data:")) return false;
+        int comma = lower.indexOf(',');
+        if (comma < 0) return false;
+        String meta = lower.substring(5, comma);
+        return meta.contains("mpegurl");
+    }
+
     public static boolean isHls(@Nullable String url, @Nullable String format) {
+        if (isDataHls(url)) return true;
         if (url != null && url.toLowerCase().contains(".m3u8")) return true;
         if (format == null) return false;
         String lower = format.toLowerCase();

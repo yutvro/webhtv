@@ -382,6 +382,15 @@ public final class FileDownloadEngine {
             }
         }
         if (segments.isEmpty()) throw new IOException("播放列表里没有分片");
+        // data: 内嵌清单没有可解析相对路径的基地址：分片不是绝对地址就明确失败，不假下载。
+        if (baseUrl != null && baseUrl.regionMatches(true, 0, "data:", 0, 5)) {
+            for (Segment segment : segments) {
+                String uri = segment.uri;
+                if (!uri.startsWith("http://") && !uri.startsWith("https://")) {
+                    throw new IOException("内嵌播放列表的分片是相对地址，无法下载");
+                }
+            }
+        }
 
         Progress progress = new Progress(item.getId(), segments.size());
         // 密钥与 init 段先下（体积小，失败早暴露）。
@@ -627,6 +636,17 @@ public final class FileDownloadEngine {
     private static final ThreadLocal<String> LAST_FINAL_URL = new ThreadLocal<>();
 
     private static String fetchText(Download item, TaskState state, String url) throws IOException {
+        // data: 内嵌清单（爱奇艺解析返回 data:application/vnd.apple.mpegurl;base64,...）：
+        // 直接解码，不发网络请求。分片须为绝对地址，相对分片在 downloadHls 处明确报错。
+        if (url != null && url.regionMatches(true, 0, "data:", 0, 5)) {
+            String text = com.fongmi.android.tv.player.DataManifest.decode(url);
+            if (TextUtils.isEmpty(text)) throw new IOException("内嵌播放列表解码失败，无法下载");
+            LAST_FINAL_URL.set(url);
+            return text;
+        }
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+            throw new IOException("播放列表地址不是可下载的网络地址");
+        }
         Request.Builder builder = new Request.Builder().url(url);
         applyHeaders(builder, url, item);
         Call call = client().newCall(builder.build());

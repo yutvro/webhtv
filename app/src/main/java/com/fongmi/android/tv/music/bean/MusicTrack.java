@@ -21,6 +21,12 @@ public class MusicTrack implements Serializable {
     public String t4Flag = "";
     /** T4 模式：集链接（Episode url），playerContent 解析时要用。 */
     public String t4EpisodeUrl = "";
+    /** 已下载到本地的文件绝对路径，非空时离线播放优先播本地文件。 */
+    public String localPath = "";
+
+    public boolean isLocal() {
+        return localPath != null && !localPath.isEmpty();
+    }
 
     public boolean isT4() {
         return "t4".equals(source) && t4SiteKey != null && !t4SiteKey.isEmpty()

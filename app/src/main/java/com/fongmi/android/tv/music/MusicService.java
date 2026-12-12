@@ -203,10 +203,15 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         startForegroundNotification();
         Task.execute(() -> {
             try {
-                // T4 歌曲走站点 playerContent 解析（可能带请求头），其余走洛雪音源。
-                MusicT4.Resolved resolved = track.isT4()
-                        ? MusicT4.resolve(track)
-                        : new MusicT4.Resolved(LxHost.resolve(track), null);
+                // 已下载歌曲优先播本地文件（离线）；T4 走站点解析，其余走洛雪音源。
+                MusicT4.Resolved resolved;
+                if (track.isLocal() && new java.io.File(track.localPath).exists()) {
+                    resolved = new MusicT4.Resolved(Uri.fromFile(new java.io.File(track.localPath)).toString(), null);
+                } else if (track.isT4()) {
+                    resolved = MusicT4.resolve(track);
+                } else {
+                    resolved = new MusicT4.Resolved(LxHost.resolve(track), null);
+                }
                 handler.post(() -> {
                     if (token != generation || player == null) return;
                     if (!requestFocus()) {
