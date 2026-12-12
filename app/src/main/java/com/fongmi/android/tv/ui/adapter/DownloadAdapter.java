@@ -1,6 +1,5 @@
 package com.fongmi.android.tv.ui.adapter;
 
-import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -10,6 +9,8 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
+import com.fongmi.android.tv.bean.History;
+import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.databinding.AdapterDownloadBinding;
 import com.fongmi.android.tv.utils.ResUtil;
 
@@ -35,6 +36,8 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     /** 下载速度（字节/秒），Activity 按相邻刷新字节差估算后喂进来，算不出的不在表里。 */
     private final Map<String, Long> speeds = new HashMap<>();
     private boolean selectMode;
+    /** 海报缓存：historyKey -> vodPic，Download 本身不存海报，从 History 取。 */
+    private final Map<String, String> posters = new HashMap<>();
 
     public DownloadAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -110,12 +113,15 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Download item = getItem(position);
-        holder.binding.title.setText(item.getVodName());
-        holder.binding.episode.setText(item.getEpisodeName());
+        String episode = item.getEpisodeName();
+        holder.binding.title.setText(episode == null || episode.isEmpty() || episode.equals(item.getVodName())
+                ? item.getVodName() : item.getVodName() + "-" + episode);
+        ImgUtil.load(item.getVodName(), posterOf(item), holder.binding.poster);
         holder.binding.status.setText(statusText(item));
+        holder.binding.size.setText(sizeText(item));
         int progress = item.getProgress();
-        // 只有下载中且总大小未知才用不确定进度；等待下载/暂停/完成都用确定进度，不闪。
-        // 值没变时不重复 set，避免不确定动画每轮刷新被重启看起来闪动。
+        // 已下载不显示进度条与操作行（截图样式）；只有下载中且总大小未知才用不确定进度，不闪。
+        holder.binding.progress.setVisibility(item.isDone() ? View.GONE : View.VISIBLE);
         boolean indeterminate = item.getStatus() == Download.DOWNLOADING && progress < 0;
         if (holder.binding.progress.isIndeterminate() != indeterminate) holder.binding.progress.setIndeterminate(indeterminate);
         if (!indeterminate) {
@@ -125,11 +131,10 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         boolean selected = selectMode && isSelected(item);
         holder.binding.check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
         holder.binding.check.setChecked(selected);
-        holder.binding.actions.setVisibility(selectMode ? View.GONE : View.VISIBLE);
+        holder.binding.actions.setVisibility(selectMode || item.isDone() ? View.GONE : View.VISIBLE);
         setRowBackground(holder.binding.getRoot(), selected);
-        if (!selectMode) {
-            holder.binding.action.setVisibility(item.isDone() ? View.GONE : View.VISIBLE);
-            if (!item.isDone()) holder.binding.action.setText(item.isPaused() || item.isFailed() || item.getStatus() == Download.CANCELLED ? R.string.download_resume : R.string.pause);
+        if (!selectMode && !item.isDone()) {
+            holder.binding.action.setText(item.isPaused() || item.isFailed() || item.getStatus() == Download.CANCELLED ? R.string.download_resume : R.string.pause);
         }
         holder.binding.action.setOnClickListener(view -> listener.onPauseResume(item));
         holder.binding.delete.setOnClickListener(view -> listener.onDelete(item));
@@ -140,14 +145,24 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         });
     }
 
-    /** 选中高亮；未选中恢复主题的 selectableItemBackground（保留焦点/水波纹）。 */
-    private void setRowBackground(View root, boolean selected) {
-        if (selected) {
-            root.setBackgroundColor(0x334A90D9);
-        } else {
-            TypedValue value = new TypedValue();
-            if (root.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground, value, true)) root.setBackgroundResource(value.resourceId);
+    private String posterOf(Download item) {
+        String key = item.getHistoryKey();
+        if (key == null || key.isEmpty()) return null;
+        if (!posters.containsKey(key)) {
+            String pic = null;
+            try {
+                History history = History.find(key);
+                if (history != null) pic = history.getVodPic();
+            } catch (Exception ignored) {
+            }
+            posters.put(key, pic);
         }
+        return posters.get(key);
+    }
+
+    /** 选中高亮白边深绿卡，未选中恢复半透明深绿卡。 */
+    private void setRowBackground(View root, boolean selected) {
+        root.setBackgroundResource(selected ? R.drawable.shape_download_card_selected : R.drawable.shape_download_card);
     }
 
     private String statusText(Download item) {
@@ -164,8 +179,6 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) text += "：" + item.getFailureReason();
         int progress = item.getProgress();
         if (progress >= 0 && (item.getStatus() == Download.DOWNLOADING || item.isPaused())) text += " · " + progress + "%";
-        String size = sizeText(item);
-        if (!size.isEmpty()) text += " · " + size;
         if (item.getStatus() == Download.DOWNLOADING) {
             Long speed = speeds.get(item.getId());
             if (speed != null && speed > 0) text += " · " + formatSize(speed) + "/s";
@@ -186,7 +199,7 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     public static String formatSize(long bytes) {
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return String.format(Locale.getDefault(), "%.1f KB", bytes / 1024f);
-        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.getDefault(), "%.1f MB", bytes / 1024f / 1024f);
+        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.getDefault(), "%.2f MB", bytes / 1024f / 1024f);
         return String.format(Locale.getDefault(), "%.2f GB", bytes / 1024f / 1024f / 1024f);
     }
 

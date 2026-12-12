@@ -1,7 +1,7 @@
 <resources xmlns:xliff="http://schemas.android.com/apk/res-auto">
 
     <!-- App -->
-    <string name="app_name">TV</string>
+    <string name="app_name">浮光掠影</string>
 
     <!-- Live -->
     <string name="live_pass">Pass</string>
@@ -1583,4 +1583,10 @@
     <string name="download_delete_selected_confirm">确定删除已选的 %1$d 集下载吗？删除后已下载文件也会一并清除。</string>
     <string name="download_storage_info">共 %1$d 集 · 已占用 %2$s</string>
     <string name="download_storage_count">共 %1$d 集</string>
+    <string name="download_tab_done">已下载</string>
+    <string name="download_tab_active">下载中</string>
+    <string name="download_tab_done_count">已下载（%1$d）</string>
+    <string name="download_tab_active_count">下载中（%1$d）</string>
+    <string name="download_empty_done">暂无已下载的视频</string>
+    <string name="download_empty_active">暂无下载中的任务</string>
 </resources>

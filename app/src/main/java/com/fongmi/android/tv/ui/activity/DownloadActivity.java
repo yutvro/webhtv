@@ -47,6 +47,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     private ActivityDownloadBinding mBinding;
     private DownloadAdapter mAdapter;
     private List<Download> mItems = new ArrayList<>();
+    /** 当前页签：true=已下载（默认，截图样式），false=下载中（排队/下载/暂停/失败）。 */
+    private boolean mTabDone = true;
     /** 速度估算：id -> {上次已下字节, 上次采样时刻 uptimeMillis}。 */
     private final Map<String, long[]> mLastSample = new HashMap<>();
     /** 速度估算结果：id -> 字节/秒，算不出（首帧/暂停/回退）时不在表里，界面不显示。 */
@@ -80,6 +82,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         mBinding.recycler.setLayoutManager(new LinearLayoutManager(this));
         mBinding.recycler.setAdapter(mAdapter = new DownloadAdapter(this));
         mBinding.batchManage.setOnClickListener(view -> enterSelectMode(null));
+        mBinding.tabDone.setOnClickListener(view -> switchTab(true));
+        mBinding.tabActive.setOnClickListener(view -> switchTab(false));
         mBinding.selectAll.setOnClickListener(view -> mAdapter.toggleSelectAll());
         mBinding.deleteSelected.setOnClickListener(view -> confirmDeleteSelected());
         mBinding.cancelSelection.setOnClickListener(view -> exitSelectMode());
@@ -98,13 +102,42 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         super.onPause();
     }
 
+    private void switchTab(boolean done) {
+        if (mTabDone == done) return;
+        mTabDone = done;
+        if (mAdapter.isSelectMode()) exitSelectMode();
+        refresh();
+    }
+
+    /** 当前页签条目：已下载只放 DONE，下载中放其余全部状态，不混排。 */
+    private List<Download> tabItems() {
+        List<Download> list = new ArrayList<>();
+        for (Download item : mItems) if (item.isDone() == mTabDone) list.add(item);
+        return list;
+    }
+
+    private void updateTabs() {
+        int done = 0;
+        for (Download item : mItems) if (item.isDone()) done++;
+        mBinding.tabDone.setText(getString(R.string.download_tab_done_count, done));
+        mBinding.tabActive.setText(getString(R.string.download_tab_active_count, mItems.size() - done));
+        mBinding.tabDone.setBackgroundResource(mTabDone ? R.drawable.shape_download_tab_selected : R.drawable.shape_download_tab_unselected);
+        mBinding.tabActive.setBackgroundResource(mTabDone ? R.drawable.shape_download_tab_unselected : R.drawable.shape_download_tab_selected);
+        mBinding.tabDone.setTextColor(mTabDone ? 0xFF0B4A38 : 0xFFFFFFFF);
+        mBinding.tabActive.setTextColor(mTabDone ? 0xFFFFFFFF : 0xFF0B4A38);
+    }
+
     private void refresh() {
         mItems = DownloadCenter.getAll();
         syncLiveState();
         mAdapter.setSpeeds(mSpeeds);
         // 保留勾选状态：只剔除已被删掉的 id，定时刷新不打扰多选。
         mAdapter.retainSelection(mItems);
-        mAdapter.setItems(mItems, () -> mBinding.progressLayout.showContent(true, mAdapter.getItemCount()));
+        List<Download> shown = tabItems();
+        mAdapter.setItems(shown, () -> mBinding.progressLayout.showContent());
+        mBinding.emptyText.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        mBinding.emptyText.setText(mTabDone ? R.string.download_empty_done : R.string.download_empty_active);
+        updateTabs();
         updateStorageInfo();
         updateSelectionBar();
     }
@@ -209,7 +242,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     }
 
     private void enterSelectMode(Download preselect) {
-        if (mItems.isEmpty()) {
+        if (tabItems().isEmpty()) {
             Notify.show(R.string.download_empty);
             return;
         }

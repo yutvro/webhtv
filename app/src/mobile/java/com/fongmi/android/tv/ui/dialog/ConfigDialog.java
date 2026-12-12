@@ -37,6 +37,7 @@ public class ConfigDialog extends BaseAlertDialog {
     private boolean append = true;
     private boolean edit;
     private String ori;
+    private String oriName = "";
     private int type;
 
     public static ConfigDialog create() {
@@ -82,7 +83,7 @@ public class ConfigDialog extends BaseAlertDialog {
         Config config = getConfig();
         binding.title.setText(getDialogTitle());
         binding.positive.setText(edit ? R.string.dialog_edit : R.string.dialog_positive);
-        binding.name.setText(edit ? config.getName() : "");
+        binding.name.setText(oriName = config.getName() == null ? "" : config.getName());
         binding.url.setText(ori = config.getUrl());
         binding.url.setSelection(TextUtils.isEmpty(ori) ? 0 : ori.length());
     }
@@ -191,9 +192,15 @@ public class ConfigDialog extends BaseAlertDialog {
             config = Config.find(ori, type).url(url).name(name).update();
         } else {
             Config exists = AppDatabase.get().getConfigDao().find(url, type);
-            config = exists != null ? exists : Config.create(type).url(url).name(name).update();
+            config = exists != null ? applyName(exists, url, name) : Config.create(type).url(url).name(name).update();
         }
         return config;
+    }
+
+    private Config applyName(Config exists, String url, String name) {
+        // 已有配置也要保存名称；仅当地址没变或名称被改过时才覆盖，避免把旧配置名带到别的配置上。
+        if (url.equals(ori) || !name.equals(oriName)) exists.name(name);
+        return exists.update();
     }
 
     private void configureWindow() {

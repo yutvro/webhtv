@@ -4,6 +4,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@drawable/bg_download_page"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -11,9 +12,22 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        app:navigationIconTint="@android:color/white"
-        app:title="@string/download_my"
-        app:titleTextAppearance="@style/ToolbarTextAppearance" />
+        android:background="@android:color/transparent"
+        app:navigationIconTint="#FFFFFF"
+        app:title="@string/download"
+        app:titleTextColor="#FFFFFF"
+        app:titleTextAppearance="@style/ToolbarTextAppearance">
+
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/batchManage"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/download_batch_manage"
+            android:src="@drawable/ic_download_trash" />
+
+    </com.google.android.material.appbar.MaterialToolbar>
 
     <androidx.appcompat.widget.LinearLayoutCompat
         android:id="@+id/headerBar"
@@ -22,23 +36,48 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
-        android:paddingEnd="8dp">
+        android:paddingTop="4dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="4dp">
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/tabDone"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/shape_download_tab_selected"
+            android:focusable="true"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="8dp"
+            android:text="@string/download_tab_done"
+            android:textColor="#0B4A38"
+            android:textSize="15sp" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/tabActive"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/shape_download_tab_unselected"
+            android:focusable="true"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="8dp"
+            android:text="@string/download_tab_active"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/storageInfo"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
-            android:textColor="?android:attr/textColorSecondary"
+            android:gravity="end"
+            android:textColor="#E6FFFFFF"
             android:textSize="13sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/batchManage"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="64dp"
-            android:text="@string/download_batch_manage" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -57,7 +96,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -66,7 +105,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minWidth="56dp"
-            android:text="@string/download_select_all" />
+            android:text="@string/download_select_all"
+            android:textColor="#FFFFFF" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/deleteSelected"
@@ -74,7 +114,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minWidth="56dp"
-            android:text="@string/download_delete_selected" />
+            android:text="@string/download_delete_selected"
+            android:textColor="#FFFFFF" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/cancelSelection"
@@ -82,26 +123,44 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minWidth="56dp"
-            android:text="@string/download_cancel_selection" />
+            android:text="@string/download_cancel_selection"
+            android:textColor="#FFFFFF" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 
-    <com.fongmi.android.tv.ui.custom.ProgressLayout
-        android:id="@+id/progressLayout"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/recycler"
+        <com.fongmi.android.tv.ui.custom.ProgressLayout
+            android:id="@+id/progressLayout"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipChildren="false"
-            android:clipToPadding="false"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="8dp"
-            tools:listitem="@layout/adapter_download" />
+            android:layout_height="match_parent">
 
-    </com.fongmi.android.tv.ui.custom.ProgressLayout>
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/recycler"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:paddingTop="6dp"
+                android:paddingBottom="12dp"
+                tools:listitem="@layout/adapter_download" />
+
+        </com.fongmi.android.tv.ui.custom.ProgressLayout>
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/emptyText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="24dp"
+            android:textColor="#E6FFFFFF"
+            android:textSize="15sp"
+            android:visibility="gone" />
+
+    </FrameLayout>
+
 </androidx.appcompat.widget.LinearLayoutCompat>
