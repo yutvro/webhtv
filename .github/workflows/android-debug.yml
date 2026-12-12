@@ -45,7 +45,7 @@ jobs:
       - name: Build debug APKs (arm64 only)
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleMobileArm64_v8aDebug :app:assembleLeanbackArm64_v8aDebug --no-daemon
+          ./gradlew :app:assembleMobileArm64_v8aDebug :app:assembleLeanbackArm64_v7aDebug --no-daemon
 
       - name: Collect artifacts
         run: |
