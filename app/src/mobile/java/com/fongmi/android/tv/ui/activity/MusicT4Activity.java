@@ -423,8 +423,8 @@ public class MusicT4Activity extends BaseActivity {
     }
 
     private void styleChip(com.google.android.material.button.MaterialButton button, boolean selected) {
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF3A3F52 : 0xFF16171D));
-        button.setTextColor(selected ? 0xFFF2F3F7 : 0xFF8B93A7);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFFD9D2FF : 0xFF16171D));
+        button.setTextColor(selected ? 0xFF241F3D : 0xFF8B93A7);
         button.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
         button.setStrokeWidth(selected ? 0 : 1);
     }

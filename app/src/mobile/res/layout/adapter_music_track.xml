@@ -30,6 +30,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
+            android:textColor="#F2F3F7"
             android:textSize="16sp" />
 
         <com.google.android.material.textview.MaterialTextView
@@ -39,6 +40,7 @@
             android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
+            android:textColor="#8B93A7"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -47,5 +49,6 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="12dp"
+        android:textColor="#8B93A7"
         android:textSize="13sp" />
 </LinearLayout>

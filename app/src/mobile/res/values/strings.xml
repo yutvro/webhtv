@@ -128,7 +128,7 @@
     <string name="nav_music">音乐</string>
     <string name="music_title">音乐</string>
     <string name="music_no_source">未导入音源</string>
-    <string name="music_search_hint">搜索歌曲、歌手…</string>
+    <string name="music_search_hint">搜索歌曲、歌手...</string>
     <string name="music_search">搜索</string>
     <string name="music_playlists">歌单</string>
     <string name="music_charts">榜单</string>

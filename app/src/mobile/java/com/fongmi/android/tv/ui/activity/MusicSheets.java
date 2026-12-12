@@ -1,0 +1,946 @@
+package com.fongmi.android.tv.ui.activity;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.utils.Notify;
+import com.github.catvod.utils.Prefers;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 羊壳Pro 式音乐底部 sheet 集合：播放列表 / 定时关闭 / 跳过片头片尾 / 歌词样式 / 专业音效。
+ * 定时与各项设置存 Prefers；定时器为进程级静态 Handler，退出播放页不取消。
+ */
+public final class MusicSheets {
+
+    static final int BG = 0xFF17181F;
+    static final int CARD = 0xFF21222B;
+    static final int TEXT = 0xFFF2F3F7;
+    static final int SUB = 0xFF8B93A7;
+    static final int PURPLE = 0xFF8B7CFF;
+    static final int PURPLE_BG = 0xFF2A2440;
+
+    private MusicSheets() {
+    }
+
+    // ---------- 跳过片头片尾设置 ----------
+
+    public static int skipIntroSec() {
+        return Prefers.getInt("music_skip_intro", 0);
+    }
+
+    public static int skipOutroSec() {
+        return Prefers.getInt("music_skip_outro", 0);
+    }
+
+    // ---------- 歌词样式设置 ----------
+
+    public static final class LyricStyle {
+        public int highlightColor;
+        public int normalColor;
+        public int highlightSize;
+        public int normalSize;
+        public int lineSpacing;
+        public boolean highlightBold;
+        public boolean normalBold;
+        public boolean wordByWord;
+        public int align; // 0 左 1 中 2 右
+    }
+
+    public static LyricStyle lyricStyle() {
+        LyricStyle style = new LyricStyle();
+        style.highlightColor = Prefers.getInt("music_lyric_hl_color", 0xFF7C5CFF);
+        style.normalColor = Prefers.getInt("music_lyric_color", 0xFF55565E);
+        style.highlightSize = Prefers.getInt("music_lyric_hl_size", 20);
+        style.normalSize = Prefers.getInt("music_lyric_size", 16);
+        style.lineSpacing = Prefers.getInt("music_lyric_spacing", 8);
+        style.highlightBold = Prefers.getBoolean("music_lyric_hl_bold", true);
+        style.normalBold = Prefers.getBoolean("music_lyric_bold", false);
+        style.wordByWord = Prefers.getBoolean("music_lyric_word", false);
+        style.align = Prefers.getInt("music_lyric_align", 1);
+        return style;
+    }
+
+    private static void saveLyricStyle(LyricStyle style) {
+        Prefers.put("music_lyric_hl_color", style.highlightColor);
+        Prefers.put("music_lyric_color", style.normalColor);
+        Prefers.put("music_lyric_hl_size", style.highlightSize);
+        Prefers.put("music_lyric_size", style.normalSize);
+        Prefers.put("music_lyric_spacing", style.lineSpacing);
+        Prefers.put("music_lyric_hl_bold", style.highlightBold);
+        Prefers.put("music_lyric_bold", style.normalBold);
+        Prefers.put("music_lyric_word", style.wordByWord);
+        Prefers.put("music_lyric_align", style.align);
+    }
+
+    // ---------- 定时关闭（进程级，退出播放页不取消） ----------
+
+    private static final Handler TIMER_HANDLER = new Handler(Looper.getMainLooper());
+    private static long timerEndAt;
+    private static long timerTotalMs;
+    private static boolean timerAfterCurrent;
+    private static String timerTrackId = "";
+
+    private static final Runnable TIMER_FIRE = () -> {
+        timerEndAt = 0;
+        timerAfterCurrent = false;
+        if (MusicPlayer.isPlaying()) MusicPlayer.toggle();
+        Notify.show("定时关闭：已暂停播放");
+    };
+
+    private static final Runnable TIMER_WATCH = new Runnable() {
+        @Override
+        public void run() {
+            if (!timerAfterCurrent) return;
+            MusicTrack current = MusicPlayer.current();
+            if (current == null || !current.id.equals(timerTrackId)) {
+                TIMER_FIRE.run();
+                return;
+            }
+            TIMER_HANDLER.postDelayed(this, 2000);
+        }
+    };
+
+    public static boolean timerActive() {
+        return timerAfterCurrent || timerEndAt > System.currentTimeMillis();
+    }
+
+    public static long timerRemainMs() {
+        return Math.max(0, timerEndAt - System.currentTimeMillis());
+    }
+
+    public static String timerLabel() {
+        if (timerAfterCurrent) return "播完当前";
+        if (!timerActive()) return "";
+        long remain = timerRemainMs();
+        long minutes = remain / 60000;
+        long seconds = (remain % 60000) / 1000;
+        return String.format(Locale.US, "%d:%02d", minutes, seconds);
+    }
+
+    public static void setTimerMinutes(int minutes) {
+        cancelTimer();
+        timerTotalMs = minutes * 60000L;
+        timerEndAt = System.currentTimeMillis() + timerTotalMs;
+        TIMER_HANDLER.postDelayed(TIMER_FIRE, timerTotalMs);
+        Notify.show(minutes + " 分钟后暂停播放");
+    }
+
+    public static void setTimerAfterCurrent() {
+        cancelTimer();
+        MusicTrack current = MusicPlayer.current();
+        timerTrackId = current == null ? "" : current.id;
+        timerAfterCurrent = true;
+        TIMER_HANDLER.postDelayed(TIMER_WATCH, 2000);
+        Notify.show("播完当前曲目后暂停");
+    }
+
+    public static void cancelTimer() {
+        TIMER_HANDLER.removeCallbacks(TIMER_FIRE);
+        TIMER_HANDLER.removeCallbacks(TIMER_WATCH);
+        timerEndAt = 0;
+        timerAfterCurrent = false;
+    }
+
+    // ---------- 专业音效（均衡器/响度增强） ----------
+
+    private static Equalizer equalizer;
+    private static LoudnessEnhancer loudness;
+    private static boolean effectsTried;
+
+    public static final String[] EFFECT_PRESETS = {"原声", "流行", "摇滚", "古典", "低音增强", "人声", "爵士"};
+    // 5 段均衡器预设（-1..1 比例，低频到高频）
+    private static final float[][] PRESET_BANDS = {
+            {0f, 0f, 0f, 0f, 0f},
+            {0.4f, 0.2f, 0.1f, 0.3f, 0.5f},
+            {0.6f, 0.1f, -0.2f, 0.3f, 0.6f},
+            {0.3f, 0.2f, 0.1f, 0.2f, 0.4f},
+            {0.9f, 0.5f, 0f, 0f, 0.1f},
+            {-0.2f, 0.2f, 0.6f, 0.5f, 0.2f},
+            {0.4f, 0.3f, 0.1f, 0.2f, 0.5f},
+    };
+
+    public static boolean effectsEnabled() {
+        return Prefers.getBoolean("music_fx_enabled", false);
+    }
+
+    public static int effectPreset() {
+        return Prefers.getInt("music_fx_preset", 0);
+    }
+
+    public static int loudnessDb() {
+        return Prefers.getInt("music_fx_loudness", 0);
+    }
+
+    /** 尝试把均衡器/响度增强挂到全局音频会话；设备不支持时静默，设置仍保存。返回是否可用。 */
+    public static synchronized boolean applyEffects() {
+        if (!effectsTried) {
+            effectsTried = true;
+            try {
+                equalizer = new Equalizer(0, 0);
+            } catch (Exception ignored) {
+                equalizer = null;
+            }
+            try {
+                loudness = new LoudnessEnhancer(0);
+            } catch (Exception ignored) {
+                loudness = null;
+            }
+        }
+        boolean enabled = effectsEnabled();
+        try {
+            if (equalizer != null) {
+                equalizer.setEnabled(enabled);
+                if (enabled) applyBands();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (loudness != null) {
+                loudness.setTargetGain(enabled ? loudnessDb() * 100 : 0);
+                loudness.setEnabled(enabled && loudnessDb() != 0);
+            }
+        } catch (Exception ignored) {
+        }
+        return equalizer != null || loudness != null;
+    }
+
+    private static void applyBands() {
+        short bands = equalizer.getNumberOfBands();
+        short[] range = equalizer.getBandLevelRange();
+        float[] preset = PRESET_BANDS[Math.max(0, Math.min(effectPreset(), PRESET_BANDS.length - 1))];
+        for (short i = 0; i < bands; i++) {
+            float ratio = Prefers.getFloat("music_fx_band_" + i, preset[Math.min(i, preset.length - 1)]);
+            short level = (short) Math.round(ratio * (ratio >= 0 ? range[1] : -range[0]));
+            equalizer.setBandLevel(i, level);
+        }
+    }
+
+    // ---------- 通用 UI 小件 ----------
+
+    static int dp(Context context, float value) {
+        return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    static TextView text(Context context, String value, int color, float size, boolean bold) {
+        TextView view = new TextView(context);
+        view.setText(value);
+        view.setTextColor(color);
+        view.setTextSize(size);
+        if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
+        return view;
+    }
+
+    static LinearLayout column(Context context) {
+        LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    static LinearLayout row(Context context) {
+        LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    static GradientDrawable rounded(int color, float radiusDp, Context context) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(context, radiusDp));
+        return drawable;
+    }
+
+    static BottomSheetDialog sheet(Activity activity, View content) {
+        BottomSheetDialog dialog = new BottomSheetDialog(activity);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setBackgroundResource(R.drawable.shape_music_sheet_bg);
+        scroll.addView(content);
+        dialog.setContentView(scroll);
+        dialog.show();
+        return dialog;
+    }
+
+    static LinearLayout sheetRoot(Activity activity) {
+        LinearLayout root = column(activity);
+        root.setPadding(dp(activity, 20), dp(activity, 18), dp(activity, 20), dp(activity, 24));
+        return root;
+    }
+
+    static TextView chip(Activity activity, String label, boolean selected, View.OnClickListener click) {
+        TextView chip = text(activity, label, selected ? 0xFF241F3D : SUB, 14, selected);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
+        chip.setBackground(rounded(selected ? 0xFFD9D2FF : CARD, 18, activity));
+        chip.setOnClickListener(click);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMarginEnd(dp(activity, 10));
+        chip.setLayoutParams(params);
+        return chip;
+    }
+
+    static View divider(Activity activity) {
+        View view = new View(activity);
+        view.setBackgroundColor(0xFF262833);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        params.topMargin = dp(activity, 10);
+        params.bottomMargin = dp(activity, 10);
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    // ---------- 播放列表 sheet ----------
+
+    public static void showQueue(Activity activity) {
+        List<MusicTrack> queue = MusicPlayer.queue();
+        int current = MusicPlayer.index();
+        final boolean[] reversed = {Prefers.getBoolean("music_queue_reversed", false)};
+        final int[] segment = {current >= 0 ? current / 30 : 0};
+
+        LinearLayout root = sheetRoot(activity);
+        LinearLayout header = row(activity);
+        TextView title = text(activity, "播放列表 (" + queue.size() + ")", TEXT, 20, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView sort = text(activity, "", PURPLE, 15, false);
+        header.addView(title);
+        header.addView(sort);
+        root.addView(header);
+
+        LinearLayout segments = row(activity);
+        segments.setPadding(0, dp(activity, 14), 0, dp(activity, 6));
+        root.addView(segments);
+        LinearLayout list = column(activity);
+        root.addView(list);
+
+        final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        Runnable render = new Runnable() {
+            @Override
+            public void run() {
+                sort.setText(reversed[0] ? "↓ 倒序" : "↑ 正序");
+                segments.removeAllViews();
+                int pages = Math.max(1, (queue.size() + 29) / 30);
+                for (int page = 0; page < pages; page++) {
+                    int start = page * 30 + 1;
+                    int end = Math.min(queue.size(), (page + 1) * 30);
+                    final int target = page;
+                    segments.addView(chip(activity, start + "-" + end, page == segment[0], view -> {
+                        segment[0] = target;
+                        run();
+                    }));
+                }
+                list.removeAllViews();
+                if (queue.isEmpty()) {
+                    list.addView(text(activity, "播放列表为空", SUB, 15, false));
+                    return;
+                }
+                int from = segment[0] * 30;
+                int to = Math.min(queue.size(), from + 30);
+                for (int i = from; i < to; i++) {
+                    int index = reversed[0] ? queue.size() - 1 - i : i;
+                    MusicTrack track = queue.get(index);
+                    boolean active = index == current;
+                    LinearLayout item = row(activity);
+                    item.setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12));
+                    if (active) item.setBackground(rounded(PURPLE_BG, 12, activity));
+                    TextView number = text(activity, String.valueOf(index + 1), active ? PURPLE : SUB, 15, active);
+                    number.setGravity(Gravity.CENTER);
+                    number.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 36), ViewGroup.LayoutParams.WRAP_CONTENT));
+                    item.addView(number);
+                    LinearLayout texts = column(activity);
+                    texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                    TextView name = text(activity, track.name, active ? PURPLE : TEXT, 16, active);
+                    name.setMaxLines(1);
+                    name.setEllipsize(TextUtils.TruncateAt.END);
+                    texts.addView(name);
+                    if (!TextUtils.isEmpty(track.singer)) {
+                        TextView singer = text(activity, track.singer, SUB, 13, false);
+                        singer.setMaxLines(1);
+                        singer.setEllipsize(TextUtils.TruncateAt.END);
+                        texts.addView(singer);
+                    }
+                    item.addView(texts);
+                    if (active) {
+                        ImageView eq = new ImageView(activity);
+                        eq.setImageResource(R.drawable.ic_music_eq);
+                        eq.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)));
+                        item.addView(eq);
+                    }
+                    item.setOnClickListener(view -> {
+                        MusicPlayer.playAt(index);
+                        if (holder[0] != null) holder[0].dismiss();
+                    });
+                    list.addView(item);
+                }
+            }
+        };
+        sort.setOnClickListener(view -> {
+            reversed[0] = !reversed[0];
+            Prefers.put("music_queue_reversed", reversed[0]);
+            render.run();
+        });
+        render.run();
+        holder[0] = sheet(activity, root);
+    }
+
+    // ---------- 定时关闭 sheet ----------
+
+    public static void showTimer(Activity activity, Runnable onChange) {
+        LinearLayout root = sheetRoot(activity);
+        LinearLayout header = row(activity);
+        ImageView moon = new ImageView(activity);
+        moon.setImageResource(R.drawable.ic_music_moon);
+        moon.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 26), dp(activity, 26)));
+        header.addView(moon);
+        TextView title = text(activity, "定时关闭", TEXT, 20, true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        titleParams.setMarginStart(dp(activity, 10));
+        title.setLayoutParams(titleParams);
+        header.addView(title);
+        root.addView(header);
+
+        if (timerActive()) {
+            LinearLayout remain = column(activity);
+            remain.setBackground(rounded(CARD, 14, activity));
+            remain.setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 14));
+            LinearLayout.LayoutParams remainParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            remainParams.topMargin = dp(activity, 16);
+            remain.setLayoutParams(remainParams);
+            remain.addView(text(activity, timerAfterCurrent ? "将在播完当前曲目后暂停" : "剩余 " + timerLabel(), PURPLE, 16, true));
+            if (!timerAfterCurrent && timerTotalMs > 0) {
+                ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(1000);
+                bar.setProgress((int) Math.min(1000, timerRemainMs() * 1000 / timerTotalMs));
+                LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 6));
+                barParams.topMargin = dp(activity, 10);
+                bar.setLayoutParams(barParams);
+                remain.addView(bar);
+            }
+            root.addView(remain);
+        }
+
+        final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        String[] labels = {"播完当前曲目", "10 分钟", "15 分钟", "20 分钟", "30 分钟", "45 分钟", "60 分钟", "90 分钟", "自定义时间"};
+        int[] minutes = {0, 10, 15, 20, 30, 45, 60, 90, -1};
+        for (int i = 0; i < labels.length; i++) {
+            final int value = minutes[i];
+            LinearLayout item = row(activity);
+            item.setPadding(dp(activity, 12), dp(activity, 15), dp(activity, 12), dp(activity, 15));
+            TextView label = text(activity, labels[i], TEXT, 16, false);
+            label.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            item.addView(label);
+            boolean selected = value == 0 ? timerAfterCurrent
+                    : value > 0 && timerActive() && !timerAfterCurrent
+                    && Math.abs(timerTotalMs - value * 60000L) < 1000;
+            if (selected) {
+                ImageView check = new ImageView(activity);
+                check.setImageResource(R.drawable.ic_music_check);
+                check.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)));
+                item.addView(check);
+            }
+            item.setOnClickListener(view -> {
+                if (holder[0] != null) holder[0].dismiss();
+                if (value == 0) {
+                    setTimerAfterCurrent();
+                    if (onChange != null) onChange.run();
+                } else if (value > 0) {
+                    setTimerMinutes(value);
+                    if (onChange != null) onChange.run();
+                } else {
+                    showCustomTimer(activity, onChange);
+                }
+            });
+            root.addView(item);
+            if (i < labels.length - 1) root.addView(divider(activity));
+        }
+
+        TextView cancel = text(activity, "× 取消定时", 0xFFFF5A5A, 16, true);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, dp(activity, 18), 0, dp(activity, 6));
+        cancel.setOnClickListener(view -> {
+            cancelTimer();
+            Notify.show("定时关闭已取消");
+            if (holder[0] != null) holder[0].dismiss();
+            if (onChange != null) onChange.run();
+        });
+        root.addView(cancel);
+        holder[0] = sheet(activity, root);
+    }
+
+    private static void showCustomTimer(Activity activity, Runnable onChange) {
+        EditText input = new EditText(activity);
+        input.setHint("输入分钟数");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        int padding = dp(activity, 16);
+        input.setPadding(padding, padding, padding, padding);
+        new MaterialAlertDialogBuilder(activity)
+                .setTitle("自定义定时")
+                .setView(input)
+                .setPositiveButton("确定", (dialog, which) -> {
+                    try {
+                        int minutes = Integer.parseInt(input.getText().toString().trim());
+                        if (minutes <= 0) throw new NumberFormatException();
+                        setTimerMinutes(minutes);
+                        if (onChange != null) onChange.run();
+                    } catch (Exception e) {
+                        Notify.show("请输入有效的分钟数");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---------- 跳过片头片尾 sheet ----------
+
+    public static void showSkip(Activity activity) {
+        final int[] intro = {skipIntroSec()};
+        final int[] outro = {skipOutroSec()};
+        LinearLayout root = sheetRoot(activity);
+        LinearLayout header = row(activity);
+        ImageView icon = new ImageView(activity);
+        icon.setImageResource(R.drawable.ic_music_scissors);
+        icon.setColorFilter(TEXT);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 26), dp(activity, 26)));
+        header.addView(icon);
+        TextView title = text(activity, "跳过片头片尾", TEXT, 20, true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        titleParams.setMarginStart(dp(activity, 10));
+        title.setLayoutParams(titleParams);
+        header.addView(title);
+        root.addView(header);
+        TextView desc = text(activity, "新歌自动跳过片头，进入片尾区间自动切下一首", SUB, 14, false);
+        desc.setPadding(0, dp(activity, 8), 0, dp(activity, 16));
+        root.addView(desc);
+
+        TextView[] valueLabels = new TextView[2];
+        SeekBar[] bars = new SeekBar[2];
+        String[] names = {"片头", "片尾"};
+        int[][] values = {intro, outro};
+        for (int i = 0; i < 2; i++) {
+            final int index = i;
+            LinearLayout labelRow = row(activity);
+            TextView name = text(activity, names[i], TEXT, 16, false);
+            name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            valueLabels[i] = text(activity, skipText(values[i][0]), PURPLE, 15, true);
+            labelRow.addView(name);
+            labelRow.addView(valueLabels[i]);
+            root.addView(labelRow);
+            bars[i] = new SeekBar(activity);
+            bars[i].setMax(60);
+            bars[i].setProgress(values[i][0]);
+            bars[i].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    values[index][0] = progress;
+                    valueLabels[index].setText(skipText(progress));
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar seekBar) {
+                }
+
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {
+                }
+            });
+            root.addView(bars[i]);
+        }
+
+        LinearLayout chips = row(activity);
+        chips.setPadding(0, dp(activity, 14), 0, dp(activity, 6));
+        chips.addView(chip(activity, "片头15s", false, view -> setSkip(bars, valueLabels, values, 0, 15)));
+        chips.addView(chip(activity, "片头30s", false, view -> setSkip(bars, valueLabels, values, 0, 30)));
+        chips.addView(chip(activity, "片尾10s", false, view -> setSkip(bars, valueLabels, values, 1, 10)));
+        chips.addView(chip(activity, "片尾20s", false, view -> setSkip(bars, valueLabels, values, 1, 20)));
+        root.addView(chips);
+
+        final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        LinearLayout actions = row(activity);
+        actions.setPadding(0, dp(activity, 16), 0, 0);
+        TextView clear = text(activity, "清除", SUB, 16, false);
+        clear.setGravity(Gravity.CENTER);
+        clear.setBackground(rounded(CARD, 14, activity));
+        clear.setPadding(0, dp(activity, 14), 0, dp(activity, 14));
+        clear.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        clear.setOnClickListener(view -> {
+            setSkip(bars, valueLabels, values, 0, 0);
+            setSkip(bars, valueLabels, values, 1, 0);
+        });
+        TextView save = text(activity, "保存", Color.WHITE, 16, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(rounded(0xFF7C5CFF, 14, activity));
+        save.setPadding(0, dp(activity, 14), 0, dp(activity, 14));
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        saveParams.setMarginStart(dp(activity, 12));
+        save.setLayoutParams(saveParams);
+        save.setOnClickListener(view -> {
+            Prefers.put("music_skip_intro", intro[0]);
+            Prefers.put("music_skip_outro", outro[0]);
+            Notify.show(intro[0] == 0 && outro[0] == 0 ? "已关闭跳过片头片尾"
+                    : "已保存：片头 " + intro[0] + "s，片尾 " + outro[0] + "s");
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        actions.addView(clear);
+        actions.addView(save);
+        root.addView(actions);
+        holder[0] = sheet(activity, root);
+    }
+
+    private static String skipText(int seconds) {
+        return seconds <= 0 ? "关闭" : seconds + " 秒";
+    }
+
+    private static void setSkip(SeekBar[] bars, TextView[] labels, int[][] values, int index, int seconds) {
+        values[index][0] = seconds;
+        bars[index].setProgress(seconds);
+        labels[index].setText(skipText(seconds));
+    }
+
+    // ---------- 歌词样式 sheet ----------
+
+    private static final int[] LYRIC_COLORS = {
+            0xFF7C5CFF, 0xFF4DA3FF, 0xFF2ECC71, 0xFFFFB84D, 0xFFFF5A7A,
+            0xFFFFFFFF, 0xFFB8BCC9, 0xFF55565E, 0xFF22242A, 0xFF00C2C7};
+
+    public static void showLyricStyle(Activity activity, Runnable onApply) {
+        final LyricStyle style = lyricStyle();
+        LinearLayout root = sheetRoot(activity);
+        root.addView(text(activity, "歌词样式", TEXT, 20, true));
+
+        root.addView(sectionLabel(activity, "高亮颜色"));
+        root.addView(colorRow(activity, style.highlightColor, color -> {
+            style.highlightColor = color;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+        root.addView(sectionLabel(activity, "非高亮颜色"));
+        root.addView(colorRow(activity, style.normalColor, color -> {
+            style.normalColor = color;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+
+        root.addView(sliderRow(activity, "高亮字号", style.highlightSize, 14, 28, value -> {
+            style.highlightSize = value;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+        root.addView(sliderRow(activity, "非高亮字号", style.normalSize, 12, 24, value -> {
+            style.normalSize = value;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+        root.addView(sliderRow(activity, "行间距", style.lineSpacing, 0, 24, value -> {
+            style.lineSpacing = value;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+
+        root.addView(switchRow(activity, "高亮加粗", style.highlightBold, checked -> {
+            style.highlightBold = checked;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+        root.addView(switchRow(activity, "非高亮加粗", style.normalBold, checked -> {
+            style.normalBold = checked;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+        root.addView(switchRow(activity, "逐字渲染", style.wordByWord, checked -> {
+            style.wordByWord = checked;
+            saveLyricStyle(style);
+            if (onApply != null) onApply.run();
+        }));
+
+        root.addView(sectionLabel(activity, "对齐方式"));
+        LinearLayout aligns = row(activity);
+        String[] alignLabels = {"左对齐", "居中", "右对齐"};
+        for (int i = 0; i < alignLabels.length; i++) {
+            final int align = i;
+            aligns.addView(chip(activity, alignLabels[i], style.align == i, view -> {
+                style.align = align;
+                saveLyricStyle(style);
+                if (onApply != null) onApply.run();
+                // 刷新选中态：重开 sheet 太闪，手动改 chip 背景。
+                for (int j = 0; j < aligns.getChildCount(); j++) {
+                    TextView chipView = (TextView) aligns.getChildAt(j);
+                    boolean selected = j == align;
+                    chipView.setBackground(rounded(selected ? 0xFFD9D2FF : CARD, 18, activity));
+                    chipView.setTextColor(selected ? 0xFF241F3D : SUB);
+                }
+            }));
+        }
+        root.addView(aligns);
+
+        final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        TextView reset = text(activity, "恢复默认", PURPLE, 16, true);
+        reset.setGravity(Gravity.CENTER);
+        reset.setPadding(0, dp(activity, 22), 0, dp(activity, 4));
+        reset.setOnClickListener(view -> {
+            String[] keys = {"music_lyric_hl_color", "music_lyric_color", "music_lyric_hl_size", "music_lyric_size",
+                    "music_lyric_spacing", "music_lyric_hl_bold", "music_lyric_bold", "music_lyric_word", "music_lyric_align"};
+            for (String key : keys) Prefers.remove(key);
+            if (onApply != null) onApply.run();
+            Notify.show("歌词样式已恢复默认");
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        root.addView(reset);
+        holder[0] = sheet(activity, root);
+    }
+
+    private interface IntCallback {
+        void run(int value);
+    }
+
+    private interface BoolCallback {
+        void run(boolean value);
+    }
+
+    private static TextView sectionLabel(Activity activity, String label) {
+        TextView view = text(activity, label, SUB, 14, false);
+        view.setPadding(0, dp(activity, 18), 0, dp(activity, 10));
+        return view;
+    }
+
+    private static LinearLayout colorRow(Activity activity, int selected, IntCallback callback) {
+        LinearLayout row = row(activity);
+        for (int color : LYRIC_COLORS) {
+            View dot = new View(activity);
+            GradientDrawable drawable = new GradientDrawable();
+            drawable.setShape(GradientDrawable.OVAL);
+            drawable.setColor(color);
+            if (color == selected) drawable.setStroke(dp(activity, 3), PURPLE);
+            else drawable.setStroke(1, 0xFF3A3C48);
+            dot.setBackground(drawable);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(activity, 30), dp(activity, 30));
+            params.setMarginEnd(dp(activity, 10));
+            dot.setLayoutParams(params);
+            dot.setOnClickListener(view -> {
+                callback.run(color);
+                for (int i = 0; i < row.getChildCount(); i++) {
+                    GradientDrawable item = (GradientDrawable) row.getChildAt(i).getBackground();
+                    if (LYRIC_COLORS[i] == color) item.setStroke(dp(activity, 3), PURPLE);
+                    else item.setStroke(1, 0xFF3A3C48);
+                }
+            });
+            row.addView(dot);
+        }
+        return row;
+    }
+
+    private static LinearLayout sliderRow(Activity activity, String label, int value, int min, int max, IntCallback callback) {
+        LinearLayout container = column(activity);
+        LinearLayout labelRow = row(activity);
+        labelRow.setPadding(0, dp(activity, 14), 0, 0);
+        TextView name = text(activity, label, TEXT, 15, false);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView valueView = text(activity, String.valueOf(value), PURPLE, 15, true);
+        labelRow.addView(name);
+        labelRow.addView(valueView);
+        container.addView(labelRow);
+        SeekBar bar = new SeekBar(activity);
+        bar.setMax(max - min);
+        bar.setProgress(value - min);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int current = min + progress;
+                valueView.setText(String.valueOf(current));
+                if (fromUser) callback.run(current);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        container.addView(bar);
+        return container;
+    }
+
+    private static LinearLayout switchRow(Activity activity, String label, boolean checked, BoolCallback callback) {
+        LinearLayout row = row(activity);
+        row.setPadding(0, dp(activity, 12), 0, dp(activity, 4));
+        TextView name = text(activity, label, TEXT, 15, false);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(name);
+        Switch toggle = new Switch(activity);
+        toggle.setChecked(checked);
+        toggle.setOnCheckedChangeListener((button, isChecked) -> callback.run(isChecked));
+        row.addView(toggle);
+        return row;
+    }
+
+    // ---------- 专业音效 sheet ----------
+
+    public static void showEffects(Activity activity) {
+        boolean available = applyEffects();
+        LinearLayout root = sheetRoot(activity);
+        LinearLayout header = row(activity);
+        TextView title = text(activity, "专业音效", TEXT, 20, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(title);
+        final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        TextView close = text(activity, "✕", SUB, 18, false);
+        close.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 4), dp(activity, 4));
+        close.setOnClickListener(view -> {
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        header.addView(close);
+        root.addView(header);
+
+        LinearLayout tabs = row(activity);
+        tabs.setPadding(0, dp(activity, 16), 0, dp(activity, 6));
+        root.addView(tabs);
+        LinearLayout content = column(activity);
+        root.addView(content);
+
+        String[] tabLabels = {"总览", "预设", "均衡器"};
+        final int[] currentTab = {0};
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            tabs.removeAllViews();
+            for (int i = 0; i < tabLabels.length; i++) {
+                final int tab = i;
+                tabs.addView(chip(activity, tabLabels[i], tab == currentTab[0], view -> {
+                    currentTab[0] = tab;
+                    render[0].run();
+                }));
+            }
+            content.removeAllViews();
+            if (currentTab[0] == 0) renderEffectOverview(activity, content, available, render[0]);
+            else if (currentTab[0] == 1) renderEffectPresets(activity, content, render[0]);
+            else renderEqualizer(activity, content, available);
+        };
+        render[0].run();
+        holder[0] = sheet(activity, root);
+    }
+
+    private static LinearLayout effectCard(Activity activity, String title, String body) {
+        LinearLayout card = column(activity);
+        card.setBackground(rounded(CARD, 16, activity));
+        card.setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(activity, 12);
+        card.setLayoutParams(params);
+        card.addView(text(activity, title, TEXT, 17, true));
+        TextView bodyView = text(activity, body, SUB, 14, false);
+        bodyView.setPadding(0, dp(activity, 6), 0, 0);
+        card.addView(bodyView);
+        return card;
+    }
+
+    private static void renderEffectOverview(Activity activity, LinearLayout content, boolean available, Runnable rerender) {
+        boolean enabled = effectsEnabled();
+        String preset = EFFECT_PRESETS[Math.max(0, Math.min(effectPreset(), EFFECT_PRESETS.length - 1))];
+        content.addView(effectCard(activity,
+                enabled ? preset + "  ON" : "原声  OFF",
+                (enabled ? loudnessDb() : 0) + ".0dB · " + (available ? "音效引擎已就绪" : "当前设备不支持全局音效，设置已保存")));
+        content.addView(effectCard(activity, "处理链", "均衡器 → 响度增强 → 输出"));
+        content.addView(effectCard(activity, "算法层级", "系统音频特效（Equalizer / LoudnessEnhancer）"));
+        content.addView(switchRow(activity, "当前状态", enabled, checked -> {
+            Prefers.put("music_fx_enabled", checked);
+            applyEffects();
+            rerender.run();
+        }));
+        content.addView(sliderRow(activity, "响度增强 (dB)", loudnessDb(), 0, 15, value -> {
+            Prefers.put("music_fx_loudness", value);
+            if (value > 0 && !effectsEnabled()) Prefers.put("music_fx_enabled", true);
+            applyEffects();
+        }));
+    }
+
+    private static void renderEffectPresets(Activity activity, LinearLayout content, Runnable rerender) {
+        for (int i = 0; i < EFFECT_PRESETS.length; i++) {
+            final int preset = i;
+            boolean selected = effectPreset() == i;
+            LinearLayout item = row(activity);
+            item.setPadding(dp(activity, 14), dp(activity, 15), dp(activity, 14), dp(activity, 15));
+            if (selected) item.setBackground(rounded(PURPLE_BG, 12, activity));
+            TextView name = text(activity, EFFECT_PRESETS[i], selected ? PURPLE : TEXT, 16, selected);
+            name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            item.addView(name);
+            if (selected) {
+                ImageView check = new ImageView(activity);
+                check.setImageResource(R.drawable.ic_music_check);
+                check.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)));
+                item.addView(check);
+            }
+            item.setOnClickListener(view -> {
+                Prefers.put("music_fx_preset", preset);
+                for (int band = 0; band < 8; band++) Prefers.remove("music_fx_band_" + band);
+                if (preset != 0) Prefers.put("music_fx_enabled", true);
+                applyEffects();
+                rerender.run();
+            });
+            content.addView(item);
+        }
+    }
+
+    private static void renderEqualizer(Activity activity, LinearLayout content, boolean available) {
+        if (!available || equalizer == null) {
+            TextView note = text(activity, "均衡器不可用：当前设备不支持全局音效，预设与设置已保存，换设备后自动生效。", SUB, 15, false);
+            note.setPadding(0, dp(activity, 16), 0, 0);
+            content.addView(note);
+            // 仍提供 5 段滑杆存设置。
+            String[] freqs = {"60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"};
+            float[] preset = PRESET_BANDS[Math.max(0, Math.min(effectPreset(), PRESET_BANDS.length - 1))];
+            for (int i = 0; i < freqs.length; i++) {
+                final int band = i;
+                int value = Math.round(Prefers.getFloat("music_fx_band_" + band, preset[band]) * 100);
+                content.addView(sliderRow(activity, freqs[i], value, -100, 100, current -> {
+                    Prefers.put("music_fx_band_" + band, current / 100f);
+                    Prefers.put("music_fx_enabled", true);
+                    applyEffects();
+                }));
+            }
+            return;
+        }
+        short bands = equalizer.getNumberOfBands();
+        float[] preset = PRESET_BANDS[Math.max(0, Math.min(effectPreset(), PRESET_BANDS.length - 1))];
+        for (short i = 0; i < bands; i++) {
+            final int band = i;
+            int freq = equalizer.getCenterFreq(i) / 1000;
+            String label = freq >= 1000 ? (freq / 1000) + "kHz" : freq + "Hz";
+            int value = Math.round(Prefers.getFloat("music_fx_band_" + band, preset[Math.min(band, preset.length - 1)]) * 100);
+            content.addView(sliderRow(activity, label, value, -100, 100, current -> {
+                Prefers.put("music_fx_band_" + band, current / 100f);
+                Prefers.put("music_fx_enabled", true);
+                applyEffects();
+            }));
+        }
+    }
+}

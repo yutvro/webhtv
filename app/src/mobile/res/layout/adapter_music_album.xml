@@ -6,12 +6,26 @@
     android:orientation="vertical"
     android:padding="6dp">
 
-    <com.google.android.material.imageview.ShapeableImageView
-        android:id="@+id/cover"
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="112dp"
-        android:scaleType="centerCrop"
-        app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
+        android:layout_height="112dp">
+
+        <com.google.android.material.imageview.ShapeableImageView
+            android:id="@+id/cover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
+
+        <ImageView
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/shape_music_badge_bg"
+            android:padding="7dp"
+            android:src="@drawable/ic_music_play_badge" />
+    </FrameLayout>
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/title"

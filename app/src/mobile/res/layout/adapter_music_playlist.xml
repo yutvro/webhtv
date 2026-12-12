@@ -30,21 +30,24 @@
             android:textColor="@android:color/white"
             android:textSize="12sp" />
 
-        <com.google.android.material.textview.MaterialTextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:text="▶"
-            android:textColor="@android:color/white"
-            android:textSize="28sp" />
+    
+        <ImageView
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/shape_music_badge_bg"
+            android:padding="7dp"
+            android:src="@drawable/ic_music_play_badge" />
     </FrameLayout>
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/title"
         android:layout_width="match_parent"
-        android:layout_height="42dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:maxLines="2"
+        android:maxLines="1"
+        android:textColor="#F2F3F7"
         android:textSize="14sp" />
 </LinearLayout>

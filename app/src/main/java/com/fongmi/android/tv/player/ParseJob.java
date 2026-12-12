@@ -56,13 +56,19 @@ public class ParseJob implements ParseCallback {
     }
 
     public ParseJob start(Result result, boolean useParse) {
-        setParse(result, useParse);
+        return start(result, useParse, null);
+    }
+
+    /** forced 非空时用指定解析服务（解析自动切换逐个尝试用）；站点显式 json:/parse: 仍优先。 */
+    public ParseJob start(Result result, boolean useParse, Parse forced) {
+        setParse(result, useParse, forced);
         execute(result);
         return this;
     }
 
-    private void setParse(Result result, boolean useParse) {
-        if (useParse) parse = VodConfig.get().getParse();
+    private void setParse(Result result, boolean useParse, Parse forced) {
+        if (forced != null) parse = forced;
+        else if (useParse) parse = VodConfig.get().getParse();
         if (result.getPlayUrl().startsWith("json:")) parse = Parse.get(1, result.getPlayUrl().substring(5));
         if (result.getPlayUrl().startsWith("parse:")) parse = VodConfig.get().getParse(result.getPlayUrl().substring(6));
         if (parse == null || parse.isEmpty()) parse = Parse.get(0, result.getPlayUrl());

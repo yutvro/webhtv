@@ -55,6 +55,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private static final String KEY_STYLE = "music_player_style";
     private static final int STYLE_TURNTABLE = 0;
     private static final int STYLE_VINYL = 1;
+    private static final int STYLE_COVER = 2;
     private static final float[] SPEEDS = {0.75f, 1f, 1.25f, 1.5f, 2f};
     private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
     private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
@@ -68,8 +69,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private boolean tonearmDown;
     private boolean downloading;
     private int style;
-    private long timerEndAt;
     private String loadedTrackId = "";
+    private String skipHandledTrackId = "";
+    private String outroHandledTrackId = "";
+    private String retriedTrackId = "";
     private String lyricTrackId = "";
 
     private final Runnable ticker = new Runnable() {
@@ -79,13 +82,6 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             refreshTimerLabel();
             handler.postDelayed(this, 300);
         }
-    };
-
-    private final Runnable sleepTimer = () -> {
-        timerEndAt = 0;
-        if (MusicPlayer.isPlaying()) MusicPlayer.toggle();
-        Notify.show("定时关闭：已暂停播放");
-        refreshTimerLabel();
     };
 
     @Override
@@ -98,17 +94,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricAdapter = new MusicLyricAdapter();
         binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
         binding.lyrics.setAdapter(lyricAdapter);
-        // 歌词行颜色来自主题（深色），浅色背景下强制改深色字。
-        binding.lyrics.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
-            @Override
-            public void onChildViewAttachedToWindow(@NonNull View view) {
-                if (view instanceof TextView) ((TextView) view).setTextColor(Color.parseColor("#22242A"));
-            }
-
-            @Override
-            public void onChildViewDetachedFromWindow(@NonNull View view) {
-            }
-        });
+        lyricAdapter.refreshStyle();
+        MusicSheets.applyEffects();
         rotation = ObjectAnimator.ofFloat(binding.disc, View.ROTATION, 0f, 360f);
         rotation.setDuration(24000);
         rotation.setInterpolator(new LinearInterpolator());
@@ -125,9 +112,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     protected void initEvent() {
         binding.close.setOnClickListener(view -> finish());
         binding.styleSwitch.setOnClickListener(view -> {
-            style = style == STYLE_TURNTABLE ? STYLE_VINYL : STYLE_TURNTABLE;
+            // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换。
+            style = style == STYLE_VINYL ? STYLE_TURNTABLE : style == STYLE_TURNTABLE ? STYLE_COVER : STYLE_VINYL;
             Prefers.put(KEY_STYLE, style);
             applyStyle();
+            Notify.show(style == STYLE_VINYL ? "黑胶" : style == STYLE_TURNTABLE ? "唱机" : "全屏封面");
         });
         binding.stage.setOnClickListener(view -> toggleLyrics());
         binding.turntable.setOnClickListener(view -> toggleLyrics());
@@ -138,7 +127,13 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.quality.setOnClickListener(view -> showQualityDialog());
         binding.speed.setOnClickListener(view -> cycleSpeed());
         binding.download.setOnClickListener(view -> downloadCurrent());
-        binding.timer.setOnClickListener(view -> showTimerDialog());
+        binding.timer.setOnClickListener(view -> MusicSheets.showTimer(this, this::refreshTimerLabel));
+        binding.effects.setOnClickListener(view -> MusicSheets.showEffects(this));
+        binding.skip.setOnClickListener(view -> MusicSheets.showSkip(this));
+        binding.lyricStyle.setOnClickListener(view -> MusicSheets.showLyricStyle(this, () -> {
+            lyricAdapter.refreshStyle();
+            refreshProgress();
+        }));
         binding.play.setOnClickListener(view -> MusicPlayer.toggle());
         binding.next.setOnClickListener(view -> MusicPlayer.next());
         binding.previous.setOnClickListener(view -> MusicPlayer.previous());
@@ -183,7 +178,6 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     @Override
     protected void onDestroy() {
         MusicPlayer.removeListener(this);
-        handler.removeCallbacks(sleepTimer);
         if (rotation != null) rotation.cancel();
         super.onDestroy();
     }
@@ -193,13 +187,39 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         refresh();
     }
 
-    /** 样式A「唱机」浅灰底座；样式B「黑胶」米色背景大唱片。 */
+    /** 三种样式：黑胶（浅紫灰渐变大唱片）/ 唱机（白色机身+绿灯）/ 全屏封面（封面铺满+渐变底部）。 */
     private void applyStyle() {
-        boolean vinyl = style == STYLE_VINYL;
-        binding.root.setBackgroundColor(Color.parseColor(vinyl ? "#F1E9DC" : "#F7F7F8"));
-        binding.turntableBase.setVisibility(vinyl ? View.GONE : View.VISIBLE);
-        setSize(binding.disc, vinyl ? 300 : 252);
-        setSize(binding.cover, vinyl ? 205 : 142);
+        boolean cover = style == STYLE_COVER;
+        boolean turntable = style == STYLE_TURNTABLE;
+        binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
+        binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
+        binding.lamp.setVisibility(turntable ? View.VISIBLE : View.GONE);
+        binding.tonearm.setVisibility(cover ? View.GONE : View.VISIBLE);
+        setSize(binding.disc, turntable ? 252 : 300);
+        setSize(binding.cover, turntable ? 142 : 200);
+        int titleColor = cover ? Color.WHITE : Color.parseColor("#22242A");
+        int subColor = cover ? Color.parseColor("#D8D2E8") : Color.parseColor("#8A84A0");
+        binding.title.setTextColor(titleColor);
+        binding.artist.setTextColor(subColor);
+        binding.queuePosition.setTextColor(subColor);
+        binding.position.setTextColor(subColor);
+        binding.duration.setTextColor(subColor);
+        int iconTint = cover ? Color.WHITE : Color.parseColor("#3A3D45");
+        binding.close.setColorFilter(iconTint);
+        binding.styleSwitch.setColorFilter(iconTint);
+        binding.mode.setColorFilter(iconTint);
+        binding.previous.setColorFilter(iconTint);
+        binding.next.setColorFilter(iconTint);
+        binding.queue.setColorFilter(iconTint);
+        binding.lyricsBtn.setColorFilter(iconTint);
+        binding.effects.setColorFilter(iconTint);
+        binding.skip.setColorFilter(iconTint);
+        binding.lyricStyle.setColorFilter(iconTint);
+        MusicTrack track = MusicPlayer.current();
+        if (cover && track != null) ImgUtil.load(track.name, track.cover, binding.coverBg);
+        updateRotation();
     }
 
     private void setSize(View view, int dp) {
@@ -230,6 +250,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             if (rotation != null) rotation.cancel();
             binding.disc.setRotation(0f);
             ImgUtil.load(track.name, track.cover, binding.cover);
+            ImgUtil.load(track.name, track.cover, binding.coverBg);
             loadLyrics(track);
         }
         binding.title.setText(track.name);
@@ -240,12 +261,34 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.play.setImageAlpha(loading ? 0 : 255);
         binding.favorite.setImageResource(MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite);
         String error = MusicPlayer.error();
+        maybeRetry(track, error, loading);
         String status = loading ? "正在解析播放地址…" : error;
         binding.status.setText(status);
         binding.status.setVisibility(TextUtils.isEmpty(status) ? View.GONE : View.VISIBLE);
         refreshMode();
         refreshProgress();
         updateRotation();
+    }
+
+    /** 播放失败先 toast 提示并自动重试一次，再失败才切下一首。 */
+    private void maybeRetry(MusicTrack track, String error, boolean loading) {
+        if (track == null || loading || TextUtils.isEmpty(error)) return;
+        if (!track.id.equals(retriedTrackId)) {
+            retriedTrackId = track.id;
+            Notify.show("播放失败，正在重试...");
+            int index = MusicPlayer.index();
+            handler.postDelayed(() -> {
+                MusicTrack current = MusicPlayer.current();
+                if (current != null && current.id.equals(track.id) && index >= 0) MusicPlayer.playAt(index);
+            }, 900);
+        } else {
+            retriedTrackId = "";
+            handler.postDelayed(() -> {
+                MusicTrack current = MusicPlayer.current();
+                if (current != null && current.id.equals(track.id)
+                        && !TextUtils.isEmpty(MusicPlayer.error())) MusicPlayer.next();
+            }, 900);
+        }
     }
 
     private void refreshProgress() {
@@ -259,7 +302,27 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.duration.setText(MusicTrackAdapter.format(duration));
         int line = lyricAdapter.updatePosition(position);
         if (lyricsVisible && line >= 0) binding.lyrics.smoothScrollToPosition(line);
+        handleSkipIntroOutro(position, duration);
         updateRotation();
+    }
+
+    /** 跳过片头片尾：新歌自动跳片头，进片尾区间自动下一首（播放页存活期间生效）。 */
+    private void handleSkipIntroOutro(long position, long duration) {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || !MusicPlayer.isPlaying() || duration <= 0) return;
+        int intro = MusicSheets.skipIntroSec();
+        if (intro > 0 && !track.id.equals(skipHandledTrackId)
+                && position > 0 && position < intro * 1000L && duration > intro * 1000L + 5000) {
+            skipHandledTrackId = track.id;
+            MusicPlayer.seekTo(intro * 1000L);
+            return;
+        }
+        int outro = MusicSheets.skipOutroSec();
+        if (outro > 0 && !track.id.equals(outroHandledTrackId)
+                && position > intro * 1000L && duration - position <= outro * 1000L) {
+            outroHandledTrackId = track.id;
+            MusicPlayer.next();
+        }
     }
 
     private void updateRotation() {
@@ -292,7 +355,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
-        binding.turntable.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
+        binding.turntable.setVisibility(lyricsVisible || style == STYLE_COVER ? View.GONE : View.VISIBLE);
         boolean hasLyrics = lyricAdapter.getItemCount() > 0;
         binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
         binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
@@ -498,38 +561,13 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         return "mp3";
     }
 
-    private void showTimerDialog() {
-        String[] options = {"关闭", "15 分钟", "30 分钟", "45 分钟", "60 分钟"};
-        int[] minutes = {0, 15, 30, 45, 60};
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("定时关闭")
-                .setItems(options, (dialog, which) -> setSleepTimer(minutes[which]))
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void setSleepTimer(int minutes) {
-        handler.removeCallbacks(sleepTimer);
-        if (minutes <= 0) {
-            timerEndAt = 0;
-            Notify.show("定时关闭已取消");
-        } else {
-            timerEndAt = System.currentTimeMillis() + minutes * 60_000L;
-            handler.postDelayed(sleepTimer, minutes * 60_000L);
-            Notify.show(minutes + " 分钟后暂停播放");
-        }
-        refreshTimerLabel();
-    }
-
     private void refreshTimerLabel() {
         if (binding == null) return;
-        if (timerEndAt <= 0) {
-            binding.timer.setText("");
-            return;
-        }
-        long remain = Math.max(0, timerEndAt - System.currentTimeMillis());
-        long minutes = (remain + 59_999) / 60_000;
-        binding.timer.setText(minutes + "分");
+        boolean active = MusicSheets.timerActive();
+        binding.timer.setText(active ? MusicSheets.timerLabel() : "");
+        binding.timer.setTextColor(active ? Color.parseColor("#7C5CFF") : Color.parseColor("#3A3D45"));
+        binding.timer.setIconTint(android.content.res.ColorStateList.valueOf(
+                active ? Color.parseColor("#7C5CFF") : Color.parseColor("#3A3D45")));
     }
 
     private void loadLyrics(MusicTrack track) {
@@ -574,26 +612,6 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void showQueue() {
-        RecyclerView recycler = new RecyclerView(this);
-        recycler.setLayoutManager(new LinearLayoutManager(this));
-        final androidx.appcompat.app.AlertDialog[] holder = new androidx.appcompat.app.AlertDialog[1];
-        MusicTrackAdapter adapter = new MusicTrackAdapter((tracks, position) -> {
-            MusicPlayer.playAt(position);
-            if (holder[0] != null) holder[0].dismiss();
-        });
-        adapter.setHighlightCurrent(true);
-        adapter.setItems(MusicPlayer.queue());
-        recycler.setAdapter(adapter);
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
-                .setTitle("播放队列")
-                .setView(recycler)
-                .setNegativeButton("关闭", null);
-        androidx.appcompat.app.AlertDialog dialog = builder.create();
-        holder[0] = dialog;
-        recycler.post(() -> {
-            int index = MusicPlayer.index();
-            if (index >= 0) recycler.scrollToPosition(index);
-        });
-        dialog.show();
+        MusicSheets.showQueue(this);
     }
 }

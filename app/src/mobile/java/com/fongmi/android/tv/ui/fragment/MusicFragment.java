@@ -55,7 +55,7 @@ import java.util.List;
 /** 羊壳式音乐首页：平台切换、搜索、音源、歌单/榜单/歌手/新碟/收藏/最近与迷你播放条。 */
 public class MusicFragment extends BaseFragment {
 
-    private enum Tab {PLAYLISTS, CHARTS, ARTISTS, ALBUMS, FAVORITES, RECENT}
+    private enum Tab {ARTISTS, PLAYLISTS, CHARTS, ALBUMS, FAVORITES, RECENT}
 
     private interface ApiCall<T> {
         List<T> run(MusicApi api) throws Exception;
@@ -79,7 +79,7 @@ public class MusicFragment extends BaseFragment {
     private List<MusicChart> charts;
     private List<MusicArtist> artists;
     private List<MusicAlbum> albums;
-    private Tab currentTab = Tab.PLAYLISTS;
+    private Tab currentTab = Tab.ARTISTS;
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -101,14 +101,14 @@ public class MusicFragment extends BaseFragment {
         buildPlatformChips();
         buildTabs();
         refreshSource();
-        showTab(Tab.PLAYLISTS);
+        showTab(Tab.ARTISTS);
     }
 
     /** 羊壳式页签行（横向可滚动）：歌单 / 榜单 / 歌手 / 新碟 / 收藏 / 最近。 */
     private void buildTabs() {
         binding.tabs.removeAllViews();
         tabButtons.clear();
-        int[] labels = {R.string.music_playlists, R.string.music_charts, R.string.music_artists,
+        int[] labels = {R.string.music_artists, R.string.music_playlists, R.string.music_charts,
                 R.string.music_new_albums, R.string.music_favorites, R.string.music_recent};
         Tab[] tabs = Tab.values();
         float density = getResources().getDisplayMetrics().density;
@@ -146,8 +146,8 @@ public class MusicFragment extends BaseFragment {
             chip.setTextSize(15);
             chip.setCornerRadius((int) (12 * getResources().getDisplayMetrics().density));
             boolean selected = platform.id.equals(current);
-            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF3A3F52 : 0xFF16171D));
-            chip.setTextColor(selected ? 0xFFF2F3F7 : 0xFF8B93A7);
+            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFFD9D2FF : 0xFF16171D));
+            chip.setTextColor(selected ? 0xFF241F3D : 0xFF8B93A7);
             chip.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
             chip.setStrokeWidth(selected ? 0 : 1);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (int) (44 * getResources().getDisplayMetrics().density));
@@ -322,8 +322,8 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void styleTab(com.google.android.material.button.MaterialButton tab, boolean selected) {
-        tab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF3A3F52 : 0xFF16171D));
-        tab.setTextColor(selected ? 0xFFF2F3F7 : 0xFF8B93A7);
+        tab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFFD9D2FF : 0xFF16171D));
+        tab.setTextColor(selected ? 0xFF241F3D : 0xFF8B93A7);
         tab.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
         tab.setStrokeWidth(selected ? 0 : 1);
     }
@@ -351,11 +351,26 @@ public class MusicFragment extends BaseFragment {
     private void refreshSource() {
         if (MusicT4.isT4Mode()) {
             String name = MusicT4.siteName();
-            binding.source.setText((TextUtils.isEmpty(name) ? getString(R.string.music_t4_title) : name) + "|音乐");
+            binding.source.setText(TextUtils.isEmpty(name) ? getString(R.string.music_t4_title) : withMusicSuffix(name));
             return;
         }
         MusicSource active = MusicSourceManager.getActive();
-        binding.source.setText(active == null ? getString(R.string.music_no_source) : active.displayName() + "|音乐");
+        binding.source.setText(active == null ? getString(R.string.music_no_source) : withMusicSuffix(active.displayName()));
+    }
+
+    private static String withMusicSuffix(String name) {
+        return name.contains("|") ? name : name + "|音乐";
+    }
+
+    /** T4 站点显示名：优先 MusicT4.displayName(Site)（若核心层提供），否则站点原名。 */
+    private static String t4DisplayName(Site site) {
+        try {
+            java.lang.reflect.Method method = MusicT4.class.getMethod("displayName", Site.class);
+            Object value = method.invoke(null, site);
+            if (value instanceof String && !TextUtils.isEmpty((String) value)) return (String) value;
+        } catch (Exception ignored) {
+        }
+        return site.getName();
     }
 
     /** 羊壳式数据源选择：底部弹窗 + 单选列表，选中项高亮；长按可删除。 */
@@ -406,8 +421,7 @@ public class MusicFragment extends BaseFragment {
         }
         for (Site site : t4Sites) {
             boolean selected = t4Mode && site.getKey().equals(MusicT4.siteKey());
-            String sub = MusicT4.typeLabel(site) + (MusicT4.isAudioSite(site) ? " · 音频站点" : "");
-            root.addView(sourceRow(site.getName(), sub, selected, density, view -> {
+            root.addView(sourceRow(t4DisplayName(site), "网络源", selected, density, view -> {
                 MusicT4.setT4Site(site);
                 refreshSource();
                 Notify.show("已切换到 T4 站点：" + site.getName());
@@ -432,63 +446,17 @@ public class MusicFragment extends BaseFragment {
         }
         for (MusicSource source : sources) {
             boolean selected = !t4Mode && active != null && active.id.equals(source.id);
-            LinearLayout row = new LinearLayout(requireContext());
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            row.setPadding((int) (16 * density), (int) (16 * density), (int) (16 * density), (int) (16 * density));
-            if (selected) {
-                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-                bg.setColor(0xFF23242E);
-                bg.setCornerRadius(16 * density);
-                row.setBackground(bg);
-            }
-            android.widget.TextView radio = new android.widget.TextView(requireContext());
-            radio.setText(selected ? "✓" : "");
-            radio.setTextColor(0xFFFFFFFF);
-            radio.setTextSize(16);
-            radio.setGravity(android.view.Gravity.CENTER);
-            android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
-            circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            if (selected) circle.setColor(0xFF7C9BFF);
-            else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
-            radio.setBackground(circle);
-            radio.setLayoutParams(new LinearLayout.LayoutParams((int) (34 * density), (int) (34 * density)));
-            row.addView(radio);
-
-            LinearLayout texts = new LinearLayout(requireContext());
-            texts.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            textsParams.setMarginStart((int) (18 * density));
-            texts.setLayoutParams(textsParams);
-            android.widget.TextView name = new android.widget.TextView(requireContext());
-            name.setText(source.displayName());
-            name.setTextColor(selected ? 0xFF9DB8FF : 0xFFF2F3F7);
-            name.setTextSize(20);
-            if (selected) name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            android.widget.TextView sub = new android.widget.TextView(requireContext());
-            sub.setText("洛雪音源" + (TextUtils.isEmpty(source.version) ? "" : " · v" + source.version));
-            sub.setTextColor(0xFF8B93A7);
-            sub.setTextSize(14);
-            texts.addView(name);
-            texts.addView(sub);
-            row.addView(texts);
-
-            row.setOnClickListener(view -> {
+            root.addView(sourceRow(source.displayName(), "网络源", selected, density, view -> {
                 MusicT4.setLxMode();
                 MusicSourceManager.setActive(source.id);
                 refreshSource();
                 Notify.show("已切换音源");
                 dialog.dismiss();
-            });
-            row.setOnLongClickListener(view -> {
+            }, view -> {
                 dialog.dismiss();
                 showSourceOptions(source);
                 return true;
-            });
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowParams.topMargin = (int) (6 * density);
-            row.setLayoutParams(rowParams);
-            root.addView(row);
+            }));
         }
 
         LinearLayout actions = new LinearLayout(requireContext());
@@ -537,7 +505,7 @@ public class MusicFragment extends BaseFragment {
         row.setPadding((int) (16 * density), (int) (16 * density), (int) (16 * density), (int) (16 * density));
         if (selected) {
             android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setColor(0xFF23242E);
+            bg.setColor(0xFF1D2B4F);
             bg.setCornerRadius(16 * density);
             row.setBackground(bg);
         }
@@ -548,7 +516,7 @@ public class MusicFragment extends BaseFragment {
         radio.setGravity(android.view.Gravity.CENTER);
         android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
         circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        if (selected) circle.setColor(0xFF7C9BFF);
+        if (selected) circle.setColor(0xFF4D7CFF);
         else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
         radio.setBackground(circle);
         radio.setLayoutParams(new LinearLayout.LayoutParams((int) (34 * density), (int) (34 * density)));

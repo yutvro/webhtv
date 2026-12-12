@@ -33,6 +33,8 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.SiteApi;
+import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.bean.Parse;
 import com.fongmi.android.tv.bean.Danmaku;
 import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.Result;
@@ -111,6 +113,7 @@ import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.LocalProxyDebug;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.Sniffer;
 import com.fongmi.android.tv.utils.Task;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
@@ -204,6 +207,11 @@ public class PlayerManager implements ParseCallback {
     /** 解析失败兜底用的原始地址/请求头（parse() 里从 Result 取，成功或失败入口清空）。 */
     private String parseFallbackUrl;
     private Map<String, String> parseFallbackHeaders;
+    /** 解析自动切换：待尝试的解析服务队列（null 元素=默认网页嗅探），下标为当前尝试。 */
+    private List<Parse> parseQueue;
+    private Result parseQueueResult;
+    private boolean parseQueueUseParse;
+    private int parseQueueIndex;
     private PlaySpec spec;
     private Player player;
     private String currentDanmakuUrl;
@@ -1424,7 +1432,7 @@ public class PlayerManager implements ParseCallback {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch decode fresh parse decode=%d position=%d useParse=%s spec=%s", next, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseAttempts(result, useParse);
         } else {
             spec = PlaySpec.from(result, key, metadata);
             bindPlaybackTrace();
@@ -1498,7 +1506,7 @@ public class PlayerManager implements ParseCallback {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch player fresh parse type=%d position=%d useParse=%s spec=%s", type, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseAttempts(result, useParse);
         } else {
             spec = PlaySpec.from(result, key, metadata);
             bindPlaybackTrace();
@@ -5166,6 +5174,13 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void start(PlaySpec spec, long timeout, boolean playWhenReady, long positionMs) {
+        // 站点没标 parse 却给了视频站页面地址（爱奇艺页等）：直链播必然无音视频轨，
+        // 转解析自动切换。真直链/离线/DRM 不受影响。
+        if (spec != null && !spec.isOffline() && spec.getDrm() == null && spec.getParseResult() != null
+                && isPageUrl(spec.getUrl()) && VodConfig.hasParse()) {
+            parse(spec.getKey(), spec.getParseResult(), true, spec.getMetadata(), playWhenReady, positionMs);
+            return;
+        }
         endPlaybackTelemetrySession("replace-start");
         prepareIjkRuntimeForUserPlayback();
         clearPendingSwitchRestore();
@@ -5208,12 +5223,114 @@ public class PlayerManager implements ParseCallback {
         retry = 0;
         localProxyRetry = 0;
         hardDecodeSwitchRetryArmed = false;
-        parseJob = ParseJob.create(this).start(result, useParse);
+        startParseAttempts(result, useParse);
     }
 
     private void stopParse() {
         if (parseJob != null) parseJob.stop();
         parseJob = null;
+        parseQueue = null;
+        parseQueueResult = null;
+        parseQueueIndex = 0;
+    }
+
+    /**
+     * 解析自动切换入口：一个解析服务失败（或返回的还是视频站页面地址）就自动换下一个，
+     * 全部失败才走 onParseError 的兜底/报错。爱奇艺这类页面地址靠单个解析经常解不出，
+     * OK影视能播就是因为它会换解析。队列上限 6 个，避免无限等。
+     */
+    private void startParseAttempts(Result result, boolean useParse) {
+        parseFallbackUrl = result.getRealUrl();
+        parseFallbackHeaders = result.getHeader();
+        parseQueue = buildParseQueue(result, useParse);
+        parseQueueResult = result;
+        parseQueueUseParse = useParse;
+        parseQueueIndex = 0;
+        launchParseAttempt();
+    }
+
+    private void launchParseAttempt() {
+        Parse forced = parseQueue != null && parseQueueIndex < parseQueue.size() ? parseQueue.get(parseQueueIndex) : null;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "parse attempt %d/%d parse=%s url=%s",
+                parseQueueIndex + 1, parseQueue == null ? 1 : parseQueue.size(),
+                forced == null ? "default" : forced.getName() + "(type" + forced.getType() + ")",
+                summarizeUrl(parseQueueResult == null ? "" : parseQueueResult.getRealUrl()));
+        parseJob = ParseJob.create(this).start(parseQueueResult, parseQueueUseParse, forced);
+    }
+
+    /** 还有下一个解析可试就启动它并返回 true。 */
+    private boolean tryNextParse(String reason) {
+        if (parseQueue == null || parseQueueResult == null) return false;
+        if (parseQueueIndex + 1 >= parseQueue.size()) return false;
+        parseQueueIndex++;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "parse switch reason=%s next=%d/%d", reason, parseQueueIndex + 1, parseQueue.size());
+        launchParseAttempt();
+        return true;
+    }
+
+    private List<Parse> buildParseQueue(Result result, boolean useParse) {
+        List<Parse> queue = new ArrayList<>();
+        String playUrl = result.getPlayUrl();
+        // 站点显式指定解析（json:/parse:）时不切换，尊重站点。
+        if (playUrl.startsWith("json:") || playUrl.startsWith("parse:")) {
+            queue.add(null);
+            return queue;
+        }
+        Parse selected = VodConfig.get().getParse();
+        // Super（type 4）内部已并行试全部解析，不再叠队列。
+        if (useParse && selected.getType() == 4) {
+            queue.add(selected);
+            return queue;
+        }
+        List<Parse> json = VodConfig.get().getParses(1);
+        List<Parse> web = VodConfig.get().getParses(0);
+        if (useParse && !selected.isEmpty()) addParse(queue, selected);
+        if (!useParse && !isPageUrl(result.getUrl().v())) queue.add(null);
+        for (Parse item : json) addParse(queue, item);
+        for (Parse item : web) addParse(queue, item);
+        if (!useParse && isPageUrl(result.getUrl().v())) queue.add(null);
+        if (queue.isEmpty()) queue.add(null);
+        return queue.size() > 6 ? new ArrayList<>(queue.subList(0, 6)) : queue;
+    }
+
+    private void addParse(List<Parse> queue, Parse item) {
+        if (item == null || item.isEmpty()) return;
+        for (Parse exist : queue) {
+            if (exist != null && exist.getType().equals(item.getType()) && exist.getUrl().equals(item.getUrl())) return;
+        }
+        queue.add(item);
+    }
+
+    /** 已知视频站页面地址（不是媒体直链）：爱奇艺/优酷/腾讯/芒果/B站等。 */
+    static boolean isPageUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        if (isMediaUrl(url)) return false;
+        String host;
+        try {
+            host = Uri.parse(url).getHost();
+        } catch (Throwable e) {
+            host = null;
+        }
+        if (host != null) {
+            String h = host.toLowerCase();
+            for (String domain : new String[]{"iqiyi.com", "youku.com", "v.qq.com", "mgtv.com", "bilibili.com", "le.com", "sohu.com", "pptv.com", "1905.com", "wasu.cn", "miguvideo.com"}) {
+                if (h.equals(domain) || h.endsWith("." + domain)) return true;
+            }
+        }
+        String path = url.split("\\?")[0].toLowerCase();
+        return path.endsWith(".html") || path.endsWith(".htm") || path.endsWith(".shtml");
+    }
+
+    static boolean isMediaUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase();
+        if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".mpd")
+                || lower.contains(".flv") || lower.contains(".mkv") || lower.contains("/proxy/")) return true;
+        try {
+            return Sniffer.isVideoFormat(url);
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     private boolean reparseForPlayerSwitch(long position, float speed, boolean repeat) {
@@ -5231,7 +5348,7 @@ public class PlayerManager implements ParseCallback {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch player reparse type=%d position=%d useParse=%s spec=%s", playerType, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseAttempts(result, useParse);
         } else {
             refreshDirectForPlayerSwitch(result, key, metadata);
         }
@@ -5262,7 +5379,7 @@ public class PlayerManager implements ParseCallback {
         if (result.needParse()) {
             spec = PlaySpec.fromParse(result, key, metadata, false);
             bindPlaybackTrace();
-            parseJob = ParseJob.create(this).start(result, false);
+            startParseAttempts(result, false);
             return;
         }
         spec = PlaySpec.from(result, key, metadata);
@@ -6183,6 +6300,10 @@ public class PlayerManager implements ParseCallback {
 
     @Override
     public void onParseSuccess(Map<String, String> headers, String url, String from) {
+        // 解析“成功”但拿回的还是视频站页面地址（如爱奇艺页），播了也无音视频轨，换下一个解析。
+        if (isPageUrl(url) && tryNextParse("page-url")) return;
+        parseQueue = null;
+        parseQueueResult = null;
         if (!TextUtils.isEmpty(from)) Notify.show(ResUtil.getString(R.string.parse_from, from));
         playbackTrace.mark(PlaybackTrace.Stage.PARSE_COMPLETE, "headers=" + (headers == null ? 0 : headers.size()));
         PlaybackTrace.log("player", playbackTrace.current(), "parseSuccess from=%s url=%s headers=%s", from, summarizeUrl(url), headers == null ? 0 : headers.size());
@@ -6197,6 +6318,10 @@ public class PlayerManager implements ParseCallback {
 
     @Override
     public void onParseError() {
+        // 先自动换下一个解析服务，全部失败才走下面的兜底/报错。
+        if (tryNextParse("error")) return;
+        parseQueue = null;
+        parseQueueResult = null;
         if (pendingIjkRuntimeFallbackReparse) {
             ijkRuntimeProfileController.onSwitchStartFailed(
                     playbackAutoSession, System.currentTimeMillis());
@@ -6217,7 +6342,7 @@ public class PlayerManager implements ParseCallback {
             restoreAfterSwitchReparse();
             return;
         }
-        if (spec != null && !TextUtils.isEmpty(fallbackUrl) && spec.getDrm() == null
+        if (spec != null && !TextUtils.isEmpty(fallbackUrl) && spec.getDrm() == null && !isPageUrl(fallbackUrl)
                 && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))) {
             if (fallbackHeaders != null) spec.setHeaders(fallbackHeaders);
             spec.setUrl(fallbackUrl);

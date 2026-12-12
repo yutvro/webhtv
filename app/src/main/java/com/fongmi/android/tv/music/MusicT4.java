@@ -80,25 +80,49 @@ public final class MusicT4 {
     }
 
     /**
-     * 数据源弹窗里展示的站点：名字含音乐/电台/舞曲/听/音频的优先，
-     * 没有匹配时列全部站点。隐藏站点不展示。
+     * 数据源弹窗里展示的站点：音频站优先（含 hide 的音频站——配置常把音频站设 hide，
+     * 只在音乐区展示；非音频隐藏站仍排除），没有匹配时列全部非隐藏站点兜底。
+     * VodConfig.getSites() 本身不按 hide/indexs 过滤，之前列不出是这里把 hide 全滤了。
      */
     public static List<Site> audioSites() {
         List<Site> all = new ArrayList<>();
         List<Site> matched = new ArrayList<>();
         for (Site site : VodConfig.get().getSites()) {
-            if (site == null || site.isEmpty() || site.isHide()) continue;
-            all.add(site);
+            if (site == null || site.isEmpty()) continue;
             if (isAudioSite(site)) matched.add(site);
+            else if (!site.isHide()) all.add(site);
         }
         return matched.isEmpty() ? all : matched;
     }
 
     public static boolean isAudioSite(Site site) {
-        String name = site == null ? "" : site.getName();
+        if (site == null) return false;
+        String name = site.getName();
+        // 听书是有声书不是音乐，名字带听书的排除（哪怕 key 以 Music 开头）。
+        if (!TextUtils.isEmpty(name) && name.contains("听书")) return false;
+        String key = site.getKey();
+        if (!TextUtils.isEmpty(key) && key.regionMatches(true, 0, "Music", 0, 5)) return true;
         if (TextUtils.isEmpty(name)) return false;
         for (String keyword : AUDIO_KEYWORDS) if (name.contains(keyword)) return true;
         return false;
+    }
+
+    /**
+     * 音乐区展示名：去掉 emoji 与装饰符，全角竖线换半角。
+     * 例：🎼易听┃音乐🎼 → 易听|音乐。清理后为空则回退原名。
+     */
+    public static String displayName(Site site) {
+        String name = site == null ? "" : site.getName();
+        if (TextUtils.isEmpty(name)) return "";
+        String cleaned = name.replace('┃', '|').replace('│', '|').replace('｜', '|');
+        StringBuilder sb = new StringBuilder();
+        cleaned.codePoints().forEach(cp -> {
+            // 保留中日韩文字、字母数字、| 与常见标点，其余（emoji/符号/装饰）丢弃。
+            if (Character.isLetterOrDigit(cp) || cp == '|' || cp == ' ' || cp == '-' || cp == '·') sb.appendCodePoint(cp);
+        });
+        String result = sb.toString().replaceAll("\\s+", " ").trim();
+        result = result.replaceAll("^[|\\s-]+", "").replaceAll("[|\\s-]+$", "").trim();
+        return result.isEmpty() ? name : result;
     }
 
     /** 站点类型标注：T4 / 脚本站 / T1 等。 */

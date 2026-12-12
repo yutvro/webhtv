@@ -9,6 +9,7 @@
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/rank"
+        android:textColor="#8B7CFF"
         android:layout_width="36dp"
         android:layout_height="wrap_content"
         android:gravity="center"
@@ -34,6 +35,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:maxLines="1"
+            android:textColor="#F2F3F7"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -43,6 +45,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:maxLines="1"
+            android:textColor="#8B93A7"
             android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>
