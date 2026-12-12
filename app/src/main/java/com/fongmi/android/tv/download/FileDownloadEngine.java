@@ -233,6 +233,11 @@ public final class FileDownloadEngine {
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         try {
             Download item = Download.find(downloadId);
+            // 记录刚入队时可能还没落库，稍等重试，别直接丢弃任务（否则永远等待下载）。
+            for (int i = 0; item == null && i < 20; i++) {
+                Thread.sleep(100);
+                item = Download.find(downloadId);
+            }
             if (item == null || item.isDone()) return;
             if (state.cancelled) return;
             if (state.paused) {

@@ -93,6 +93,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     @Override
     protected void onResume() {
         super.onResume();
+        // 打开下载页时把排队中但没在跑的任务重新入队，避免卡在等待下载。
+        FileDownloadEngine.restore();
         App.post(mRefresh, REFRESH_INTERVAL_MS);
     }
 

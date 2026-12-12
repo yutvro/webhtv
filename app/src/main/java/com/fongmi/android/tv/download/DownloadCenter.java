@@ -228,7 +228,7 @@ public final class DownloadCenter {
         // 已有记录（失败重试/重新解析）保留已下分片与进度，本地文件引擎从断点续传。
         item.setStatus(Download.QUEUED);
         item.setCreateTime(System.currentTimeMillis());
-        item.saveAsync();
+        item.save(); // 同步落库：异步保存时引擎线程可能先查不到记录而丢弃任务，状态永远排队
         registerHeaders(item.getResolvedUrl(), headers);
         if (isDash(item)) {
             OfflineDownloadManager.enqueue(item);
@@ -450,7 +450,7 @@ public final class DownloadCenter {
         item.setStatus(Download.QUEUED);
         item.setFailureReason(null);
         item.setCreateTime(System.currentTimeMillis());
-        item.saveAsync();
+        item.save(); // 同步落库：异步保存时引擎线程可能先查不到记录而丢弃任务，状态永远排队
         registerHeaders(item.getResolvedUrl(), parseHeaders(item.getHeadersJson()));
         if (isDash(item)) OfflineDownloadManager.enqueue(item);
         else FileDownloadEngine.enqueue(item);
