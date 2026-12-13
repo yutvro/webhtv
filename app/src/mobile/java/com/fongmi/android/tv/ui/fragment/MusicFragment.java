@@ -492,11 +492,27 @@ public class MusicFragment extends BaseFragment {
     private void showBrowse() {
         mode = Mode.BROWSE;
         generation++;
+        loading = false;
+        loadingMore = false;
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
         binding.recycler.setAdapter(playlistAdapter);
-        if (!homeLoaded && hasAudioSite()) loadHome();
-        else setStatus(vods.isEmpty() && homeLoaded ? getString(R.string.music_empty) : "");
+        if (!vods.isEmpty()) {
+            // 保留之前浏览内容：本地页签回来直接恢复网格，不空白。
+            refreshPlaylistAdapter();
+            setStatus("");
+        } else if (!categories.isEmpty()) {
+            // 分类已加载但歌单为空（之前加载被打断/失败）：重新加载当前分类。
+            int index = 0;
+            for (int i = 0; i < categories.size(); i++) {
+                if (categories.get(i).getTypeId().equals(currentTid)) index = i;
+            }
+            selectCategory(index);
+        } else if (hasAudioSite()) {
+            loadHome();
+        } else {
+            setStatus(getString(R.string.music_t4_no_site));
+        }
     }
 
     /** 按当前模式切换各区块显隐与返回键拦截。 */
@@ -659,6 +675,17 @@ public class MusicFragment extends BaseFragment {
 
     private void selectCategory(int index) {
         if (index < 0 || index >= categories.size()) return;
+        // 从收藏/最近/已下载点分类也要回首页：先切浏览模式+网格，
+        // 否则 loadCategory 回调因 mode 不是 BROWSE 被丢弃，首页空白，
+        // 还得再点一次本地页签才能回来。
+        if (mode != Mode.BROWSE) {
+            mode = Mode.BROWSE;
+            loading = false;
+            loadingMore = false;
+            updateChrome();
+            binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
+            binding.recycler.setAdapter(playlistAdapter);
+        }
         autoRetryCount = 0;
         retryAction = () -> selectCategory(index);
         searchKeyword = "";
@@ -826,6 +853,11 @@ public class MusicFragment extends BaseFragment {
         if (list != null) {
             for (Vod vod : list) if (vod != null && !TextUtils.isEmpty(vod.getId())) vods.add(vod);
         }
+        refreshPlaylistAdapter();
+        if (mode == Mode.BROWSE) setStatus(vods.isEmpty() ? getString(R.string.music_empty) : "");
+    }
+
+    private void refreshPlaylistAdapter() {
         List<MusicPlaylist> items = new ArrayList<>();
         for (Vod vod : vods) {
             MusicPlaylist item = new MusicPlaylist();
@@ -836,7 +868,6 @@ public class MusicFragment extends BaseFragment {
             items.add(item);
         }
         playlistAdapter.setItems(items);
-        if (mode == Mode.BROWSE) setStatus(vods.isEmpty() ? getString(R.string.music_empty) : "");
     }
 
     // ---------- 详情：首页内二级视图 ----------
