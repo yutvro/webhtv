@@ -5284,6 +5284,11 @@ public class PlayerManager implements ParseCallback {
         }
         List<Parse> json = VodConfig.get().getParses(1);
         List<Parse> web = VodConfig.get().getParses(0);
+        // 多个 JSON 解析时并行试全部、先成功者胜（Super），串行逐个试太慢且单个超时拖死整条线路。
+        if (useParse && json.size() > 1) {
+            queue.add(Parse.god());
+            return queue;
+        }
         if (useParse && !selected.isEmpty()) addParse(queue, selected);
         if (!useParse && !isPageUrl(result.getUrl().v())) queue.add(null);
         for (Parse item : json) addParse(queue, item);

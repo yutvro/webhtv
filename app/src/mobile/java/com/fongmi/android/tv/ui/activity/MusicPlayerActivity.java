@@ -53,9 +53,10 @@ import okhttp3.ResponseBody;
 /** 羊壳式全屏播放器：黑胶唱机（两种样式）、同步歌词、收藏、音质、倍速、下载、定时关闭、播放模式与队列。 */
 public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Listener {
 
-    private static final String KEY_STYLE = "music_player_style";
-    private static final int STYLE_TURNTABLE = 0;
-    private static final int STYLE_VINYL = 1;
+    // v2：默认黑胶浅粉（羊壳默认），旧键存的全屏封面不再沿用；之后记住用户选择。
+    private static final String KEY_STYLE = "music_player_style_v2";
+    private static final int STYLE_VINYL = 0;
+    private static final int STYLE_TURNTABLE = 1;
     private static final int STYLE_COVER = 2;
     private static final float[] SPEEDS = {0.75f, 1f, 1.25f, 1.5f, 2f};
     private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
@@ -101,7 +102,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         rotation.setDuration(24000);
         rotation.setInterpolator(new LinearInterpolator());
         rotation.setRepeatCount(ObjectAnimator.INFINITE);
-        style = Prefers.getInt(KEY_STYLE, STYLE_TURNTABLE);
+        style = Prefers.getInt(KEY_STYLE, STYLE_VINYL);
         applyStyle();
         refreshSpeed();
         refreshQuality();
@@ -113,8 +114,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     protected void initEvent() {
         binding.close.setOnClickListener(view -> finish());
         binding.styleSwitch.setOnClickListener(view -> {
-            // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换。
-            style = style == STYLE_VINYL ? STYLE_TURNTABLE : style == STYLE_TURNTABLE ? STYLE_COVER : STYLE_VINYL;
+            // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换，不显示样式字样。
+            style = (style + 1) % 3;
             Prefers.put(KEY_STYLE, style);
             applyStyle();
         });
@@ -123,6 +124,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.lyrics.setOnClickListener(view -> toggleLyrics());
         binding.lyricEmpty.setOnClickListener(view -> toggleLyrics());
         binding.favorite.setOnClickListener(view -> toggleFavorite());
+        binding.favoriteCover.setOnClickListener(view -> toggleFavorite());
+        binding.moreCover.setOnClickListener(view -> showMoreMenu());
         binding.lyricsBtn.setOnClickListener(view -> toggleLyrics());
         binding.quality.setOnClickListener(view -> showQualityDialog());
         binding.speed.setOnClickListener(view -> cycleSpeed());
@@ -219,6 +222,29 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.effects.setColorFilter(iconTint);
         binding.skip.setColorFilter(iconTint);
         binding.lyricStyle.setColorFilter(iconTint);
+        // 全屏封面：底部毛玻璃层 + ♡/··· 圆形按钮，功能行收进 ··· 菜单，音质居中紫字。
+        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.download.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
+        int panelPad = cover ? (int) (16 * getResources().getDisplayMetrics().density) : 0;
+        binding.bottomPanel.setPadding(panelPad, panelPad / 2, panelPad, panelPad / 2);
+        binding.seek.setProgressDrawable(getDrawable(cover
+                ? R.drawable.shape_music_seek_progress_cover : R.drawable.shape_music_seek_progress));
+        binding.seek.setThumb(getDrawable(cover
+                ? R.drawable.shape_music_seek_thumb_cover : R.drawable.shape_music_seek_thumb));
+        int grayIcon = Color.parseColor("#6B7280");
+        binding.effects.setColorFilter(cover ? Color.WHITE : grayIcon);
+        binding.skip.setColorFilter(cover ? Color.WHITE : grayIcon);
+        binding.lyricsBtn.setColorFilter(cover ? Color.WHITE : grayIcon);
+        binding.lyricStyle.setColorFilter(cover ? Color.WHITE : grayIcon);
+        // 音质药丸：封面样式透明底紫字居中，其余白底灰字描边。
+        binding.quality.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                cover ? Color.TRANSPARENT : Color.WHITE));
+        binding.quality.setTextColor(cover ? Color.parseColor("#B79CFF") : Color.parseColor("#6A6480"));
+        binding.quality.setStrokeColor(android.content.res.ColorStateList.valueOf(
+                cover ? Color.TRANSPARENT : Color.parseColor("#D5D0E4")));
+        refreshQuality();
         MusicTrack track = MusicPlayer.current();
         if (cover && track != null) ImgUtil.load(track.name, track.cover, binding.coverBg);
         updateRotation();
@@ -244,6 +270,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             binding.play.setImageResource(R.drawable.ic_music_play);
             binding.playLoading.setVisibility(View.GONE);
             binding.favorite.setImageResource(R.drawable.ic_music_favorite);
+            binding.favoriteCover.setImageResource(R.drawable.ic_music_favorite);
             updateTonearm(false);
             return;
         }
@@ -261,7 +288,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
         binding.play.setImageResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
         binding.play.setImageAlpha(loading ? 0 : 255);
-        binding.favorite.setImageResource(MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite);
+        int favoriteIcon = MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
+        binding.favorite.setImageResource(favoriteIcon);
+        binding.favoriteCover.setImageResource(favoriteIcon);
+        if (MusicFavorites.isFavorite(track)) binding.favoriteCover.clearColorFilter();
+        else binding.favoriteCover.setColorFilter(Color.WHITE);
         String error = MusicPlayer.error();
         maybeRetry(track, error, loading);
         String status = loading ? "正在解析播放地址…" : error;
@@ -351,7 +382,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             float density = getResources().getDisplayMetrics().density;
             arm.setPivotX(arm.getWidth() - 23 * density);
             arm.setPivotY(23 * density);
-            arm.animate().rotation(playing ? -19f : 0f).setDuration(650).start();
+            arm.animate().rotation(playing ? -24f : 0f).setDuration(650).start();
         });
     }
 
@@ -369,7 +400,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         MusicTrack track = MusicPlayer.current();
         if (track == null) return;
         boolean favorite = MusicFavorites.toggle(track);
-        binding.favorite.setImageResource(favorite ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite);
+        int icon = favorite ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
+        binding.favorite.setImageResource(icon);
+        binding.favoriteCover.setImageResource(icon);
+        if (favorite) binding.favoriteCover.clearColorFilter();
+        else binding.favoriteCover.setColorFilter(Color.WHITE);
         Notify.show(favorite ? "已收藏" : "已取消收藏");
     }
 
@@ -405,7 +440,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         String value = LxHost.qualityPreference();
         String label = "自动";
         for (int i = 0; i < QUALITY_VALUES.length; i++) {
-            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i];
+            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "无损FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i];
         }
         binding.quality.setText(label);
     }
@@ -614,6 +649,27 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             case REPEAT_ALL -> R.drawable.ic_music_mode_repeat_all;
         };
         binding.mode.setImageResource(icon);
+    }
+
+    /** 全屏封面 ··· 菜单：收纳功能行入口。 */
+    private void showMoreMenu() {
+        String[] items = {"音效", "倍速", "定时关闭", "跳过片头片尾", "歌词样式", "音质选择", "下载歌曲"};
+        new MaterialAlertDialogBuilder(this)
+                .setItems(items, (dialog, which) -> {
+                    switch (which) {
+                        case 0 -> MusicSheets.showEffects(this);
+                        case 1 -> cycleSpeed();
+                        case 2 -> MusicSheets.showTimer(this, this::refreshTimerLabel);
+                        case 3 -> MusicSheets.showSkip(this);
+                        case 4 -> MusicSheets.showLyricStyle(this, () -> {
+                            lyricAdapter.refreshStyle();
+                            refreshProgress();
+                        });
+                        case 5 -> showQualityDialog();
+                        case 6 -> downloadCurrent();
+                    }
+                })
+                .show();
     }
 
     private void showQueue() {

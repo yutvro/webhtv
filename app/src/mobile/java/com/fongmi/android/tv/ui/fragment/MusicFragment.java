@@ -82,6 +82,10 @@ public class MusicFragment extends BaseFragment {
     private String currentTid = "";
     private String searchKeyword = "";
     private int generation;
+    // 空/失败自动重试与默认分类回退（不缓存空结果，避免切回来永远空白）。
+    private int autoRetryCount;
+    private boolean autoAdvanceCategory;
+    private Runnable retryAction;
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -139,6 +143,9 @@ public class MusicFragment extends BaseFragment {
                 return true;
             }
             return false;
+        });
+        binding.status.setOnClickListener(view -> {
+            if (retryAction != null) retryAction.run();
         });
         binding.detailBack.setOnClickListener(view -> showBrowse());
         binding.playAll.setOnClickListener(view -> {
@@ -248,8 +255,22 @@ public class MusicFragment extends BaseFragment {
         float density = getResources().getDisplayMetrics().density;
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF14151B);
-        root.setPadding((int) (20 * density), (int) (18 * density), (int) (20 * density), (int) (20 * density));
+        android.graphics.drawable.GradientDrawable sheetBg = new android.graphics.drawable.GradientDrawable();
+        sheetBg.setColor(0xFF14151B);
+        sheetBg.setCornerRadii(new float[]{24 * density, 24 * density, 24 * density, 24 * density, 0, 0, 0, 0});
+        root.setBackground(sheetBg);
+        root.setPadding((int) (20 * density), (int) (10 * density), (int) (20 * density), (int) (20 * density));
+        // 顶部拖拽条（羊壳式 bottom sheet）
+        android.view.View handle = new android.view.View(requireContext());
+        android.graphics.drawable.GradientDrawable handleBg = new android.graphics.drawable.GradientDrawable();
+        handleBg.setColor(0xFF4A4E5E);
+        handleBg.setCornerRadius(3 * density);
+        handle.setBackground(handleBg);
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams((int) (44 * density), (int) (5 * density));
+        handleParams.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        handleParams.bottomMargin = (int) (14 * density);
+        handle.setLayoutParams(handleParams);
+        root.addView(handle);
 
         LinearLayout header = new LinearLayout(requireContext());
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -290,6 +311,9 @@ public class MusicFragment extends BaseFragment {
         android.widget.ScrollView scroll = new android.widget.ScrollView(requireContext());
         scroll.addView(root);
         dialog.setContentView(scroll);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        }
         dialog.show();
     }
 
@@ -353,7 +377,7 @@ public class MusicFragment extends BaseFragment {
         if (click != null) row.setOnClickListener(click);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = (int) (6 * density);
+        rowParams.topMargin = (int) (8 * density);
         row.setLayoutParams(rowParams);
         return row;
     }
@@ -361,7 +385,10 @@ public class MusicFragment extends BaseFragment {
     // ---------- 本地页签：收藏 / 最近 / 已下载 ----------
 
     private void buildTabs() {
-        binding.tabs.removeAllViews();
+        // 页签与分类同一行：buildCategories 重建时先清 tabButtons，这里只追加。
+        for (com.google.android.material.button.MaterialButton old : tabButtons) {
+            binding.categories.removeView(old);
+        }
         tabButtons.clear();
         int[] labels = {R.string.music_favorites, R.string.music_recent, R.string.music_downloaded};
         Mode[] modes = {Mode.FAVORITES, Mode.RECENT, Mode.DOWNLOADED};
@@ -375,7 +402,7 @@ public class MusicFragment extends BaseFragment {
                 else showDownloaded();
             });
             tabButtons.add(button);
-            binding.tabs.addView(button);
+            binding.categories.addView(button);
         }
         updateTabs();
     }
@@ -388,6 +415,7 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void showFavorites() {
+        generation++;
         mode = Mode.FAVORITES;
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -398,6 +426,7 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void showRecent() {
+        generation++;
         mode = Mode.RECENT;
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -410,6 +439,7 @@ public class MusicFragment extends BaseFragment {
 
     /** 已下载页：本地文件列表，点播离线，长按多选批量删除。 */
     private void showDownloaded() {
+        generation++;
         mode = Mode.DOWNLOADED;
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -474,7 +504,7 @@ public class MusicFragment extends BaseFragment {
         boolean browse = mode == Mode.BROWSE;
         boolean detail = mode == Mode.DETAIL;
         binding.searchRow.setVisibility(browse ? View.VISIBLE : View.GONE);
-        binding.categoryScroll.setVisibility(browse ? View.VISIBLE : View.GONE);
+        binding.categoryScroll.setVisibility(detail ? View.GONE : View.VISIBLE);
         binding.detailHeader.setVisibility(detail ? View.VISIBLE : View.GONE);
         if (!detail) binding.flagScroll.setVisibility(View.GONE);
         if (mode != Mode.RECENT) binding.clearRecent.setVisibility(View.GONE);
@@ -484,6 +514,7 @@ public class MusicFragment extends BaseFragment {
         }
         if (backCallback != null) backCallback.setEnabled(!browse);
         updateTabs();
+        updateCategoryStyles();
     }
 
     private void loadHome() {
@@ -494,43 +525,116 @@ public class MusicFragment extends BaseFragment {
         Site target = site;
         int token = ++generation;
         loading = true;
+        autoRetryCount = 0;
+        retryAction = this::loadHome;
         setStatus(getString(R.string.music_loading));
         Task.execute(() -> {
             try {
                 Result result = SiteApi.homeContent(target);
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
                     loading = false;
-                    homeLoaded = true;
-                    categories = result.getTypes() == null ? new ArrayList<>() : result.getTypes();
-                    buildCategories();
+                    categories = result.getTypes() == null ? new ArrayList<>() : new ArrayList<>(result.getTypes());
+                    sortCategories();
                     List<Vod> homeList = result.getList() == null ? new ArrayList<>() : result.getList();
-                    if (!homeList.isEmpty()) {
+                    // 空结果不缓存：homeLoaded 只在真有分类/内容时置位，切回来会重新加载。
+                    homeLoaded = !categories.isEmpty() || !homeList.isEmpty();
+                    buildCategories();
+                    if (!categories.isEmpty()) {
+                        // 默认选第一个有内容的分类（歌单优先），空分类自动往后找。
+                        autoAdvanceCategory = true;
+                        selectCategory(0);
+                    } else if (!homeList.isEmpty()) {
                         currentTid = "";
                         searchKeyword = "";
                         page = 1;
                         pageCount = 1;
                         updateCategoryStyles();
                         showVods(homeList, false);
-                    } else if (!categories.isEmpty()) {
-                        selectCategory(0);
                     } else {
                         showVods(new ArrayList<>(), false);
+                        setRetryStatus(getString(R.string.music_empty));
                     }
                 });
             } catch (Exception e) {
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
                     loading = false;
-                    setStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                    homeLoaded = false;
+                    if (autoRetryCount < 1) {
+                        autoRetryCount++;
+                        loadHomeRetry(token);
+                    } else {
+                        setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                    }
                 });
             }
         });
     }
 
+    private void loadHomeRetry(int token) {
+        // 自动重试一次（不重置 autoRetryCount）。
+        Site target = site;
+        if (target == null) return;
+        loading = true;
+        setStatus(getString(R.string.music_loading));
+        Task.execute(() -> {
+            try {
+                Result result = SiteApi.homeContent(target);
+                App.post(() -> {
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                    loading = false;
+                    categories = result.getTypes() == null ? new ArrayList<>() : new ArrayList<>(result.getTypes());
+                    sortCategories();
+                    List<Vod> homeList = result.getList() == null ? new ArrayList<>() : result.getList();
+                    homeLoaded = !categories.isEmpty() || !homeList.isEmpty();
+                    buildCategories();
+                    if (!categories.isEmpty()) {
+                        autoAdvanceCategory = true;
+                        selectCategory(0);
+                    } else if (!homeList.isEmpty()) {
+                        currentTid = "";
+                        searchKeyword = "";
+                        page = 1;
+                        pageCount = 1;
+                        updateCategoryStyles();
+                        showVods(homeList, false);
+                    } else {
+                        showVods(new ArrayList<>(), false);
+                        setRetryStatus(getString(R.string.music_empty));
+                    }
+                });
+            } catch (Exception e) {
+                App.post(() -> {
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                    loading = false;
+                    homeLoaded = false;
+                    setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                });
+            }
+        });
+    }
+
+    /** 页签固定顺序：歌单 / 榜单 / 歌手 / 新碟，其余分类保持源顺序排在后面。 */
+    private void sortCategories() {
+        categories.sort(java.util.Comparator.comparingInt(type -> {
+            String name = type.getTypeName() == null ? "" : type.getTypeName();
+            if (name.contains("歌单")) return 0;
+            if (name.contains("榜单") || name.contains("排行")) return 1;
+            if (name.contains("歌手")) return 2;
+            if (name.contains("新碟") || name.contains("专辑")) return 3;
+            return 4;
+        }));
+    }
+
+    private void setRetryStatus(String text) {
+        setStatus(text + "\n点击重试");
+    }
+
     private void buildCategories() {
         binding.categories.removeAllViews();
         categoryButtons.clear();
+        tabButtons.clear();
         for (int i = 0; i < categories.size(); i++) {
             Class type = categories.get(i);
             int index = i;
@@ -539,11 +643,15 @@ public class MusicFragment extends BaseFragment {
             categoryButtons.add(button);
             binding.categories.addView(button);
         }
+        // 同一行接 收藏 / 最近 / 已下载（羊壳式单行页签，顺序固定）。
+        buildTabs();
         updateCategoryStyles();
     }
 
     private void selectCategory(int index) {
         if (index < 0 || index >= categories.size()) return;
+        autoRetryCount = 0;
+        retryAction = () -> selectCategory(index);
         searchKeyword = "";
         currentTid = categories.get(index).getTypeId();
         page = 1;
@@ -554,7 +662,7 @@ public class MusicFragment extends BaseFragment {
 
     private void updateCategoryStyles() {
         for (int i = 0; i < categoryButtons.size() && i < categories.size(); i++) {
-            boolean selected = TextUtils.isEmpty(searchKeyword)
+            boolean selected = mode == Mode.BROWSE && TextUtils.isEmpty(searchKeyword)
                     && categories.get(i).getTypeId().equals(currentTid);
             styleChip(categoryButtons.get(i), selected);
         }
@@ -579,7 +687,13 @@ public class MusicFragment extends BaseFragment {
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
-                    showVods(result.getList(), more);
+                    List<Vod> list = result.getList() == null ? new ArrayList<>() : result.getList();
+                    if (!more && list.isEmpty()) {
+                        handleEmptyCategory();
+                        return;
+                    }
+                    autoAdvanceCategory = false;
+                    showVods(list, more);
                 });
             } catch (Exception e) {
                 App.post(() -> {
@@ -587,10 +701,42 @@ public class MusicFragment extends BaseFragment {
                     loading = false;
                     loadingMore = false;
                     if (more) Notify.show(getString(R.string.music_t4_load_failed, messageOf(e)));
-                    else setStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                    else if (autoRetryCount < 1) {
+                        autoRetryCount++;
+                        loadCategory(false);
+                    } else if (!advanceCategory()) {
+                        setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                    }
                 });
             }
         });
+    }
+
+    /** 分类空结果：先自动重试一次，再自动切下一个分类，都不行给点击重试。不缓存空。 */
+    private void handleEmptyCategory() {
+        if (autoRetryCount < 1) {
+            autoRetryCount++;
+            loadCategory(false);
+            return;
+        }
+        if (advanceCategory()) return;
+        vods.clear();
+        playlistAdapter.setItems(new ArrayList<>());
+        setRetryStatus(getString(R.string.music_empty));
+    }
+
+    private boolean advanceCategory() {
+        if (!autoAdvanceCategory) return false;
+        int current = -1;
+        for (int i = 0; i < categories.size(); i++) {
+            if (categories.get(i).getTypeId().equals(currentTid)) current = i;
+        }
+        if (current >= 0 && current + 1 < categories.size()) {
+            selectCategory(current + 1);
+            return true;
+        }
+        autoAdvanceCategory = false;
+        return false;
     }
 
     private void startSearch() {
@@ -604,6 +750,9 @@ public class MusicFragment extends BaseFragment {
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
         binding.recycler.setAdapter(playlistAdapter);
+        autoRetryCount = 0;
+        autoAdvanceCategory = false;
+        retryAction = this::startSearch;
         searchKeyword = keyword;
         currentTid = "";
         page = 1;
@@ -631,7 +780,14 @@ public class MusicFragment extends BaseFragment {
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
-                    showVods(result.getList(), more);
+                    List<Vod> list = result.getList() == null ? new ArrayList<>() : result.getList();
+                    if (!more && list.isEmpty() && autoRetryCount < 1) {
+                        autoRetryCount++;
+                        loadSearch(false);
+                        return;
+                    }
+                    showVods(list, more);
+                    if (!more && list.isEmpty()) setRetryStatus(getString(R.string.music_empty));
                 });
             } catch (Exception e) {
                 App.post(() -> {
@@ -639,7 +795,12 @@ public class MusicFragment extends BaseFragment {
                     loading = false;
                     loadingMore = false;
                     if (more) Notify.show(getString(R.string.music_t4_search_failed, messageOf(e)));
-                    else setStatus(getString(R.string.music_t4_search_failed, messageOf(e)));
+                    else if (autoRetryCount < 1) {
+                        autoRetryCount++;
+                        loadSearch(false);
+                    } else {
+                        setRetryStatus(getString(R.string.music_t4_search_failed, messageOf(e)));
+                    }
                 });
             }
         });
@@ -766,7 +927,7 @@ public class MusicFragment extends BaseFragment {
         button.setMinHeight(0);
         button.setMinWidth(0);
         button.setTextSize(15);
-        button.setCornerRadius((int) (12 * density));
+        button.setCornerRadius((int) (22 * density));
         button.setPadding((int) (18 * density), 0, (int) (18 * density), 0);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, (int) (44 * density));
@@ -777,8 +938,8 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void styleChip(com.google.android.material.button.MaterialButton button, boolean selected) {
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFFD9D2FF : 0xFF16171D));
-        button.setTextColor(selected ? 0xFF241F3D : 0xFF8B93A7);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF31449E : 0xFF16171D));
+        button.setTextColor(selected ? 0xFFFFFFFF : 0xFF8B93A7);
         button.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF2A2C36));
         button.setStrokeWidth(selected ? 0 : 1);
     }

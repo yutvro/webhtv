@@ -21,8 +21,9 @@
             android:id="@+id/count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="bottom|end"
-            android:background="#66000000"
+            android:layout_gravity="top|start"
+            android:layout_margin="8dp"
+            android:background="@drawable/shape_music_count_bg"
             android:paddingStart="6dp"
             android:paddingTop="2dp"
             android:paddingEnd="6dp"
@@ -47,7 +48,8 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:maxLines="1"
+        android:maxLines="2"
+        android:minHeight="40dp"
         android:textColor="#F2F3F7"
         android:textSize="14sp" />
 </LinearLayout>

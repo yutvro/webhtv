@@ -41,9 +41,14 @@
             android:maxLines="1"
             android:text="@string/music_no_source"
             android:textAllCaps="false"
-            android:textColor="#DCE6FF"
+            android:textColor="#FFFFFF"
             android:textSize="15sp"
-            app:cornerRadius="21dp" />
+            app:cornerRadius="21dp"
+            app:icon="@drawable/ic_music_wifi"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="18dp"
+            app:iconTint="#FFFFFF" />
     </LinearLayout>
 
     <!-- 搜索框：首页内搜索当前源 -->
@@ -103,22 +108,6 @@
 
         <LinearLayout
             android:id="@+id/categories"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp" />
-    </HorizontalScrollView>
-
-    <!-- 收藏 / 最近 / 已下载 -->
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:id="@+id/tabs"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"

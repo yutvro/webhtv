@@ -120,13 +120,59 @@ public class ParseJob implements ParseCallback {
     }
 
     private void jsonParse(Parse item, String webUrl, boolean fatal) throws Exception {
-        try (Response res = OkHttp.newCall(item.getUrl() + webUrl, item.getHeader()).execute()) {
-            JsonObject object = Json.parse(res.body().string()).getAsJsonObject();
-            String url = Json.safeString(object, "url");
-            JsonObject data = object.getAsJsonObject("data");
-            if (url.isEmpty()) url = Json.safeString(data, "url");
-            checkResult(getHeader(object), url, item.getName(), fatal);
+        // 解析服务多按 UA 放行（OK影视用 Dalvik UA），没给 UA 时补上；
+        // 目标地址带 & 参数时必须编码，否则解析服务只收到截断的地址。
+        Map<String, String> header = new HashMap<>(item.getHeader());
+        boolean hasUa = false;
+        for (String key : header.keySet()) if (key.equalsIgnoreCase(HttpHeaders.USER_AGENT)) hasUa = true;
+        if (!hasUa) header.put(HttpHeaders.USER_AGENT, "Dalvik/2.1.0 (Linux; U; Android 11; Pixel 4)");
+        String encoded = java.net.URLEncoder.encode(webUrl, "UTF-8");
+        String body = request(item.getUrl() + encoded, header);
+        String url = extractUrl(body);
+        if (url.isEmpty() && !encoded.equals(webUrl)) {
+            // 个别解析不认编码地址，再用原始地址试一次。
+            body = request(item.getUrl() + webUrl, header);
+            url = extractUrl(body);
         }
+        if (com.github.catvod.crawler.SpiderDebug.isEnabled())
+            com.github.catvod.crawler.SpiderDebug.log("parse", "json parse=%s urlLen=%d body=%s", item.getName(), url.length(), body.length() > 200 ? body.substring(0, 200) : body);
+        JsonObject object = null;
+        try {
+            object = Json.parse(body).getAsJsonObject();
+        } catch (Throwable ignored) {
+        }
+        checkResult(object == null ? header : getHeader(object), url, item.getName(), fatal);
+    }
+
+    private String request(String url, Map<String, String> header) throws Exception {
+        try (Response res = OkHttp.newCall(url, header).execute()) {
+            return res.body() == null ? "" : res.body().string();
+        }
+    }
+
+    /** 解析返回形状不一：url/playUrl/m3u8/data.url/data 字符串/data[0].url 都认。 */
+    private String extractUrl(String body) {
+        try {
+            JsonObject object = Json.parse(body).getAsJsonObject();
+            for (String key : new String[]{"url", "playUrl", "m3u8", "play_url"}) {
+                String value = Json.safeString(object, key);
+                if (!value.isEmpty()) return value;
+            }
+            JsonElement data = object.get("data");
+            if (data != null && data.isJsonPrimitive()) return data.getAsString();
+            if (data != null && data.isJsonObject()) {
+                for (String key : new String[]{"url", "playUrl", "m3u8"}) {
+                    String value = Json.safeString(data.getAsJsonObject(), key);
+                    if (!value.isEmpty()) return value;
+                }
+            }
+            if (data != null && data.isJsonArray() && !data.getAsJsonArray().isEmpty()
+                    && data.getAsJsonArray().get(0).isJsonObject()) {
+                return Json.safeString(data.getAsJsonArray().get(0).getAsJsonObject(), "url");
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     private void jsonExtend(String webUrl) throws Throwable {
