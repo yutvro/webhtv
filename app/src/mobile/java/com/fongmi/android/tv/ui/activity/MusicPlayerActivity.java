@@ -220,9 +220,14 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         boolean turntable = style == STYLE_TURNTABLE;
         binding.root.setBackgroundResource(turntable
                 ? R.drawable.shape_music_player_bg_white : R.drawable.shape_music_player_bg);
+        // 羊壳封面模式：封面图全屏铺满（coverBg centerCrop），无前景方图、不压暗。
         binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
-        binding.coverFull.setVisibility(cover ? View.VISIBLE : View.GONE);
-        binding.coverBg.setAlpha(0.55f);
+        binding.coverFull.setVisibility(View.GONE);
+        binding.coverBg.setAlpha(1f);
+        // 封面模式歌名/歌手移到底部左对齐，顶部只留下拉/计数/图片图标。
+        binding.title.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.artist.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.styleSwitch.setImageResource(cover ? R.drawable.ic_music_image : R.drawable.ic_music_disc);
         binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
         binding.disc.setVisibility(View.VISIBLE);
@@ -258,10 +263,27 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.lyricsBtn.setColorFilter(iconTint);
         binding.skip.setColorFilter(iconTint);
         binding.lyricStyle.setColorFilter(iconTint);
-        // 功能行 6 按钮三样式常显同位置（收藏/歌词/下载/跳片头片尾/歌词样式/定时），不跳。
-        // 全屏封面只加毛玻璃底，图标改白色；音质/更多走长按歌名菜单。
-        binding.coverActions.setVisibility(View.GONE);
-        binding.functionRow.setVisibility(View.VISIBLE);
+        // 羊壳封面模式隐藏功能行，显示歌名行（♡/···）；黑胶/唱机功能行 6 小按钮。
+        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.quality.setVisibility(cover ? View.VISIBLE : View.GONE);
+        // 底部顺序：封面=歌名行/进度/时间+音质/控制；其余=功能/控制/进度/时间。
+        binding.bottomPanel.removeAllViews();
+        if (cover) {
+            binding.bottomPanel.addView(binding.coverActions);
+            binding.bottomPanel.addView(binding.seek);
+            binding.bottomPanel.addView(binding.timesRow);
+            binding.bottomPanel.addView(binding.controlRow);
+        } else {
+            binding.bottomPanel.addView(binding.coverActions);
+            binding.bottomPanel.addView(binding.functionRow);
+            binding.bottomPanel.addView(binding.controlRow);
+            binding.bottomPanel.addView(binding.seek);
+            binding.bottomPanel.addView(binding.timesRow);
+        }
+        // 封面模式控制行白色图标无紫圆；黑胶/唱机紫色大圆播放键。
+        binding.play.setBackgroundResource(cover ? 0 : R.drawable.shape_music_play_button);
+        binding.play.setElevation(cover ? 0 : 8 * getResources().getDisplayMetrics().density);
         int funcTint = cover ? Color.WHITE : Color.parseColor("#3A3D45");
         MusicTrack current = MusicPlayer.current();
         if (current != null && MusicFavorites.isFavorite(current)) binding.favorite.clearColorFilter();
@@ -270,7 +292,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.download.setTextColor(funcTint);
         refreshDownloadButton(current);
         refreshTimerLabel();
-        binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
+        binding.bottomPanel.setBackgroundResource(0);
         binding.bottomPanel.setPadding(0, 0, 0, 0);
         binding.seek.setProgressDrawable(getDrawable(cover
                 ? R.drawable.shape_music_seek_progress_cover : R.drawable.shape_music_seek_progress));
@@ -280,9 +302,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.skip.setColorFilter(cover ? Color.WHITE : grayIcon);
         binding.lyricsBtn.setColorFilter(cover ? Color.WHITE : grayIcon);
         binding.lyricStyle.setColorFilter(cover ? Color.WHITE : grayIcon);
-        // 音质药丸：封面样式透明底紫字居中，其余白底灰字描边。
+        // 音质文字：封面模式进度条下方居中桃色（如高品质320K）。
         binding.quality.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT));
-        binding.quality.setTextColor(Color.parseColor("#B79CFF"));
+        binding.quality.setTextColor(Color.parseColor("#F2B8A0"));
         refreshQuality();
         // 切样式后唱片尺寸变了，强制按新样式几何重摆唱针（播放落下/暂停停靠）。
         tonearmDown = null;
@@ -326,8 +348,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         int discDp = style == STYLE_TURNTABLE ? 268 : 300;
         int discPx = (int) (discDp * density * k);
         setSizePx(binding.disc, discPx);
-        // 羊壳黑胶封面占唱片约82%只留薄黑边；唱机封面占约60%。
-        int coverPx = (int) (discPx * (style == STYLE_TURNTABLE ? 0.60f : 0.82f));
+        // 羊壳黑胶封面占唱片约78%留黑边；唱机封面占约55%。
+        int coverPx = (int) (discPx * (style == STYLE_TURNTABLE ? 0.55f : 0.78f));
         setSizePx(binding.cover, coverPx);
         setSizePx(binding.coverPlaceholder, coverPx);
         // 全屏封面前景方形居中。
@@ -422,8 +444,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         if (style != STYLE_COVER) return;
         Glide.with(this).load(ImgUtil.getUrl(url)).centerCrop().into(binding.coverBg);
         binding.coverBg.setVisibility(View.VISIBLE);
-        Glide.with(this).load(ImgUtil.getUrl(url)).fitCenter().into(binding.coverFull);
-        binding.coverFull.setVisibility(View.VISIBLE);
+        binding.coverFull.setVisibility(View.GONE);
     }
 
     private void showCoverPlaceholder(MusicTrack track, boolean show) {
@@ -460,9 +481,17 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             loadCoverWithFallback(track);
             loadLyrics(track);
         }
-        // 羊壳歌名单行居中粗体截断（如「漂移的人（Drifting Man）- ...」），无歌手副标题行。
-        binding.title.setText(track.name == null ? "" : track.name.trim());
-        binding.artist.setText("");
+        // 羊壳：歌名粗体居中单行，下方歌手灰字居中；封面模式底部左对齐白字。
+        String songTitle = track.name == null ? "" : track.name.trim();
+        String singer = track.singer == null ? "" : track.singer.trim();
+        if (singer.contains("|") || singer.contains("┃")) {
+            int cut = songTitle.indexOf(" - ");
+            singer = cut > 0 ? songTitle.substring(0, cut).trim() : "";
+        }
+        binding.title.setText(songTitle);
+        binding.artist.setText(singer);
+        binding.titleCover.setText(songTitle);
+        binding.artistCover.setText(singer);
         if (MusicPlayer.isPlaying()) resetFailureState();
         boolean loading = MusicPlayer.isLoading();
         binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
@@ -639,7 +668,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         String value = LxHost.qualityPreference();
         String label = "自动";
         for (int i = 0; i < QUALITY_VALUES.length; i++) {
-            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "无损FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i];
+            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "无损FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i].equals("320k") ? "高品质320K" : QUALITY_VALUES[i].equals("128k") ? "标准128K" : QUALITY_VALUES[i];
         }
         binding.quality.setText(label);
     }

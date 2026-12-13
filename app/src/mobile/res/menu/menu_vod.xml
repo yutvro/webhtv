@@ -44,7 +44,7 @@
 
             <item
                 android:id="@+id/download"
-                android:icon="@drawable/ic_sync_download"
+                android:icon="@drawable/ic_popup_download"
                 android:title="@string/download_my" />
 
             <item

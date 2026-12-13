@@ -82,8 +82,7 @@
             android:id="@+id/artist"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:visibility="gone"
+            android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
@@ -275,56 +274,58 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-        <!-- 全屏封面样式：♡ / ··· 圆形半透明按钮 -->
+        <!-- 全屏封面样式：左对齐歌名/歌手 + 右侧 ♡ / ··· 半透明圆按钮（羊壳封面模式） -->
         <LinearLayout
             android:id="@+id/coverActions"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
 
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/titleCover"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#FFFFFF"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/artistCover"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#E8E4EC"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
             <ImageButton
                 android:id="@+id/favoriteCover"
                 android:layout_width="46dp"
                 android:layout_height="46dp"
+                android:layout_marginStart="12dp"
                 android:background="@drawable/shape_music_circle_translucent"
                 android:contentDescription="收藏"
                 android:padding="11dp"
                 android:src="@drawable/ic_music_favorite" />
 
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/quality"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:minWidth="0dp"
-                        android:minHeight="0dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="自动"
-                    android:textAllCaps="false"
-                    android:textColor="#B79CFF"
-                    android:textSize="12sp"
-                    app:backgroundTint="@android:color/transparent"
-                    app:cornerRadius="17dp"
-                    app:strokeWidth="0dp" />
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
             <ImageButton
                 android:id="@+id/moreCover"
                 android:layout_width="46dp"
                 android:layout_height="46dp"
-                android:layout_marginStart="16dp"
+                android:layout_marginStart="12dp"
                 android:background="@drawable/shape_music_circle_translucent"
                 android:contentDescription="更多"
                 android:padding="11dp"
@@ -445,6 +446,7 @@
 
             <!-- 播放控制行：模式 / 上一首 / 紫色大播放键 / 下一首 / 播放列表 -->
             <LinearLayout
+                android:id="@+id/controlRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
@@ -470,6 +472,7 @@
                     android:src="@drawable/ic_music_previous" />
 
                 <FrameLayout
+                    android:id="@+id/playFrame"
                     android:layout_width="76dp"
                     android:layout_height="76dp">
 
@@ -525,8 +528,10 @@
                 android:thumb="@drawable/shape_music_seek_thumb" />
 
             <LinearLayout
+                android:id="@+id/timesRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp">
@@ -540,9 +545,31 @@
                     android:textColor="#8A84A0"
                     android:textSize="13sp" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/quality"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="自动"
+                    android:textAllCaps="false"
+                    android:textColor="#F2B8A0"
+                    android:textSize="14sp"
+                    android:visibility="gone"
+                    app:backgroundTint="@android:color/transparent"
+                    app:cornerRadius="15dp"
+                    app:strokeWidth="0dp" />
+
                 <com.google.android.material.textview.MaterialTextView
                     android:id="@+id/duration"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:gravity="end"
                     android:layout_height="wrap_content"
                     android:text="00:00"
                     android:textColor="#8A84A0"
