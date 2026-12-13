@@ -26,6 +26,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -139,7 +140,76 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     private List<Download> tabItems() {
         List<Download> list = new ArrayList<>();
         for (Download item : mItems) if (inTab(item, mTab)) list.add(item);
+        if (mTab == TAB_DONE) sortDoneBySeries(list);
         return list;
+    }
+
+    /**
+     * 已完成列表按剧集分类排列：同一剧名一组，组内按集序号升序
+     * （无序号的排组尾按集名），组间按该剧最近下载时间倒序、剧名兜底。
+     */
+    private void sortDoneBySeries(List<Download> list) {
+        Map<String, Long> latest = new HashMap<>();
+        for (Download item : list) {
+            String key = seriesKey(item);
+            latest.merge(key, item.getCreateTime(), Math::max);
+        }
+        list.sort(Comparator
+                .comparingLong((Download item) -> latest.getOrDefault(seriesKey(item), 0L)).reversed()
+                .thenComparing(DownloadActivity::seriesKey)
+                .thenComparingInt(item -> episodeNumber(item.getEpisodeName()) < 0 ? 1 : 0)
+                .thenComparingInt(item -> episodeNumber(item.getEpisodeName()))
+                .thenComparing(item -> item.getEpisodeName() == null ? "" : item.getEpisodeName())
+                .thenComparingLong(Download::getCreateTime));
+    }
+
+    private static String seriesKey(Download item) {
+        String name = item.getVodName();
+        return name == null || name.trim().isEmpty() ? "未知剧集" : name.trim();
+    }
+
+    /** 从集名提取集序号：第12集/EP12/12/第十二集；提不出返回 -1。 */
+    static int episodeNumber(String name) {
+        if (name == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("第\\s*(\\d+)\\s*[集话期回]").matcher(name);
+        if (m.find()) return parseIntSafe(m.group(1));
+        m = java.util.regex.Pattern.compile("(?i)(?:EP|E)\\s*(\\d+)").matcher(name);
+        if (m.find()) return parseIntSafe(m.group(1));
+        m = java.util.regex.Pattern.compile("第\\s*([零一二三四五六七八九十百]+)\\s*[集话期回]").matcher(name);
+        if (m.find()) return chineseNumber(m.group(1));
+        m = java.util.regex.Pattern.compile("\\d+").matcher(name);
+        if (m.find()) return parseIntSafe(m.group());
+        return -1;
+    }
+
+    private static int parseIntSafe(String text) {
+        try {
+            long value = Long.parseLong(text);
+            return value > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 中文数字（一~九百九十九）转整数，解析不了返回 -1。 */
+    private static int chineseNumber(String text) {
+        int result = 0, digit = 0;
+        for (char c : text.toCharArray()) {
+            int value = "零一二三四五六七八九".indexOf(c);
+            if (value >= 0) {
+                digit = value;
+            } else if (c == '十') {
+                result += (digit == 0 ? 1 : digit) * 10;
+                digit = 0;
+            } else if (c == '百') {
+                result += (digit == 0 ? 1 : digit) * 100;
+                digit = 0;
+            } else {
+                return -1;
+            }
+        }
+        return result + digit;
     }
 
     private void updateTabs() {
@@ -190,6 +260,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         // 保留勾选状态：只剔除已被删掉的 id，定时刷新不打扰多选。
         mAdapter.retainSelection(mItems);
         List<Download> shown = tabItems();
+        mAdapter.setGrouped(mTab == TAB_DONE);
         mAdapter.setItems(shown, () -> mBinding.progressLayout.showContent());
         mBinding.emptyText.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
         mBinding.emptyText.setText(mTab == TAB_DONE ? R.string.download_empty_done

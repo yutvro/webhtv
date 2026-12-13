@@ -331,11 +331,11 @@
                 android:src="@drawable/ic_music_more" />
         </LinearLayout>
 
-            <!-- 功能行 5 图标：收藏 / 歌词 / 跳片头片尾 / 歌词样式 / 定时（等宽均匀分布） -->
+            <!-- 功能行 6 小图标：收藏 / 歌词 / 下载 / 跳片头片尾 / 歌词样式 / 定时（三样式同位置常显） -->
             <LinearLayout
                 android:id="@+id/functionRow"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="40dp"
                 android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
@@ -343,39 +343,72 @@
                 <ImageButton
                     android:id="@+id/favorite"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
+                    android:layout_height="40dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="收藏"
+                    android:padding="9dp"
                     android:src="@drawable/ic_music_favorite" />
 
                 <ImageButton
                     android:id="@+id/lyricsBtn"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
+                    android:layout_height="40dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="歌词"
+                    android:padding="9dp"
                     android:src="@drawable/ic_music_lyrics" />
 
+                <FrameLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1">
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/download"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="下载歌曲"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:textAllCaps="false"
+                        android:textColor="#3A3D45"
+                        android:textSize="11sp"
+                        app:backgroundTint="@android:color/transparent"
+                        app:cornerRadius="16dp"
+                        app:icon="@drawable/ic_music_download"
+                        app:iconGravity="textStart"
+                        app:iconPadding="2dp"
+                        app:iconSize="18dp"
+                        app:iconTint="#3A3D45"
+                        app:strokeWidth="0dp" />
+                </FrameLayout>
 
                 <ImageButton
                     android:id="@+id/skip"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
+                    android:layout_height="40dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="跳过片头片尾"
+                    android:padding="9dp"
                     android:src="@drawable/ic_music_scissors" />
 
                 <ImageButton
                     android:id="@+id/lyricStyle"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
+                    android:layout_height="40dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="歌词样式"
+                    android:padding="9dp"
                     android:src="@drawable/ic_music_tune" />
 
                 <FrameLayout
@@ -387,63 +420,27 @@
                         android:id="@+id/timer"
                         style="?attr/materialButtonOutlinedStyle"
                         android:layout_width="wrap_content"
-                        android:layout_height="38dp"
+                        android:layout_height="32dp"
                         android:layout_gravity="center"
                         android:contentDescription="定时关闭"
                         android:minWidth="0dp"
                         android:minHeight="0dp"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
                         android:textAllCaps="false"
                         android:textColor="#3A3D45"
-                        android:textSize="12sp"
+                        android:textSize="11sp"
                         app:backgroundTint="@android:color/transparent"
-                        app:cornerRadius="19dp"
+                        app:cornerRadius="16dp"
                         app:icon="@drawable/ic_music_timer"
                         app:iconGravity="textStart"
                         app:iconPadding="2dp"
-                        app:iconSize="20dp"
+                        app:iconSize="18dp"
                         app:iconTint="#3A3D45"
-                        app:strokeColor="#D5D0E4" />
+                        app:strokeWidth="0dp" />
                 </FrameLayout>
-            </LinearLayout>
-
-            <!-- 音质 / 下载收进菜单，不占行（按钮保留供封面面板/菜单复用） -->
-            <LinearLayout
-                android:id="@+id/qualityRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:visibility="gone">
-
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/download"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="12dp"
-                    android:contentDescription="下载歌曲"
-                    android:minWidth="0dp"
-                        android:minHeight="0dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:textAllCaps="false"
-                    android:textColor="#6A6480"
-                    android:textSize="12sp"
-                    app:backgroundTint="#FFFFFF"
-                    app:cornerRadius="17dp"
-                    app:icon="@drawable/ic_music_download"
-                    app:iconGravity="textStart"
-                    app:iconPadding="4dp"
-                    app:iconSize="18dp"
-                    app:iconTint="#6A6480"
-                    app:strokeColor="#D5D0E4" />
             </LinearLayout>
 
             <!-- 播放控制行：模式 / 上一首 / 紫色大播放键 / 下一首 / 播放列表 -->

@@ -256,17 +256,24 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.lyricsBtn.setColorFilter(iconTint);
         binding.skip.setColorFilter(iconTint);
         binding.lyricStyle.setColorFilter(iconTint);
-        // 全屏封面：底部毛玻璃层 + ♡/··· 圆形按钮，功能行收进 ··· 菜单，音质居中紫字。
-        // 三样式底部位置一致：coverActions 与 functionRow 同高 48dp 互换，面板无内边距不跳。
-        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
-        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
+        // 功能行 6 按钮三样式常显同位置（收藏/歌词/下载/跳片头片尾/歌词样式/定时），不跳。
+        // 全屏封面只加毛玻璃底，图标改白色；音质/更多走长按歌名菜单。
+        binding.coverActions.setVisibility(View.GONE);
+        binding.functionRow.setVisibility(View.VISIBLE);
+        int funcTint = cover ? Color.WHITE : Color.parseColor("#3A3D45");
+        MusicTrack current = MusicPlayer.current();
+        if (current != null && MusicFavorites.isFavorite(current)) binding.favorite.clearColorFilter();
+        else binding.favorite.setColorFilter(funcTint);
+        binding.download.setIconTint(android.content.res.ColorStateList.valueOf(funcTint));
+        binding.download.setTextColor(funcTint);
+        refreshTimerLabel();
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
         binding.bottomPanel.setPadding(0, 0, 0, 0);
         binding.seek.setProgressDrawable(getDrawable(cover
                 ? R.drawable.shape_music_seek_progress_cover : R.drawable.shape_music_seek_progress));
         binding.seek.setThumb(getDrawable(cover
                 ? R.drawable.shape_music_seek_thumb_cover : R.drawable.shape_music_seek_thumb));
-        int grayIcon = Color.parseColor("#6B7280");
+        int grayIcon = Color.parseColor("#3A3D45");
         binding.skip.setColorFilter(cover ? Color.WHITE : grayIcon);
         binding.lyricsBtn.setColorFilter(cover ? Color.WHITE : grayIcon);
         binding.lyricStyle.setColorFilter(cover ? Color.WHITE : grayIcon);
@@ -461,8 +468,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         int favoriteIcon = MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
         binding.favorite.setImageResource(favoriteIcon);
         binding.favoriteCover.setImageResource(favoriteIcon);
-        if (MusicFavorites.isFavorite(track)) binding.favoriteCover.clearColorFilter();
-        else binding.favoriteCover.setColorFilter(Color.WHITE);
+        if (MusicFavorites.isFavorite(track)) { binding.favoriteCover.clearColorFilter(); binding.favorite.clearColorFilter(); }
+        else { binding.favoriteCover.setColorFilter(Color.WHITE); binding.favorite.setColorFilter(style == STYLE_COVER ? Color.WHITE : Color.parseColor("#3A3D45")); }
         String error = MusicPlayer.error();
         maybeRetry(track, error, loading);
         String status = loading ? "正在解析播放地址…" : error;
@@ -618,8 +625,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         int icon = favorite ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
         binding.favorite.setImageResource(icon);
         binding.favoriteCover.setImageResource(icon);
-        if (favorite) binding.favoriteCover.clearColorFilter();
-        else binding.favoriteCover.setColorFilter(Color.WHITE);
+        if (favorite) { binding.favoriteCover.clearColorFilter(); binding.favorite.clearColorFilter(); }
+        else { binding.favoriteCover.setColorFilter(Color.WHITE); binding.favorite.setColorFilter(style == STYLE_COVER ? Color.WHITE : Color.parseColor("#3A3D45")); }
         Notify.show(favorite ? "已收藏" : "已取消收藏");
     }
 
@@ -791,10 +798,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void refreshTimerLabel() {
         if (binding == null) return;
         boolean active = MusicSheets.timerActive();
+        int idle = style == STYLE_COVER ? Color.WHITE : Color.parseColor("#3A3D45");
         binding.timer.setText(active ? MusicSheets.timerLabel() : "");
-        binding.timer.setTextColor(active ? Color.parseColor("#7C5CFF") : Color.parseColor("#3A3D45"));
+        binding.timer.setTextColor(active ? Color.parseColor("#7C5CFF") : idle);
         binding.timer.setIconTint(android.content.res.ColorStateList.valueOf(
-                active ? Color.parseColor("#7C5CFF") : Color.parseColor("#3A3D45")));
+                active ? Color.parseColor("#7C5CFF") : idle));
     }
 
     private void loadLyrics(MusicTrack track) {

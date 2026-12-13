@@ -36,6 +36,8 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     /** 下载速度（字节/秒），Activity 按相邻刷新字节差估算后喂进来，算不出的不在表里。 */
     private final Map<String, Long> speeds = new HashMap<>();
     private boolean selectMode;
+    /** 已完成页签分组模式：按剧名显示分组标题行，行内标题只显示集名。 */
+    private boolean grouped;
 
     public DownloadAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -57,6 +59,12 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     public void setSpeeds(Map<String, Long> speeds) {
         this.speeds.clear();
         if (speeds != null) this.speeds.putAll(speeds);
+    }
+
+    public void setGrouped(boolean grouped) {
+        if (this.grouped == grouped) return;
+        this.grouped = grouped;
+        notifyDataSetChanged();
     }
 
     public boolean isSelectMode() {
@@ -112,8 +120,10 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Download item = getItem(position);
         String episode = item.getEpisodeName();
-        holder.binding.title.setText(episode == null || episode.isEmpty() || episode.equals(item.getVodName())
-                ? item.getVodName() : item.getVodName() + "-" + episode);
+        boolean hasEpisode = episode != null && !episode.isEmpty() && !episode.equals(item.getVodName());
+        holder.binding.title.setText(grouped && hasEpisode ? episode
+                : hasEpisode ? item.getVodName() + "-" + episode : item.getVodName());
+        bindGroupHeader(holder, item, position);
         holder.binding.metaLeft.setText(metaLeftText(item));
         holder.binding.metaRight.setText(statusText(item));
         int progress = item.getProgress();
@@ -142,6 +152,26 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
             listener.onItemLongClick(item);
             return true;
         });
+    }
+
+    /** 分组标题行：每组第一行上方显示「剧名 · 共N集」，其余行隐藏。 */
+    private void bindGroupHeader(ViewHolder holder, Download item, int position) {
+        if (!grouped) {
+            holder.binding.groupHeader.setVisibility(View.GONE);
+            return;
+        }
+        String name = seriesName(item);
+        boolean firstOfGroup = position == 0 || !name.equals(seriesName(getItem(position - 1)));
+        holder.binding.groupHeader.setVisibility(firstOfGroup ? View.VISIBLE : View.GONE);
+        if (!firstOfGroup) return;
+        int count = 0;
+        for (Download other : getItems()) if (name.equals(seriesName(other))) count++;
+        holder.binding.groupHeader.setText(name + " · 共" + count + "集");
+    }
+
+    private static String seriesName(Download item) {
+        String name = item.getVodName();
+        return name == null || name.trim().isEmpty() ? "未知剧集" : name.trim();
     }
 
     /** 右侧 ⋮ 菜单：按状态给播放/暂停/继续/重试/删除。 */
