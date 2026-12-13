@@ -192,14 +192,31 @@ public class VodConfig extends BaseConfig {
     }
 
     private void initSite(Config config, JsonObject object) {
-        String spider = Json.safeString(object, "spider");
+        String spider = resolveRelative(config.getUrl(), Json.safeString(object, "spider"));
         BaseLoader.get().parseJar(spider, true);
         setSites(Json.safeListElement(object, "sites").stream().map(e -> Site.objectFrom(e, spider)).distinct().collect(Collectors.toCollection(ArrayList::new)));
+        getSites().forEach(site -> {
+            site.setJar(resolveRelative(config.getUrl(), site.getJar()));
+            if (site.getApi().startsWith("./") || site.getApi().startsWith("../")) site.setApi(UrlUtil.resolve(config.getUrl(), site.getApi()));
+            if (site.getExt().startsWith("./") || site.getExt().startsWith("../")) site.setExt(UrlUtil.resolve(config.getUrl(), site.getExt()));
+        });
         Map<String, Site> items = Site.findAll().stream().collect(Collectors.toMap(Site::getKey, Function.identity()));
         getSites().forEach(site -> site.sync(items.get(site.getKey())));
         CustomCspSetting.Result custom = CustomCspSetting.inject(getSites());
         Site home = !custom.home().isEmpty() ? custom.home() : getSites().stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(getSites().isEmpty() ? new Site() : getSites().get(0));
         setHome(config, home, false);
+    }
+
+
+    private String resolveRelative(String base, String url) {
+        if (url == null || url.isEmpty()) return url == null ? "" : url;
+        String[] parts = url.split(";md5;", 2);
+        String main = parts[0].trim();
+        if (main.startsWith("./") || main.startsWith("../") || (main.startsWith("/") && !main.startsWith("//"))) {
+            main = UrlUtil.resolve(base, main);
+            return parts.length > 1 ? main + ";md5;" + parts[1] : main;
+        }
+        return url;
     }
 
     private void initParse(Config config, JsonObject object) {

@@ -37,6 +37,7 @@ import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.FragmentStateManager;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.fongmi.android.tv.ui.fragment.MusicFragment;
 import com.fongmi.android.tv.ui.fragment.SettingEnhanceFragment;
 import com.fongmi.android.tv.ui.fragment.SettingDanmakuFragment;
@@ -177,7 +178,14 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
                 resetVodChrome();
                 checkAction(getIntent());
                 StateEvent.empty();
-                Notify.show(msg);
+                if (TextUtils.isEmpty(msg) || isFinishing() || isDestroyed()) return;
+                new MaterialAlertDialogBuilder(HomeActivity.this)
+                        .setTitle("配置加载失败")
+                        .setMessage(msg + "\n\n可重试，或更换配置。")
+                        .setPositiveButton("重试", (dialog, which) -> initConfig())
+                        .setNeutralButton("更换配置", (dialog, which) -> change(1))
+                        .setNegativeButton("留在主页", null)
+                        .show();
             }
         };
     }
