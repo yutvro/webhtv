@@ -1,16 +1,16 @@
 package com.fongmi.android.tv.ui.adapter;
 
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.PopupMenu;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
-import com.fongmi.android.tv.bean.History;
-import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.databinding.AdapterDownloadBinding;
 import com.fongmi.android.tv.utils.ResUtil;
 
@@ -36,8 +36,6 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     /** 下载速度（字节/秒），Activity 按相邻刷新字节差估算后喂进来，算不出的不在表里。 */
     private final Map<String, Long> speeds = new HashMap<>();
     private boolean selectMode;
-    /** 海报缓存：historyKey -> vodPic，Download 本身不存海报，从 History 取。 */
-    private final Map<String, String> posters = new HashMap<>();
 
     public DownloadAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -116,12 +114,14 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         String episode = item.getEpisodeName();
         holder.binding.title.setText(episode == null || episode.isEmpty() || episode.equals(item.getVodName())
                 ? item.getVodName() : item.getVodName() + "-" + episode);
-        ImgUtil.load(item.getVodName(), posterOf(item), holder.binding.poster);
-        holder.binding.status.setText(statusText(item));
-        holder.binding.size.setText(sizeText(item));
+        holder.binding.metaLeft.setText(metaLeftText(item));
+        holder.binding.metaRight.setText(statusText(item));
         int progress = item.getProgress();
-        // 已下载不显示进度条与操作行（截图样式）；只有下载中且总大小未知才用不确定进度，不闪。
-        holder.binding.progress.setVisibility(item.isDone() ? View.GONE : View.VISIBLE);
+        // 行底部细进度条：已完成/失败不显示；下载中且总大小未知才用不确定进度，不闪。
+        boolean showProgress = item.getStatus() == Download.QUEUED
+                || item.getStatus() == Download.DOWNLOADING
+                || item.getStatus() == Download.PAUSED;
+        holder.binding.progress.setVisibility(showProgress ? View.VISIBLE : View.GONE);
         boolean indeterminate = item.getStatus() == Download.DOWNLOADING && progress < 0;
         if (holder.binding.progress.isIndeterminate() != indeterminate) holder.binding.progress.setIndeterminate(indeterminate);
         if (!indeterminate) {
@@ -131,13 +131,12 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         boolean selected = selectMode && isSelected(item);
         holder.binding.check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
         holder.binding.check.setChecked(selected);
-        holder.binding.actions.setVisibility(selectMode || item.isDone() ? View.GONE : View.VISIBLE);
-        setRowBackground(holder.binding.getRoot(), selected);
-        if (!selectMode && !item.isDone()) {
-            holder.binding.action.setText(item.isPaused() || item.isFailed() || item.getStatus() == Download.CANCELLED ? R.string.download_resume : R.string.pause);
-        }
-        holder.binding.action.setOnClickListener(view -> listener.onPauseResume(item));
-        holder.binding.delete.setOnClickListener(view -> listener.onDelete(item));
+        holder.binding.more.setVisibility(selectMode ? View.GONE : View.VISIBLE);
+        // 选中/遥控焦点行青绿底，普通行深色分隔线（1DM+ 样式）。
+        setRowBackground(holder.binding.getRoot(), selected || holder.binding.getRoot().isFocused());
+        holder.binding.getRoot().setOnFocusChangeListener((view, hasFocus) ->
+                setRowBackground(view, selected || hasFocus));
+        holder.binding.more.setOnClickListener(view -> showMenu(view, item));
         holder.binding.getRoot().setOnClickListener(view -> listener.onItemClick(item));
         holder.binding.getRoot().setOnLongClickListener(view -> {
             listener.onItemLongClick(item);
@@ -145,55 +144,71 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         });
     }
 
-    private String posterOf(Download item) {
-        String key = item.getHistoryKey();
-        if (key == null || key.isEmpty()) return null;
-        if (!posters.containsKey(key)) {
-            String pic = null;
-            try {
-                History history = History.find(key);
-                if (history != null) pic = history.getVodPic();
-            } catch (Exception ignored) {
-            }
-            posters.put(key, pic);
+    /** 右侧 ⋮ 菜单：按状态给播放/暂停/继续/重试/删除。 */
+    private void showMenu(View anchor, Download item) {
+        PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
+        if (item.isDone()) {
+            menu.getMenu().add(Menu.NONE, 1, 0, R.string.download_play);
+        } else if (item.isFailed() || item.getStatus() == Download.CANCELLED) {
+            menu.getMenu().add(Menu.NONE, 2, 0, R.string.download_retry);
+        } else if (item.isPaused()) {
+            menu.getMenu().add(Menu.NONE, 2, 0, R.string.download_resume);
+        } else {
+            menu.getMenu().add(Menu.NONE, 2, 0, R.string.download_pause);
         }
-        return posters.get(key);
+        menu.getMenu().add(Menu.NONE, 3, 1, R.string.download_delete_selected);
+        menu.setOnMenuItemClickListener(menuItem -> {
+            switch (menuItem.getItemId()) {
+                case 1:
+                    listener.onItemClick(item);
+                    return true;
+                case 2:
+                    listener.onPauseResume(item);
+                    return true;
+                case 3:
+                    listener.onDelete(item);
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        menu.show();
     }
 
-    /** 选中高亮白边深绿卡，未选中恢复半透明深绿卡。 */
-    private void setRowBackground(View root, boolean selected) {
-        root.setBackgroundResource(selected ? R.drawable.shape_download_card_selected : R.drawable.shape_download_card);
+    private void setRowBackground(View root, boolean highlighted) {
+        root.setBackgroundResource(highlighted ? R.drawable.shape_download_row_selected : R.drawable.shape_download_row);
     }
 
+    /** 左下小字：「百分比 | 大小」。 */
+    private String metaLeftText(Download item) {
+        long size = item.getTotalBytes() > 0 ? item.getTotalBytes() : item.getDownloadedBytes();
+        int progress = item.isDone() ? 100 : item.getProgress();
+        if (progress >= 0 && size > 0) return progress + "% | " + formatSize(size);
+        if (progress >= 0) return progress + "%";
+        if (size > 0) return formatSize(item.getDownloadedBytes()) + " / " + formatSize(size);
+        return "";
+    }
+
+    /** 右下小字：状态 + 速度/失败原因。 */
     private String statusText(Download item) {
+        if (item.isDone()) return ResUtil.getString(R.string.download_completed);
         int res = switch (item.getStatus()) {
             case Download.QUEUED -> R.string.download_queued;
             case Download.DOWNLOADING -> R.string.download_downloading;
             case Download.PAUSED -> R.string.download_paused;
-            case Download.DONE -> R.string.download_done;
             case Download.FAILED -> R.string.download_failed;
             case Download.CANCELLED -> R.string.download_cancelled;
             default -> R.string.download_queued;
         };
         String text = ResUtil.getString(res);
-        if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) text += "：" + item.getFailureReason();
-        int progress = item.getProgress();
-        if (progress >= 0 && (item.getStatus() == Download.DOWNLOADING || item.isPaused())) text += " · " + progress + "%";
+        if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) {
+            text += "：" + item.getFailureReason();
+        }
         if (item.getStatus() == Download.DOWNLOADING) {
             Long speed = speeds.get(item.getId());
             if (speed != null && speed > 0) text += " · " + formatSize(speed) + "/s";
         }
         return text;
-    }
-
-    private String sizeText(Download item) {
-        if (item.isDone()) {
-            long bytes = item.getDownloadedBytes() > 0 ? item.getDownloadedBytes() : item.getTotalBytes();
-            return bytes > 0 ? formatSize(bytes) : "";
-        }
-        if (item.getTotalBytes() > 0) return formatSize(item.getDownloadedBytes()) + " / " + formatSize(item.getTotalBytes());
-        if (item.getDownloadedBytes() > 0) return formatSize(item.getDownloadedBytes());
-        return "";
     }
 
     public static String formatSize(long bytes) {

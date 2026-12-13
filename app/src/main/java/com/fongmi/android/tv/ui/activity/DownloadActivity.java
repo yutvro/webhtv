@@ -47,8 +47,13 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     private ActivityDownloadBinding mBinding;
     private DownloadAdapter mAdapter;
     private List<Download> mItems = new ArrayList<>();
-    /** 当前页签：true=已下载（默认，截图样式），false=下载中（排队/下载/暂停/失败）。 */
-    private boolean mTabDone = true;
+    private static final int TAB_ALL = 0;
+    private static final int TAB_ACTIVE = 1;
+    private static final int TAB_DONE = 2;
+    private static final int TAB_ERROR = 3;
+
+    /** 当前页签（1DM+ 样式）：默认打开「全部」。 */
+    private int mTab = TAB_ALL;
     /** 速度估算：id -> {上次已下字节, 上次采样时刻 uptimeMillis}。 */
     private final Map<String, long[]> mLastSample = new HashMap<>();
     /** 速度估算结果：id -> 字节/秒，算不出（首帧/暂停/回退）时不在表里，界面不显示。 */
@@ -82,8 +87,12 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         mBinding.recycler.setLayoutManager(new LinearLayoutManager(this));
         mBinding.recycler.setAdapter(mAdapter = new DownloadAdapter(this));
         mBinding.batchManage.setOnClickListener(view -> enterSelectMode(null));
-        mBinding.tabDone.setOnClickListener(view -> switchTab(true));
-        mBinding.tabActive.setOnClickListener(view -> switchTab(false));
+        mBinding.tabAll.setOnClickListener(view -> switchTab(TAB_ALL));
+        mBinding.tabActive.setOnClickListener(view -> switchTab(TAB_ACTIVE));
+        mBinding.tabDone.setOnClickListener(view -> switchTab(TAB_DONE));
+        mBinding.tabError.setOnClickListener(view -> switchTab(TAB_ERROR));
+        mBinding.startAll.setOnClickListener(view -> startAll());
+        mBinding.pauseAll.setOnClickListener(view -> pauseAll());
         mBinding.selectAll.setOnClickListener(view -> mAdapter.toggleSelectAll());
         mBinding.deleteSelected.setOnClickListener(view -> confirmDeleteSelected());
         mBinding.cancelSelection.setOnClickListener(view -> exitSelectMode());
@@ -104,29 +113,74 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         super.onPause();
     }
 
-    private void switchTab(boolean done) {
-        if (mTabDone == done) return;
-        mTabDone = done;
+    private void switchTab(int tab) {
+        if (mTab == tab) return;
+        mTab = tab;
         if (mAdapter.isSelectMode()) exitSelectMode();
         refresh();
     }
 
-    /** 当前页签条目：已下载只放 DONE，下载中放其余全部状态，不混排。 */
+    /** 页签过滤：全部=所有，下载中=排队+下载中+暂停，已完成=完成，错误=失败。 */
+    private boolean inTab(Download item, int tab) {
+        switch (tab) {
+            case TAB_ACTIVE:
+                return item.getStatus() == Download.QUEUED
+                        || item.getStatus() == Download.DOWNLOADING
+                        || item.getStatus() == Download.PAUSED;
+            case TAB_DONE:
+                return item.isDone();
+            case TAB_ERROR:
+                return item.isFailed();
+            default:
+                return true;
+        }
+    }
+
     private List<Download> tabItems() {
         List<Download> list = new ArrayList<>();
-        for (Download item : mItems) if (item.isDone() == mTabDone) list.add(item);
+        for (Download item : mItems) if (inTab(item, mTab)) list.add(item);
         return list;
     }
 
     private void updateTabs() {
-        int done = 0;
-        for (Download item : mItems) if (item.isDone()) done++;
-        mBinding.tabDone.setText(getString(R.string.download_tab_done_count, done));
-        mBinding.tabActive.setText(getString(R.string.download_tab_active_count, mItems.size() - done));
-        mBinding.tabDone.setBackgroundResource(mTabDone ? R.drawable.shape_download_tab_selected : R.drawable.shape_download_tab_unselected);
-        mBinding.tabActive.setBackgroundResource(mTabDone ? R.drawable.shape_download_tab_unselected : R.drawable.shape_download_tab_selected);
-        mBinding.tabDone.setTextColor(mTabDone ? 0xFF0B4A38 : 0xFFFFFFFF);
-        mBinding.tabActive.setTextColor(mTabDone ? 0xFFFFFFFF : 0xFF0B4A38);
+        int active = 0, done = 0, error = 0;
+        for (Download item : mItems) {
+            if (inTab(item, TAB_ACTIVE)) active++;
+            else if (item.isDone()) done++;
+            else if (item.isFailed()) error++;
+        }
+        android.widget.TextView[] tabs = {mBinding.tabAll, mBinding.tabActive, mBinding.tabDone, mBinding.tabError};
+        tabs[TAB_ALL].setText(getString(R.string.download_tab_all_count, mItems.size()));
+        tabs[TAB_ACTIVE].setText(getString(R.string.download_tab_active_count, active));
+        tabs[TAB_DONE].setText(getString(R.string.download_tab_done_count, done));
+        tabs[TAB_ERROR].setText(getString(R.string.download_tab_error_count, error));
+        for (int i = 0; i < tabs.length; i++) {
+            boolean selected = mTab == i;
+            tabs[i].setBackgroundResource(selected ? R.drawable.shape_download_tab_selected : R.drawable.shape_download_tab_unselected);
+            tabs[i].setTextColor(selected ? 0xFFFFD54F : 0xFF9E9E9E);
+        }
+    }
+
+    /** 全部开始：暂停/失败/排队任务逐个重新入队（失败走 DownloadCenter.resume 重试逻辑）。 */
+    private void startAll() {
+        for (Download item : new ArrayList<>(mItems)) {
+            int status = item.getStatus();
+            if (status == Download.PAUSED || status == Download.FAILED || status == Download.QUEUED) {
+                DownloadCenter.resume(item.getId());
+            }
+        }
+        refresh();
+    }
+
+    /** 全部暂停：排队/下载中任务逐个暂停。 */
+    private void pauseAll() {
+        for (Download item : new ArrayList<>(mItems)) {
+            int status = item.getStatus();
+            if (status == Download.QUEUED || status == Download.DOWNLOADING) {
+                DownloadCenter.pause(item.getId());
+            }
+        }
+        refresh();
     }
 
     private void refresh() {
@@ -138,7 +192,10 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         List<Download> shown = tabItems();
         mAdapter.setItems(shown, () -> mBinding.progressLayout.showContent());
         mBinding.emptyText.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
-        mBinding.emptyText.setText(mTabDone ? R.string.download_empty_done : R.string.download_empty_active);
+        mBinding.emptyText.setText(mTab == TAB_DONE ? R.string.download_empty_done
+                : mTab == TAB_ACTIVE ? R.string.download_empty_active
+                : mTab == TAB_ERROR ? R.string.download_empty_error
+                : R.string.download_empty);
         updateTabs();
         updateStorageInfo();
         updateSelectionBar();

@@ -353,7 +353,12 @@ public class Result implements Parcelable {
 
     public boolean shouldUseParse() {
         if (!VodConfig.hasParse()) return false;
-        return (getPlayUrl().isEmpty() && VodConfig.get().getFlags().contains(getFlag())) || getJx() == 1;
+        if (getJx() == 1) return true;
+        if (!getPlayUrl().isEmpty()) return false;
+        // 线路名常带前后缀（爱奇艺线路/爱奇艺4K），包含匹配，不能只等值。
+        String flag = getFlag() == null ? "" : getFlag().toLowerCase();
+        for (String item : VodConfig.get().getFlags()) if (!item.isEmpty() && flag.contains(item.toLowerCase())) return true;
+        return false;
     }
 
     public boolean needParse() {

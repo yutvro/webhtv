@@ -255,8 +255,14 @@ public class VodConfig extends BaseConfig {
         return filter.isEmpty() ? items : filter;
     }
 
+    // 配置没写 flags 时给默认 VIP 线路名：蜘蛛 playerContent 靠它判断要不要走解析，
+    // 没有它爱奇艺等线路会返回页面地址直链播放，必然失败（OK影视内置了这份名单）。
+    private static final List<String> DEFAULT_FLAGS = List.of(
+            "爱奇艺", "优酷", "腾讯", "芒果", "乐视", "搜狐", "PPTV", "咪咕", "1905", "哔哩哔哩", "B站",
+            "iqiyi", "youku", "qq", "mgtv", "letv", "sohu", "pptv", "migu", "bilibili");
+
     public List<String> getFlags() {
-        return flags == null ? Collections.emptyList() : flags;
+        return flags == null || flags.isEmpty() ? DEFAULT_FLAGS : flags;
     }
 
     private void setFlags(List<String> flags) {
