@@ -336,6 +336,7 @@ public final class FileDownloadEngine {
             row.setPercent(100);
             row.setFailureReason(null);
         });
+        DownloadRecovery.writeMetaAsync(item.getId());
     }
 
     private static void downloadMediaPlaylist(Download item, TaskState state, String url, File dir, String prefix, String localName) throws IOException {
@@ -537,6 +538,7 @@ public final class FileDownloadEngine {
             row.setPercent(100);
             row.setFailureReason(null);
         });
+        DownloadRecovery.writeMetaAsync(item.getId());
     }
 
     // ------------------------- 单文件传输 -------------------------

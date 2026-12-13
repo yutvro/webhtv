@@ -75,6 +75,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private boolean seeking;
     private Boolean tonearmDown;
     private boolean downloading;
+    private String downloadStateKey = "";
+    private boolean currentDownloaded;
     private int style;
     private String loadedTrackId = "";
     private String skipHandledTrackId = "";
@@ -266,6 +268,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         else binding.favorite.setColorFilter(funcTint);
         binding.download.setIconTint(android.content.res.ColorStateList.valueOf(funcTint));
         binding.download.setTextColor(funcTint);
+        refreshDownloadButton(current);
         refreshTimerLabel();
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
         binding.bottomPanel.setPadding(0, 0, 0, 0);
@@ -446,6 +449,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             binding.playLoading.setVisibility(View.GONE);
             binding.favorite.setImageResource(R.drawable.ic_music_favorite);
             binding.favoriteCover.setImageResource(R.drawable.ic_music_favorite);
+            refreshDownloadButton(null);
             updateTonearm(false);
             return;
         }
@@ -470,6 +474,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.favoriteCover.setImageResource(favoriteIcon);
         if (MusicFavorites.isFavorite(track)) { binding.favoriteCover.clearColorFilter(); binding.favorite.clearColorFilter(); }
         else { binding.favoriteCover.setColorFilter(Color.WHITE); binding.favorite.setColorFilter(style == STYLE_COVER ? Color.WHITE : Color.parseColor("#3A3D45")); }
+        refreshDownloadButton(track);
         String error = MusicPlayer.error();
         maybeRetry(track, error, loading);
         String status = loading ? "正在解析播放地址…" : error;
@@ -669,10 +674,96 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 .show();
     }
 
+
+    /**
+     * 本地已下载歌曲不再重复下载：localPath 非空立即置灰；在线歌曲异步查已下载记录，
+     * 命中同样置灰。切回未下载的在线歌曲恢复可点。下载进行中保留进度标签状态。
+     */
+    private void refreshDownloadButton(MusicTrack track) {
+        if (binding == null) return;
+        if (downloading) {
+            binding.download.setEnabled(false);
+            binding.download.setAlpha(1f);
+            return;
+        }
+        if (track == null) {
+            downloadStateKey = "";
+            currentDownloaded = true;
+            applyDownloadButtonState();
+            return;
+        }
+        String key = downloadTrackKey(track);
+        boolean local = !value(track.localPath).isEmpty();
+        if (!key.equals(downloadStateKey)) {
+            downloadStateKey = key;
+            currentDownloaded = local;
+            if (!local) {
+                Task.execute(() -> {
+                    boolean hit = isDownloadedRecord(track);
+                    App.post(() -> {
+                        if (binding == null || downloading || !key.equals(downloadStateKey)) return;
+                        currentDownloaded = hit;
+                        applyDownloadButtonState();
+                    });
+                });
+            }
+        } else if (local) {
+            currentDownloaded = true;
+        }
+        applyDownloadButtonState();
+    }
+
+    private void applyDownloadButtonState() {
+        if (binding == null) return;
+        boolean disabled = downloading || currentDownloaded;
+        binding.download.setEnabled(!disabled);
+        binding.download.setAlpha(currentDownloaded && !downloading ? 0.35f : 1f);
+    }
+
+    private static String downloadTrackKey(MusicTrack track) {
+        if (track == null) return "";
+        return value(track.source) + "\u0001" + value(track.id) + "\u0001"
+                + value(track.t4SiteKey) + "\u0001" + value(track.t4EpisodeUrl) + "\u0001"
+                + value(track.hash) + "\u0001" + value(track.copyrightId) + "\u0001"
+                + value(track.name) + "\u0001" + value(track.singer) + "\u0001"
+                + value(track.localPath);
+    }
+
+    private static String value(String text) {
+        return text == null ? "" : text.trim();
+    }
+
+    private static boolean isDownloadedRecord(MusicTrack track) {
+        if (track == null) return false;
+        for (MusicTrack item : MusicDownloads.all()) {
+            if (item == null || TextUtils.isEmpty(item.localPath)) continue;
+            if (!value(track.localPath).isEmpty() && value(track.localPath).equals(value(item.localPath))) return true;
+            if (!value(track.id).isEmpty() && !"local".equals(value(track.source))
+                    && value(track.id).equals(value(item.id))
+                    && value(track.source).equals(value(item.source))) return true;
+            if (!value(track.t4SiteKey).isEmpty() && !value(track.t4EpisodeUrl).isEmpty()
+                    && value(track.t4SiteKey).equals(value(item.t4SiteKey))
+                    && value(track.t4EpisodeUrl).equals(value(item.t4EpisodeUrl))) return true;
+            if (!value(track.hash).isEmpty() && value(track.hash).equals(value(item.hash))) return true;
+            if (!value(track.copyrightId).isEmpty()
+                    && value(track.copyrightId).equals(value(item.copyrightId))) return true;
+            // 旧版无记录文件扫描补列时只有歌名/歌手可匹配。
+            if (!value(track.name).isEmpty() && !value(track.singer).isEmpty()
+                    && value(track.name).equalsIgnoreCase(value(item.name))
+                    && value(track.singer).equalsIgnoreCase(value(item.singer))) return true;
+        }
+        return false;
+    }
+
     /** 下载当前歌曲到 /TV/music/，地址用洛雪音源按当前音质偏好解析。 */
     private void downloadCurrent() {
         MusicTrack track = MusicPlayer.current();
         if (track == null || downloading) return;
+        if (!value(track.localPath).isEmpty()
+                || (currentDownloaded && downloadTrackKey(track).equals(downloadStateKey))) {
+            refreshDownloadButton(track);
+            return;
+        }
         downloading = true;
         setDownloadLabel("解析中");
         Task.execute(() -> {
@@ -690,7 +781,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     File existing = new File(dir, base + "." + ext);
                     if (existing.exists() && existing.length() > 0) {
                         MusicDownloads.record(track, existing);
-                        finishDownload("已下载：" + existing.getAbsolutePath());
+                        finishDownload("已下载：" + existing.getAbsolutePath(), true, track);
                         return;
                     }
                 }
@@ -708,7 +799,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     File target = new File(dir, base + "." + ext);
                     if (target.exists() && target.length() > 0) {
                         MusicDownloads.record(track, target);
-                        finishDownload("已下载：" + target.getAbsolutePath());
+                        finishDownload("已下载：" + target.getAbsolutePath(), true, track);
                         return;
                     }
                     part = new File(dir, base + "." + ext + ".part");
@@ -735,12 +826,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (!part.renameTo(target)) throw new IllegalStateException("下载失败：无法保存文件");
                     part = null;
                     MusicDownloads.record(track, target);
-                    finishDownload("下载完成：" + target.getAbsolutePath());
+                    finishDownload("下载完成：" + target.getAbsolutePath(), true, track);
                 }
             } catch (Exception e) {
                 if (part != null && part.exists()) part.delete();
                 String message = e.getMessage();
-                finishDownload(TextUtils.isEmpty(message) ? "下载失败" : message.startsWith("下载失败") ? message : "下载失败：" + message);
+                finishDownload(TextUtils.isEmpty(message) ? "下载失败" : message.startsWith("下载失败") ? message : "下载失败：" + message, false, track);
             }
         });
     }
@@ -749,16 +840,27 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         App.post(() -> {
             if (binding == null) return;
             binding.download.setEnabled(false);
+            binding.download.setAlpha(1f);
             binding.download.setText(text);
         });
     }
 
-    private void finishDownload(String message) {
+    private void finishDownload(String message, boolean success, MusicTrack downloadedTrack) {
         App.post(() -> {
             downloading = false;
             if (binding != null) {
-                binding.download.setEnabled(true);
                 binding.download.setText("");
+                MusicTrack track = MusicPlayer.current();
+                if (success && track != null
+                        && downloadTrackKey(track).equals(downloadTrackKey(downloadedTrack))) {
+                    downloadStateKey = downloadTrackKey(track);
+                    currentDownloaded = true;
+                    applyDownloadButtonState();
+                } else {
+                    // 下载期间切了歌：重新判定当前歌，避免把新歌误标为已下载。
+                    downloadStateKey = "\u0000";
+                    refreshDownloadButton(track);
+                }
             }
             Notify.show(message);
         });

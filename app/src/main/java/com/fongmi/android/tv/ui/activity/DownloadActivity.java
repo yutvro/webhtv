@@ -17,6 +17,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.databinding.ActivityDownloadBinding;
 import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.DownloadRecovery;
 import com.fongmi.android.tv.download.FileDownloadEngine;
 import com.fongmi.android.tv.download.OfflineDownloadManager;
 import com.fongmi.android.tv.ui.adapter.DownloadAdapter;
@@ -105,6 +106,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         super.onResume();
         // 打开下载页时把排队中但没在跑的任务重新入队，避免卡在等待下载。
         FileDownloadEngine.restore();
+        // 重装后 Room 记录丢失：扫描下载目录补建之前下载/未完成的记录，补完刷新列表。
+        DownloadRecovery.scanAndRestore(this::refresh);
         App.post(mRefresh, REFRESH_INTERVAL_MS);
     }
 
