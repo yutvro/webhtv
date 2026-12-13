@@ -343,6 +343,7 @@
 
             <androidx.appcompat.widget.LinearLayoutCompat
                 android:id="@+id/blockAdult"
+                android:visibility="gone"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="16dp"

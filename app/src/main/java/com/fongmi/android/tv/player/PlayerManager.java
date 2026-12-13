@@ -100,6 +100,7 @@ import com.fongmi.android.tv.player.mpv.MpvPreloadPolicy;
 import com.fongmi.android.tv.player.mpv.MpvResourcePressureController;
 import com.fongmi.android.tv.player.mpv.MpvVulkanBackendPolicy;
 import com.fongmi.android.tv.player.mpv.MpvResourcePressurePolicy;
+import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.setting.DanmakuSetting;
 import com.fongmi.android.tv.setting.ExoPerformanceSetting;
 import com.fongmi.android.tv.setting.IjkPerformanceSetting;
@@ -5174,6 +5175,10 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void start(PlaySpec spec, long timeout, boolean playWhenReady, long positionMs) {
+        if (spec != null && !spec.isOffline() && AdultFilter.isEnabled() && AdultFilter.isAdultUrl(spec.getUrl())) {
+            Notify.show(ResUtil.getString(R.string.adult_blocked));
+            return;
+        }
         // 站点没标 parse 却给了视频站页面地址（爱奇艺页等）：直链播必然无音视频轨，
         // 转解析自动切换。真直链/离线/DRM 不受影响。
         if (spec != null && !spec.isOffline() && spec.getDrm() == null && spec.getParseResult() != null
@@ -6319,6 +6324,12 @@ public class PlayerManager implements ParseCallback {
 
     @Override
     public void onParseSuccess(Map<String, String> headers, String url, String from) {
+        if (AdultFilter.isEnabled() && AdultFilter.isAdultUrl(url)) {
+            parseQueue = null;
+            parseQueueResult = null;
+            Notify.show(ResUtil.getString(R.string.adult_blocked));
+            return;
+        }
         // 解析“成功”但拿回的还是视频站页面地址（如爱奇艺页），播了也无音视频轨，换下一个解析。
         if (isPageUrl(url) && tryNextParse("page-url")) return;
         parseQueue = null;

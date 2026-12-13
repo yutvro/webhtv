@@ -5,6 +5,8 @@ import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Group;
 import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Flag;
+import com.fongmi.android.tv.bean.History;
+import com.fongmi.android.tv.bean.Keep;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
@@ -95,6 +97,64 @@ public class AdultFilter {
     private static final Pattern WORD = Pattern.compile(
             "(?i)(?<![a-z0-9])(av|jav|r18|r-18|18\\+|nsfw|adult|sex|hot|babe|girl|sexy|nude|teen|milf|ass|cum)(?![a-z0-9])");
 
+
+    // 成人域名/拼音变体（域名、pic、播放地址、.py/.js 站名）
+    private static final String[] DOMAIN_KEYWORDS = {
+            "porn", "sex", "adult", "hentai", "jav", "avhub", "avgle", "spankbang", "8x8x",
+            "brazzers", "xvideos", "xnxx", "pornhub", "onlyfans", "chaturbate", "youporn",
+            "redtube", "xhamster", "missav", "jable", "javbus", "javdb", "91porn", "91cg",
+            "caoliu", "sehuatang", "madou", "tanhua", "fuli", "seqing", "chengren", "huangse",
+            "sejie", "seyou", "semei", "senu", "sewang", "huangwang", "fulishe", "fuliji",
+            "xiangjiao", "xingba", "hongxing", "mitao", "qiezi", "sigua", "nangua", "liulian"
+    };
+    private static final Pattern PINYIN = Pattern.compile(
+            "(?i)(?<![a-z0-9])(se|seqing|sejie|semei|seyou|sewang|huang|huangse|huangwang|fuli|fulishe|chengren|luoluo|luoti|meinv|youhuo|qingse|qingqu|heisi|lvmao|tanhua|madou|caoliu|av|jav|porn|sex|adult|hentai|xxx|r18)(?![a-z0-9])");
+    private static final Pattern SCRIPT_API = Pattern.compile("(?i)\\.(py|js)([?#;]|$)");
+
+    public static boolean isAdultUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        String host = lower;
+        int scheme = host.indexOf("://");
+        if (scheme >= 0) host = host.substring(scheme + 3);
+        int slash = host.indexOf('/');
+        if (slash >= 0) host = host.substring(0, slash);
+        for (String keyword : DOMAIN_KEYWORDS) if (host.contains(keyword)) return true;
+        return matches(host) || PINYIN.matcher(host.replace('.', ' ').replace('-', ' ')).find();
+    }
+
+    private static boolean isScriptSite(Site site) {
+        return SCRIPT_API.matcher(site.getApi() == null ? "" : site.getApi()).find()
+                || SCRIPT_API.matcher(site.getExt() == null ? "" : site.getExt()).find();
+    }
+
+    private static boolean matchesPinyin(Site site) {
+        String text = String.join(" ", String.valueOf(site.getName()), String.valueOf(site.getKey()),
+                String.valueOf(site.getApi()), String.valueOf(site.getExt()))
+                .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ");
+        return PINYIN.matcher(text).find();
+    }
+
+    public static List<History> filterHistory(List<History> items) {
+        if (!isEnabled() || items == null) return items;
+        List<History> list = new ArrayList<>();
+        for (History item : items) {
+            if (item != null && !matches(item.getVodName(), item.getVodFlag(), item.getVodRemarks(), item.getKey())
+                    && !isAdultUrl(item.getVodPic()) && !isAdultUrl(item.getEpisodeUrl())) list.add(item);
+        }
+        return list;
+    }
+
+    public static List<Keep> filterKeep(List<Keep> items) {
+        if (!isEnabled() || items == null) return items;
+        List<Keep> list = new ArrayList<>();
+        for (Keep item : items) {
+            if (item != null && !matches(item.getVodName(), item.getSiteName(), item.getKey())
+                    && !isAdultUrl(item.getVodPic())) list.add(item);
+        }
+        return list;
+    }
+
     public static boolean isEnabled() {
         return Setting.isBlockAdult();
     }
@@ -111,7 +171,9 @@ public class AdultFilter {
     }
 
     public static boolean isAdultSite(Site site) {
-        return site != null && matches(site.getName(), site.getKey(), site.getApi(), site.getExt());
+        return site != null && (matches(site.getName(), site.getKey(), site.getApi(), site.getExt())
+                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
+                || (isScriptSite(site) && matchesPinyin(site)));
     }
 
     public static List<Site> filterSites(List<Site> sites) {
@@ -140,7 +202,8 @@ public class AdultFilter {
     }
 
     public static boolean isAdultVod(Vod vod) {
-        return vod != null && matches(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag());
+        return vod != null && (matches(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
+                || isAdultUrl(vod.getPic()));
     }
 
     /** 隐藏成人线路名（如「成人专区」「AV线路」），其余线路保留。 */
@@ -148,7 +211,7 @@ public class AdultFilter {
         if (!isEnabled() || vod == null) return;
         List<Flag> flags = new ArrayList<>();
         for (Flag flag : vod.getFlags()) {
-            if (flag != null && !matches(flag.getShow(), flag.getFlag())) flags.add(flag);
+            if (flag != null && !matches(flag.getShow(), flag.getFlag()) && !flag.getEpisodes().stream().anyMatch(ep -> ep != null && isAdultUrl(ep.getUrl()))) flags.add(flag);
         }
         vod.setFlags(flags);
     }

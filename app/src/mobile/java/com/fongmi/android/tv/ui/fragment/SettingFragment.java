@@ -53,6 +53,9 @@ import java.util.List;
 public class SettingFragment extends BaseFragment implements ConfigListener, SiteListener, LiveListener {
 
     private FragmentSettingBinding mBinding;
+    private int versionClickCount;
+    private final android.os.Handler versionHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable versionAboutRunnable;
 
     public static SettingFragment newInstance() {
         return new SettingFragment();
@@ -253,7 +256,18 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
 
 
     private void onVersion(View view) {
-        AboutDialog.show(requireActivity(), () -> Updater.create().force().start(requireActivity()));
+        versionClickCount++;
+        if (versionAboutRunnable != null) versionHandler.removeCallbacks(versionAboutRunnable);
+        if (versionClickCount >= 6) {
+            versionClickCount = 0;
+            mBinding.blockAdult.setVisibility(mBinding.blockAdult.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            return;
+        }
+        versionAboutRunnable = () -> {
+            versionClickCount = 0;
+            AboutDialog.show(requireActivity(), () -> Updater.create().force().start(requireActivity()));
+        };
+        versionHandler.postDelayed(versionAboutRunnable, 900);
     }
 
     private void setWallDefault(View view) {
