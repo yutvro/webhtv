@@ -49,23 +49,34 @@
             android:textSize="13sp" />
         </LinearLayout>
 
+        <!-- 图标用矢量图不用 ▶/⏸ 字符：⏸ 会被系统渲染成橙色 emoji 方块 -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/play"
             style="?attr/materialIconButtonStyle"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:text="▶"
-            android:textColor="#F2F3F7"
-            android:textSize="20sp" />
+            android:backgroundTint="@android:color/transparent"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            app:icon="@drawable/ic_music_play"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp"
+            app:iconSize="28dp"
+            app:iconTint="#F2F3F7" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/next"
             style="?attr/materialIconButtonStyle"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:text="⏭"
-            android:textColor="#F2F3F7"
-            android:textSize="18sp" />
+            android:backgroundTint="@android:color/transparent"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            app:icon="@drawable/ic_music_next"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp"
+            app:iconSize="28dp"
+            app:iconTint="#F2F3F7" />
     </LinearLayout>
 
     <ProgressBar

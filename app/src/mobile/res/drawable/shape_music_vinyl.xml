@@ -1,78 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 黑胶：黑色胶面 + 多圈细纹（封面标签约占直径 58%，纹路在封面外圈可见） -->
+<!-- 羊壳黑胶：封面占约82%，只留一圈薄黑边 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="oval">
-            <gradient
-                android:angle="45"
-                android:endColor="#101012"
-                android:startColor="#232329" />
+            <solid android:color="#141416" />
         </shape>
     </item>
-    <item
-        android:bottom="8dp"
-        android:left="8dp"
-        android:right="8dp"
-        android:top="8dp">
+    <item android:bottom="6dp" android:left="6dp" android:right="6dp" android:top="6dp">
         <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#26262E" />
-        </shape>
-    </item>
-    <item
-        android:bottom="19dp"
-        android:left="19dp"
-        android:right="19dp"
-        android:top="19dp">
-        <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#2E2E36" />
-        </shape>
-    </item>
-    <item
-        android:bottom="30dp"
-        android:left="30dp"
-        android:right="30dp"
-        android:top="30dp">
-        <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#26262E" />
-        </shape>
-    </item>
-    <item
-        android:bottom="41dp"
-        android:left="41dp"
-        android:right="41dp"
-        android:top="41dp">
-        <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#2E2E36" />
-        </shape>
-    </item>
-    <item
-        android:bottom="52dp"
-        android:left="52dp"
-        android:right="52dp"
-        android:top="52dp">
-        <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#26262E" />
-        </shape>
-    </item>
-    <item
-        android:bottom="63dp"
-        android:left="63dp"
-        android:right="63dp"
-        android:top="63dp">
-        <shape android:shape="oval">
-            <stroke
-                android:width="1dp"
-                android:color="#2E2E36" />
+            <stroke android:width="1dp" android:color="#2A2A30" />
         </shape>
     </item>
 </layer-list>

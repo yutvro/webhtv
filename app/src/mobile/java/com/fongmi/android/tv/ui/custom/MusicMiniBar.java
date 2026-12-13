@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.view.View;
 
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ViewMusicMiniBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.bean.MusicTrack;
@@ -39,7 +40,7 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         if (track == null) return;
         binding.title.setText(track.name);
         binding.artist.setText(MusicPlayer.isLoading() ? "正在解析播放地址…" : track.subtitle());
-        binding.play.setText(MusicPlayer.isPlaying() ? "⏸" : "▶");
+        binding.play.setIconResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
         ImgUtil.load(track.name, track.cover, binding.cover);
         long duration = MusicPlayer.durationMs();
         binding.progress.setProgress(duration <= 0 ? 0 : (int) Math.min(1000, MusicPlayer.positionMs() * 1000 / duration));

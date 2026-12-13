@@ -147,6 +147,28 @@ android {
     }
 }
 
+// 浮光掠影图标：选定 PNG 以 base64 文本存仓库（连接器不能推二进制），构建前解码生成 mipmap
+def iconResDir = layout.buildDirectory.dir('generated/iconRes')
+def decodeIcon = tasks.register('decodeIcon') {
+    def b64File = layout.projectDirectory.file('icon.b64')
+    inputs.file(b64File)
+    outputs.dir(iconResDir)
+    doLast {
+        def outDir = iconResDir.get().asFile
+        def mipmapDir = new File(outDir, 'mipmap-xxxhdpi')
+        mipmapDir.mkdirs()
+        def bytes = b64File.asFile.text.replaceAll('\\s', '').decodeBase64()
+        new File(mipmapDir, 'ic_launcher_img.png').bytes = bytes
+    }
+}
+android.sourceSets.main.res.srcDirs += iconResDir.get().asFile
+tasks.named('preBuild').configure { dependsOn(decodeIcon) }
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') && task.name.endsWith('Resources')) {
+        task.dependsOn(decodeIcon)
+    }
+}
+
 androidComponents {
     onVariants(selector().withBuildType('release')) { variant ->
         def flavors = variant.productFlavors.collectEntries { [(it.first): it.second] }

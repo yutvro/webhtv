@@ -73,17 +73,17 @@
             android:layout_marginTop="10dp"
             android:ellipsize="end"
             android:gravity="center"
-            android:maxLines="2"
+            android:maxLines="1"
                         android:textColor="#22242A"
-            android:textSize="23sp"
+            android:textSize="20sp"
             android:textStyle="bold" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/artist"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="20dp"
             android:layout_marginTop="2dp"
+            android:visibility="gone"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
@@ -93,7 +93,7 @@
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/status"
             android:layout_width="match_parent"
-            android:layout_height="20dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:gravity="center"
             android:maxLines="1"
@@ -114,10 +114,10 @@
             <!-- 全屏封面前景：只占舞台区，完整显示不裁切 -->
             <ImageView
                 android:id="@+id/coverFull"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:layout_margin="8dp"
-                android:scaleType="fitCenter"
+                android:layout_width="300dp"
+                android:layout_height="300dp"
+                android:layout_gravity="center"
+                android:scaleType="centerCrop"
                 android:visibility="gone" />
 
             <FrameLayout
@@ -174,15 +174,29 @@
                     android:textSize="56sp"
                     android:visibility="gone" />
 
-                <!-- 唱机绿灯 -->
+                <!-- 唱机左上 P 字 -->
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/turntableMark"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|start"
+                    android:layout_marginStart="24dp"
+                    android:layout_marginTop="18dp"
+                    android:text="P"
+                    android:textColor="#9AA0AE"
+                    android:textSize="26sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <!-- 唱机左下小开关 -->
                 <View
                     android:id="@+id/lamp"
-                    android:layout_width="12dp"
-                    android:layout_height="12dp"
+                    android:layout_width="16dp"
+                    android:layout_height="44dp"
                     android:layout_gravity="bottom|start"
                     android:layout_marginStart="26dp"
                     android:layout_marginBottom="26dp"
-                    android:background="@drawable/shape_music_lamp"
+                    android:background="@drawable/shape_music_turntable_switch"
                     android:visibility="gone" />
 
                 <!-- 白色唱臂：支点固定右上角（中心距右/上各 30dp），针臂长 150dp。
@@ -246,7 +260,8 @@
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/lyricLine"
             android:layout_width="match_parent"
-            android:layout_height="28dp"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
@@ -264,9 +279,9 @@
         <LinearLayout
             android:id="@+id/coverActions"
             android:layout_width="match_parent"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_marginTop="8dp"
-            android:gravity="end|center_vertical"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
 
@@ -279,6 +294,32 @@
                 android:padding="11dp"
                 android:src="@drawable/ic_music_favorite" />
 
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/quality"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="自动"
+                    android:textAllCaps="false"
+                    android:textColor="#B79CFF"
+                    android:textSize="12sp"
+                    app:backgroundTint="@android:color/transparent"
+                    app:cornerRadius="17dp"
+                    app:strokeWidth="0dp" />
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
             <ImageButton
                 android:id="@+id/moreCover"
                 android:layout_width="46dp"
@@ -290,11 +331,11 @@
                 android:src="@drawable/ic_music_more" />
         </LinearLayout>
 
-            <!-- 功能行 7 图标：收藏 / 歌词 / 音效 / 倍速 / 跳片头片尾 / 歌词样式 / 定时 -->
+            <!-- 功能行 5 图标：收藏 / 歌词 / 跳片头片尾 / 歌词样式 / 定时（等宽均匀分布） -->
             <LinearLayout
                 android:id="@+id/functionRow"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="48dp"
                 android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
@@ -317,46 +358,7 @@
                     android:contentDescription="歌词"
                     android:src="@drawable/ic_music_lyrics" />
 
-                <ImageButton
-                    android:id="@+id/effects"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="专业音效"
-                    android:src="@drawable/ic_music_waveform" />
 
-                <FrameLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/speed"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_gravity="center"
-                        android:minWidth="0dp"
-                        android:minHeight="0dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:text="1x"
-                        android:textAllCaps="false"
-                        android:textColor="#3A3D45"
-                        android:textSize="14sp"
-                        app:backgroundTint="#FFFFFF"
-                        app:cornerRadius="19dp"
-                        app:icon="@drawable/ic_music_speed"
-                        app:iconGravity="textStart"
-                        app:iconPadding="4dp"
-                        app:iconSize="18dp"
-                        app:iconTint="#3A3D45"
-                        app:strokeColor="#D5D0E4"
-                        app:strokeWidth="1dp" />
-                </FrameLayout>
 
                 <ImageButton
                     android:id="@+id/skip"
@@ -397,7 +399,7 @@
                         android:textAllCaps="false"
                         android:textColor="#3A3D45"
                         android:textSize="12sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="@android:color/transparent"
                         app:cornerRadius="19dp"
                         app:icon="@drawable/ic_music_timer"
                         app:iconGravity="textStart"
@@ -408,32 +410,15 @@
                 </FrameLayout>
             </LinearLayout>
 
-            <!-- 音质 / 下载（保留原功能） -->
+            <!-- 音质 / 下载收进菜单，不占行（按钮保留供封面面板/菜单复用） -->
             <LinearLayout
+                android:id="@+id/qualityRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:visibility="gone">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/quality"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:minWidth="0dp"
-                        android:minHeight="0dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="自动"
-                    android:textAllCaps="false"
-                    android:textColor="#6A6480"
-                    android:textSize="12sp"
-                    app:backgroundTint="#FFFFFF"
-                    app:cornerRadius="17dp"
-                    app:strokeColor="#D5D0E4" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/download"
