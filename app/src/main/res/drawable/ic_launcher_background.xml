@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 浮光掠影图标底：紫青渐变满幅，无黑框 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#7C4DFF"
+        android:centerColor="#4A6CF7"
+        android:endColor="#00C2D1"
+        android:type="linear" />
+</shape>
