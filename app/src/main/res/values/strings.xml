@@ -666,6 +666,7 @@
     <string name="setting_proxy_test_failed">Proxy test failed: %1$s</string>
     <string name="setting_one_key_sync">One-key sync</string>
     <string name="setting_incognito">Incognito mode</string>
+    <string name="setting_block_adult">Block adult content</string>
     <string name="setting_drive_check">Drive link check</string>
     <string name="setting_theme_color">Theme color</string>
     <string name="setting_appearance">Appearance &amp; language</string>

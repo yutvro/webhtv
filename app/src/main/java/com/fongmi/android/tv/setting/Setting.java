@@ -353,6 +353,14 @@ public class Setting {
         Prefers.put("incognito", incognito);
     }
 
+    public static boolean isBlockAdult() {
+        return Prefers.getBoolean("block_adult");
+    }
+
+    public static void putBlockAdult(boolean block) {
+        Prefers.put("block_adult", block);
+    }
+
     public static int getLanguage() {
         int language = Prefers.getInt("language", LANGUAGE_FOLLOW_SYSTEM);
         return isLanguage(language) ? language : LANGUAGE_FOLLOW_SYSTEM;

@@ -47,6 +47,7 @@ public class SiteBlockSetting {
         for (Site site : sites) {
             if (site == null || site.isHide()) continue;
             if (!includeBlocked && blockedKeys.contains(site.getKey())) continue;
+            if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(site)) continue;
             items.add(site);
         }
         return items;

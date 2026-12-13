@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.impl.Diffable;
+import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.utils.Sniffer;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.utils.Trans;
@@ -296,6 +297,7 @@ public class Vod implements Parcelable, Diffable<Vod> {
         String[] playFlags = getPlayFrom().split("\\$\\$\\$");
         if (!getFlags().isEmpty()) for (Flag item : getFlags()) item.setEpisodes(item.getUrls());
         else IntStream.range(0, playFlags.length).filter(i -> !playFlags[i].trim().isEmpty() && i < playUrls.length && !TextUtils.isEmpty(playUrls[i])).mapToObj(i -> Flag.create(playFlags[i].trim(), playUrls[i])).forEach(getFlags()::add);
+        AdultFilter.filterFlags(this);
         return this;
     }
 

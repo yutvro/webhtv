@@ -89,7 +89,7 @@ public class CustomTitleView extends MaterialTextView {
     }
 
     private List<Site> getSites() {
-        return VodConfig.get().getSites().stream().filter(site -> !site.isHide()).toList();
+        return VodConfig.get().getSites().stream().filter(site -> !site.isHide() && !(com.fongmi.android.tv.setting.AdultFilter.isEnabled() && com.fongmi.android.tv.setting.AdultFilter.isAdultSite(site))).toList();
     }
 
     public interface Listener extends SiteListener {

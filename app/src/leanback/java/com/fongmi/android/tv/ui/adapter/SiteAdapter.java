@@ -74,7 +74,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
 
     private void addAll() {
         long collectStart = System.currentTimeMillis();
-        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) allItems.add(site);
+        for (Site site : VodConfig.get().getSites()) if (!site.isHide() && !(com.fongmi.android.tv.setting.AdultFilter.isEnabled() && com.fongmi.android.tv.setting.AdultFilter.isAdultSite(site))) allItems.add(site);
         log("collect sites cost=%sms visible=%s", cost(collectStart), allItems.size());
         if (Setting.isSiteHealthDialogSort()) {
             long sortStart = System.currentTimeMillis();

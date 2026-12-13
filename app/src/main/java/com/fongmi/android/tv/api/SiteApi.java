@@ -13,6 +13,7 @@ import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.player.Source;
+import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
@@ -68,7 +69,7 @@ public class SiteApi {
             List<Vod> list = Result.fromJson(video).getList();
             if (!list.isEmpty()) result.setList(list);
             setTypes(site, result);
-            return result;
+            return AdultFilter.filter(result);
         } else if (site.getType() == 4) {
             ArrayMap<String, String> params = new ArrayMap<>();
             params.put("filter", "true");
@@ -76,7 +77,7 @@ public class SiteApi {
             SpiderDebug.log("home", homeContent);
             Result result = Result.fromJson(homeContent);
             setTypes(site, result);
-            return result;
+            return AdultFilter.filter(result);
         } else {
             try (Response response = OkHttp.newCall(site.getApi(), site.getHeader()).execute()) {
                 String homeContent = response.body().string();
@@ -98,7 +99,7 @@ public class SiteApi {
         candidates.add(home);
         for (Site site : VodConfig.get().getSites()) {
             if (candidates.size() >= 6) break;
-            if (!site.getKey().equals(home.getKey()) && site.getType() != 4) candidates.add(site);
+            if (!site.getKey().equals(home.getKey()) && site.getType() != 4 && !(AdultFilter.isEnabled() && AdultFilter.isAdultSite(site))) candidates.add(site);
         }
         for (Site site : candidates) {
             try {
@@ -124,7 +125,7 @@ public class SiteApi {
         if (isSpider(site)) {
             String categoryContent = site.recent().spider().categoryContent(tid, page, filter, extend);
             SpiderDebug.log("category", categoryContent);
-            return Result.fromJson(categoryContent);
+            return AdultFilter.filter(Result.fromJson(categoryContent));
         } else {
             ArrayMap<String, String> params = new ArrayMap<>();
             if (site.getType() == 1 && !extend.isEmpty()) params.put("f", App.gson().toJson(extend));
@@ -134,7 +135,7 @@ public class SiteApi {
             params.put("pg", page);
             String categoryContent = call(site, params);
             SpiderDebug.log("category", categoryContent);
-            return Result.fromType(site.getType(), categoryContent);
+            return AdultFilter.filter(Result.fromType(site.getType(), categoryContent));
         }
     }
 
@@ -157,7 +158,7 @@ public class SiteApi {
             SpiderDebug.log("detail", detailContent);
             Result result = Result.fromJson(detailContent);
             Source.get().parse(result.getVod().setFlags());
-            return result;
+            return AdultFilter.filter(result);
         } else {
             ArrayMap<String, String> params = new ArrayMap<>();
             params.put("ac", ac(site.getType()));
@@ -166,7 +167,7 @@ public class SiteApi {
             SpiderDebug.log("detail", detailContent);
             Result result = Result.fromType(site.getType(), detailContent);
             Source.get().parse(result.getVod().setFlags());
-            return result;
+            return AdultFilter.filter(result);
         }
     }
 
@@ -229,7 +230,7 @@ public class SiteApi {
         if (isSpider(site)) {
             String searchContent = hasPage ? site.spider().searchContent(keyword, quick, page) : site.spider().searchContent(keyword, quick);
             SpiderDebug.log("search", searchContent);
-            Result result = Result.fromJson(searchContent);
+            Result result = AdultFilter.filter(Result.fromJson(searchContent));
             for (Vod vod : result.getList()) vod.setSite(site);
             return result;
         } else {
@@ -240,7 +241,7 @@ public class SiteApi {
             if (hasPage) params.put("pg", page);
             String searchContent = call(site, params);
             SpiderDebug.log("search", searchContent);
-            Result result = fetchPic(site, Result.fromType(site.getType(), searchContent));
+            Result result = AdultFilter.filter(fetchPic(site, Result.fromType(site.getType(), searchContent)));
             for (Vod vod : result.getList()) vod.setSite(site);
             return result;
         }
@@ -250,8 +251,8 @@ public class SiteApi {
     public static Result action(@NonNull String key, @NonNull String action) throws Exception {
         Site site = VodConfig.get().getSite(key);
         SpiderDebug.log("action", "key=%s,action=%s", key, action);
-        if (site.getType() == 3) return Result.fromJson(site.recent().spider().action(action));
-        if (site.getType() == 4) return Result.fromJson(OkHttp.string(action));
+        if (site.getType() == 3) return AdultFilter.filter(Result.fromJson(site.recent().spider().action(action)));
+        if (site.getType() == 4) return AdultFilter.filter(Result.fromJson(OkHttp.string(action)));
         return Result.empty();
     }
 
