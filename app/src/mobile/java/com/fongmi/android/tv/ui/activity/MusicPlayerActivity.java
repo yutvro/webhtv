@@ -2,6 +2,7 @@ package com.fongmi.android.tv.ui.activity;
 
 import android.animation.ObjectAnimator;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +32,11 @@ import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicLyricAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
@@ -107,6 +113,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         rotation.setInterpolator(new LinearInterpolator());
         rotation.setRepeatCount(ObjectAnimator.INFINITE);
         style = Prefers.getInt(KEY_STYLE, STYLE_VINYL);
+        // 舞台高度自适应：唱片按可用宽高取 min(340dp, 可用) 等比缩小，完整圆形不裁切。
+        binding.stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            if (r - l != orr - ol || b - t != ob - ot) layoutStage();
+        });
         applyStyle();
         refreshSpeed();
         refreshQuality();
@@ -217,11 +227,13 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.coverBg.setAlpha(0.55f);
         binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
+        binding.disc.setVisibility(View.VISIBLE);
+        binding.coverPlaceholder.setVisibility(cover || lyricsVisible ? View.GONE : binding.coverPlaceholder.getVisibility());
+        if (!cover) binding.turntable.bringToFront();
         binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.lamp.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.tonearm.setVisibility(cover ? View.GONE : View.VISIBLE);
-        setSize(binding.disc, turntable ? 268 : 320);
-        setSize(binding.cover, turntable ? 156 : 186);
+        layoutStage();
         int titleColor = cover ? Color.WHITE : Color.parseColor("#22242A");
         int subColor = cover ? Color.parseColor("#D8D2E8") : Color.parseColor("#8A84A0");
         binding.title.setTextColor(titleColor);
@@ -242,12 +254,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.skip.setColorFilter(iconTint);
         binding.lyricStyle.setColorFilter(iconTint);
         // 全屏封面：底部毛玻璃层 + ♡/··· 圆形按钮，功能行收进 ··· 菜单，音质居中紫字。
-        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.INVISIBLE);
-        binding.functionRow.setVisibility(cover ? View.INVISIBLE : View.VISIBLE);
+        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
         binding.download.setVisibility(cover ? View.GONE : View.VISIBLE);
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
-        int panelPad = cover ? (int) (16 * getResources().getDisplayMetrics().density) : 0;
-        binding.bottomPanel.setPadding(panelPad, panelPad / 2, panelPad, panelPad / 2);
+        int panelPad = cover ? (int) (14 * getResources().getDisplayMetrics().density) : 0;
+        binding.bottomPanel.setPadding(panelPad, panelPad / 3, panelPad, panelPad / 3);
         binding.seek.setProgressDrawable(getDrawable(cover
                 ? R.drawable.shape_music_seek_progress_cover : R.drawable.shape_music_seek_progress));
         binding.seek.setThumb(getDrawable(cover
@@ -269,10 +281,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         updateTonearm(MusicPlayer.isPlaying());
         MusicTrack track = MusicPlayer.current();
         if (cover && track != null) {
-            ImgUtil.load(track.name, track.effectiveCover(), binding.coverBg);
-            // vod=false 走 fitCenter 完整显示不裁切（ImgUtil 会改 scaleType）。
-            ImgUtil.load(track.name, track.effectiveCover(), binding.coverFull, false);
-            binding.coverFull.setVisibility(View.VISIBLE);
+            loadCoverWithFallback(track);
+        } else {
+            Glide.with(this).clear(binding.coverFull);
+            Glide.with(this).clear(binding.coverBg);
+            binding.coverFull.setVisibility(View.GONE);
+            binding.coverBg.setVisibility(View.GONE);
         }
         updateRotation();
     }
@@ -283,6 +297,126 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         params.width = px;
         params.height = px;
         view.setLayoutParams(params);
+    }
+
+    /**
+     * 舞台等比缩放：机台边长 = min(340dp, 舞台宽, 舞台高)，唱片/封面/唱针全部按比例，
+     * 屏幕高度不足时唱片完整圆形不裁切，唱针支点完整可见。
+     */
+    private void layoutStage() {
+        if (binding == null) return;
+        float density = getResources().getDisplayMetrics().density;
+        int stageW = binding.stage.getWidth();
+        int stageH = binding.stage.getHeight();
+        int max = (int) (340 * density);
+        int size = max;
+        if (stageW > 0) size = Math.min(size, stageW);
+        if (stageH > 0) size = Math.min(size, stageH);
+        if (size <= 0) size = max;
+        float k = size / (340f * density);
+        setSizePx(binding.turntable, size);
+        int discDp = style == STYLE_TURNTABLE ? 268 : 320;
+        int discPx = (int) (discDp * density * k);
+        setSizePx(binding.disc, discPx);
+        int coverPx = (int) (discPx * 0.58f);
+        setSizePx(binding.cover, coverPx);
+        setSizePx(binding.coverPlaceholder, coverPx);
+        // 唱针子件按 k 等比：支点距右/上 30dp、臂长 150dp、针头 24x36dp。
+        setBox(binding.tonearmBar, 6, 150, 30, 27, k);
+        setBox(binding.tonearmHead, 24, 36, 162, 18, k);
+        setBox(binding.tonearmPivot, 44, 44, 8, 8, k);
+        tonearmDown = null;
+        updateTonearm(MusicPlayer.isPlaying());
+    }
+
+    private void setSizePx(View view, int px) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params.width == px && params.height == px) return;
+        params.width = px;
+        params.height = px;
+        view.setLayoutParams(params);
+    }
+
+    private void setBox(View view, int wDp, int hDp, int topDp, int endDp, float k) {
+        float density = getResources().getDisplayMetrics().density;
+        android.widget.FrameLayout.LayoutParams params =
+                (android.widget.FrameLayout.LayoutParams) view.getLayoutParams();
+        params.width = Math.max(1, (int) (wDp * density * k));
+        params.height = Math.max(1, (int) (hDp * density * k));
+        params.topMargin = (int) (topDp * density * k);
+        params.setMarginEnd((int) (endDp * density * k));
+        view.setLayoutParams(params);
+    }
+
+    /**
+     * 封面加载链：歌曲封面 -> 歌单封面 -> 占位字（独立层不旋转）。
+     * ImgUtil 失败直接给文字占位且有失败缓存，effectiveCover 兜底不到，所以这里自己走 Glide 回调。
+     */
+    private void loadCoverWithFallback(MusicTrack track) {
+        String primary = track.cover == null ? "" : track.cover.trim();
+        String fallback = track.playlistCover == null ? "" : track.playlistCover.trim();
+        if (primary.isEmpty()) primary = fallback;
+        if (fallback.equals(primary)) fallback = "";
+        String first = primary;
+        String second = fallback;
+        showCoverPlaceholder(track, first.isEmpty());
+        if (first.isEmpty()) return;
+        Glide.with(this).load(ImgUtil.getUrl(first)).centerCrop()
+                .listener(new RequestListener<Drawable>() {
+                    @Override
+                    public boolean onLoadFailed(GlideException e, Object model,
+                            Target<Drawable> target, boolean isFirst) {
+                        if (!second.isEmpty()) loadFallbackCover(track, second);
+                        else showCoverPlaceholder(track, true);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Drawable resource, Object model,
+                            Target<Drawable> target, DataSource source, boolean isFirst) {
+                        showCoverPlaceholder(track, false);
+                        loadCoverSurfaces(track, first);
+                        return false;
+                    }
+                }).into(binding.cover);
+    }
+
+    private void loadFallbackCover(MusicTrack track, String url) {
+        Glide.with(this).load(ImgUtil.getUrl(url)).centerCrop()
+                .listener(new RequestListener<Drawable>() {
+                    @Override
+                    public boolean onLoadFailed(GlideException e, Object model,
+                            Target<Drawable> target, boolean isFirst) {
+                        showCoverPlaceholder(track, true);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Drawable resource, Object model,
+                            Target<Drawable> target, DataSource source, boolean isFirst) {
+                        showCoverPlaceholder(track, false);
+                        loadCoverSurfaces(track, url);
+                        return false;
+                    }
+                }).into(binding.cover);
+    }
+
+    /** 全屏封面两层只在封面样式加载/显示，其余样式清掉防灰方块残留。 */
+    private void loadCoverSurfaces(MusicTrack track, String url) {
+        if (style != STYLE_COVER) return;
+        Glide.with(this).load(ImgUtil.getUrl(url)).centerCrop().into(binding.coverBg);
+        binding.coverBg.setVisibility(View.VISIBLE);
+        Glide.with(this).load(ImgUtil.getUrl(url)).fitCenter().into(binding.coverFull);
+        binding.coverFull.setVisibility(View.VISIBLE);
+    }
+
+    private void showCoverPlaceholder(MusicTrack track, boolean show) {
+        if (binding == null) return;
+        String name = track == null || track.name == null ? "" : track.name.trim();
+        binding.coverPlaceholder.setText(name.isEmpty() ? "♪" : name.substring(0, 1));
+        boolean visible = show && style != STYLE_COVER && !lyricsVisible;
+        binding.coverPlaceholder.setVisibility(visible ? View.VISIBLE : View.GONE);
+        binding.cover.setVisibility(show ? View.INVISIBLE : View.VISIBLE);
     }
 
     private void refresh() {
@@ -306,25 +440,31 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             loadedTrackId = track.id;
             if (rotation != null) rotation.cancel();
             binding.disc.setRotation(0f);
-            ImgUtil.load(track.name, track.effectiveCover(), binding.cover);
-            ImgUtil.load(track.name, track.effectiveCover(), binding.coverBg);
-            ImgUtil.load(track.name, track.effectiveCover(), binding.coverFull, false);
-            binding.coverFull.setVisibility(style == STYLE_COVER ? View.VISIBLE : View.GONE);
+            loadCoverWithFallback(track);
             loadLyrics(track);
         }
         // 歌名/歌手拆分：T4 标题常是「歌名 - 歌手」，拆开两行显示，不再一行截断。
         String songName = track.name == null ? "" : track.name.trim();
         String singer = track.singer == null ? "" : track.singer.trim();
-        int split = songName.lastIndexOf(" - ");
+        // singer 是来源名（如 易听|音乐）时不算歌手，标题「歌手 - 歌名」照样拆。
+        boolean singerIsSource = singer.contains("|");
+        int split = songName.indexOf(" - ");
         if (split > 0 && split + 3 < songName.length()) {
+            String head = songName.substring(0, split).trim();
             String tail = songName.substring(split + 3).trim();
-            if (singer.isEmpty() || tail.equals(singer)) {
-                songName = songName.substring(0, split).trim();
-                if (singer.isEmpty()) singer = tail;
+            if (singer.isEmpty() || singerIsSource || head.equals(singer)) {
+                // T4 集名多为「歌手 - 歌名」。
+                singer = head;
+                songName = tail;
+            } else if (tail.equals(singer)) {
+                songName = head;
             }
         }
         binding.title.setText(songName);
         String album = track.album == null ? "" : track.album.trim();
+        // 专辑与歌名/原标题重复时不显示，副标题只留歌手，避免两遍歌名。
+        if (album.equals(songName) || album.contains(songName) || songName.contains(album)
+                || album.equals(track.name == null ? "" : track.name.trim())) album = "";
         binding.artist.setText(album.isEmpty() || album.equals(singer) ? singer
                 : singer.isEmpty() ? album : singer + " · " + album);
         if (MusicPlayer.isPlaying()) resetFailureState();
@@ -467,8 +607,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             //       暂停 -10° 距中心约166dp 停靠唱片外。
             // 唱机：唱片 268dp（半径134）、封面半径78，播放 +16° 针头距中心约99dp 落在胶纹中段，
             //       暂停 -4° 距中心约151dp 停靠唱片外但仍在方形机台内，不悬出机台右侧。
-            arm.setPivotX(arm.getWidth() - 30 * density);
-            arm.setPivotY(30 * density);
+            float k = arm.getWidth() / (340f * density);
+            arm.setPivotX(arm.getWidth() - 30 * density * k);
+            arm.setPivotY(30 * density * k);
             float angle = style == STYLE_TURNTABLE
                     ? (playing ? 16f : -4f)
                     : (playing ? 14f : -10f);
@@ -479,6 +620,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
         binding.turntable.setVisibility(lyricsVisible || style == STYLE_COVER ? View.GONE : View.VISIBLE);
+        if (lyricsVisible) binding.coverPlaceholder.setVisibility(View.GONE);
         boolean hasLyrics = lyricAdapter.getItemCount() > 0;
         binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
         binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
@@ -517,6 +659,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 ? String.format(Locale.US, "%dx", Math.round(speed))
                 : String.format(Locale.US, "%sx", trimZero(speed));
         binding.speed.setText(text);
+        binding.speed.setTextColor(Color.parseColor("#3A3D45"));
+        binding.speed.setIconTint(android.content.res.ColorStateList.valueOf(Color.parseColor("#3A3D45")));
     }
 
     private String trimZero(float value) {

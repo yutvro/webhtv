@@ -5287,6 +5287,8 @@ public class PlayerManager implements ParseCallback {
         // 多个 JSON 解析时并行试全部、先成功者胜（Super），串行逐个试太慢且单个超时拖死整条线路。
         if (useParse && json.size() > 1) {
             queue.add(Parse.god());
+            // JSON 解析全失败时最后用 WebView 直接打开页面嗅探 m3u8（爱奇艺页等）。
+            if (isPageUrl(result.getUrl().v())) queue.add(Parse.get(0, ""));
             return queue;
         }
         if (useParse && !selected.isEmpty()) addParse(queue, selected);

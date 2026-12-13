@@ -1,11 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 浮光掠影图标前景：白色播放三角，居中安全区 -->
+<!-- 浮光掠影图标前景：宽圆角矩形紫青渐变 + 白色圆角播放三角 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <path android:pathData="M25,32 L83,32 A13,13 0 0 1 96,45 L96,63 A13,13 0 0 1 83,76 L25,76 A13,13 0 0 1 12,63 L12,45 A13,13 0 0 1 25,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="12"
+                android:startY="54"
+                android:endX="96"
+                android:endY="54"
+                android:startColor="#7C3AED"
+                android:centerColor="#4A6CF7"
+                android:endColor="#22C55E"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <!-- 玻璃高光 -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M25,32 L83,32 A13,13 0 0 1 96,45 L96,52 Q54,62 12,52 L12,45 A13,13 0 0 1 25,32 Z" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M44,36 L76,54 L44,72 Z" />
+        android:pathData="M47,43.5 Q45,42.5 45,45.5 L45,62.5 Q45,65.5 47,64.5 L64,56 Q66,54 64,52 Z" />
 </vector>

@@ -15,18 +15,6 @@
         android:scaleType="centerCrop"
         android:visibility="gone" />
 
-    <!-- 全屏封面样式前景：完整封面图 fitCenter 不裁切，背景同图放大填充+渐变 -->
-    <ImageView
-        android:id="@+id/coverFull"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_marginStart="28dp"
-        android:layout_marginTop="150dp"
-        android:layout_marginEnd="28dp"
-        android:layout_marginBottom="330dp"
-        android:adjustViewBounds="true"
-        android:scaleType="fitCenter"
-        android:visibility="gone" />
 
     <View
         android:id="@+id/coverFade"
@@ -86,15 +74,15 @@
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="2"
-            android:minHeight="56dp"
-            android:textColor="#22242A"
+                        android:textColor="#22242A"
             android:textSize="23sp"
             android:textStyle="bold" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/artist"
             android:layout_width="match_parent"
-            android:layout_height="20dp"
+            android:layout_height="wrap_content"
+            android:minHeight="20dp"
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:gravity="center"
@@ -113,48 +101,32 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        <!-- 全屏封面样式：♡ / ··· 圆形半透明按钮 -->
-        <LinearLayout
-            android:id="@+id/coverActions"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="8dp"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:visibility="invisible">
-
-            <ImageButton
-                android:id="@+id/favoriteCover"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:background="@drawable/shape_music_circle_translucent"
-                android:contentDescription="收藏"
-                android:padding="11dp"
-                android:src="@drawable/ic_music_favorite" />
-
-            <ImageButton
-                android:id="@+id/moreCover"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_marginStart="16dp"
-                android:background="@drawable/shape_music_circle_translucent"
-                android:contentDescription="更多"
-                android:padding="11dp"
-                android:src="@drawable/ic_music_more" />
-        </LinearLayout>
 
         <!-- 黑胶/唱机舞台，点击切换歌词 -->
         <FrameLayout
             android:id="@+id/stage"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false">
+
+            <!-- 全屏封面前景：只占舞台区，完整显示不裁切 -->
+            <ImageView
+                android:id="@+id/coverFull"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_margin="8dp"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
 
             <FrameLayout
                 android:id="@+id/turntable"
                 android:layout_width="340dp"
                 android:layout_height="340dp"
-                android:layout_gravity="center">
+                android:layout_gravity="center"
+                android:clipChildren="false"
+                android:clipToPadding="false">
 
                 <View
                     android:id="@+id/turntableBase"
@@ -190,6 +162,18 @@
                         android:background="@drawable/shape_music_vinyl_hole" />
                 </FrameLayout>
 
+                <!-- 封面占位字：独立层不随唱片旋转，封面加载成功后隐藏 -->
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/coverPlaceholder"
+                    android:layout_width="186dp"
+                    android:layout_height="186dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/shape_music_cover_placeholder"
+                    android:gravity="center"
+                    android:textColor="#FFFFFF"
+                    android:textSize="56sp"
+                    android:visibility="gone" />
+
                 <!-- 唱机绿灯 -->
                 <View
                     android:id="@+id/lamp"
@@ -209,6 +193,7 @@
                     android:layout_height="match_parent">
 
                     <View
+                        android:id="@+id/tonearmBar"
                         android:layout_width="6dp"
                         android:layout_height="150dp"
                         android:layout_gravity="top|end"
@@ -217,6 +202,7 @@
                         android:background="@drawable/shape_music_tonearm_bar" />
 
                     <View
+                        android:id="@+id/tonearmHead"
                         android:layout_width="24dp"
                         android:layout_height="36dp"
                         android:layout_gravity="top|end"
@@ -225,6 +211,7 @@
                         android:background="@drawable/shape_music_tonearm_head" />
 
                     <View
+                        android:id="@+id/tonearmPivot"
                         android:layout_width="44dp"
                         android:layout_height="44dp"
                         android:layout_gravity="top|end"
@@ -272,6 +259,36 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
+
+        <!-- 全屏封面样式：♡ / ··· 圆形半透明按钮 -->
+        <LinearLayout
+            android:id="@+id/coverActions"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/favoriteCover"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/shape_music_circle_translucent"
+                android:contentDescription="收藏"
+                android:padding="11dp"
+                android:src="@drawable/ic_music_favorite" />
+
+            <ImageButton
+                android:id="@+id/moreCover"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="16dp"
+                android:background="@drawable/shape_music_circle_translucent"
+                android:contentDescription="更多"
+                android:padding="11dp"
+                android:src="@drawable/ic_music_more" />
+        </LinearLayout>
 
             <!-- 功能行 7 图标：收藏 / 歌词 / 音效 / 倍速 / 跳片头片尾 / 歌词样式 / 定时 -->
             <LinearLayout
@@ -321,6 +338,9 @@
                         android:layout_height="38dp"
                         android:layout_gravity="center"
                         android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        app:insetTop="0dp"
+                        app:insetBottom="0dp"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
                         android:text="1x"
@@ -334,7 +354,8 @@
                         app:iconPadding="4dp"
                         app:iconSize="18dp"
                         app:iconTint="#3A3D45"
-                        app:strokeWidth="0dp" />
+                        app:strokeColor="#D5D0E4"
+                        app:strokeWidth="1dp" />
                 </FrameLayout>
 
                 <ImageButton
@@ -368,6 +389,9 @@
                         android:layout_gravity="center"
                         android:contentDescription="定时关闭"
                         android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        app:insetTop="0dp"
+                        app:insetBottom="0dp"
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
                         android:textAllCaps="false"
@@ -398,6 +422,9 @@
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
                     android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        app:insetTop="0dp"
+                        app:insetBottom="0dp"
                     android:paddingStart="14dp"
                     android:paddingEnd="14dp"
                     android:text="自动"
@@ -416,6 +443,9 @@
                     android:layout_marginStart="12dp"
                     android:contentDescription="下载歌曲"
                     android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        app:insetTop="0dp"
+                        app:insetBottom="0dp"
                     android:paddingStart="14dp"
                     android:paddingEnd="14dp"
                     android:textAllCaps="false"
@@ -501,11 +531,14 @@
             <SeekBar
                 android:id="@+id/seek"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_height="28dp"
+                android:layout_marginTop="8dp"
                 android:max="1000"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
+                android:minHeight="3dp"
+                android:maxHeight="3dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:thumbOffset="7dp"
                 android:progressDrawable="@drawable/shape_music_seek_progress"
                 android:thumb="@drawable/shape_music_seek_thumb" />
 

@@ -519,8 +519,12 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void loadHome() {
+        // 每次加载同步最新选中源，防配置切换后 site 字段还是旧源导致加载不出来。
+        ensureT4Site();
+        Site current = MusicT4.currentSite();
+        if (current != null && !current.isEmpty()) site = current;
         if (site == null || site.isEmpty()) {
-            setStatus(getString(R.string.music_t4_no_site));
+            setRetryStatus(getString(R.string.music_t4_no_site));
             return;
         }
         Site target = site;
@@ -552,9 +556,13 @@ public class MusicFragment extends BaseFragment {
                         pageCount = 1;
                         updateCategoryStyles();
                         showVods(homeList, false);
+                    } else if (autoRetryCount < 1) {
+                        // 空结果也自动重试一次（源偶发返回空），不直接判死。
+                        autoRetryCount++;
+                        loadHomeRetry(token);
                     } else {
                         showVods(new ArrayList<>(), false);
-                        setRetryStatus(getString(R.string.music_empty));
+                        setRetryStatus("源加载失败：暂无内容，可点右上角切换数据源");
                     }
                 });
             } catch (Exception e) {
@@ -602,7 +610,7 @@ public class MusicFragment extends BaseFragment {
                         showVods(homeList, false);
                     } else {
                         showVods(new ArrayList<>(), false);
-                        setRetryStatus(getString(R.string.music_empty));
+                        setRetryStatus("源加载失败：暂无内容，可点右上角切换数据源");
                     }
                 });
             } catch (Exception e) {
@@ -684,7 +692,7 @@ public class MusicFragment extends BaseFragment {
             try {
                 Result result = SiteApi.categoryContent(target.getKey(), tid, requestPage, false, new HashMap<>());
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
@@ -723,7 +731,7 @@ public class MusicFragment extends BaseFragment {
         if (advanceCategory()) return;
         vods.clear();
         playlistAdapter.setItems(new ArrayList<>());
-        setRetryStatus(getString(R.string.music_empty));
+        setRetryStatus("源加载失败：各分类暂无内容，可点右上角切换数据源");
     }
 
     private boolean advanceCategory() {
@@ -777,7 +785,7 @@ public class MusicFragment extends BaseFragment {
             try {
                 Result result = SiteApi.searchContent(target, keyword, false, requestPage);
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
