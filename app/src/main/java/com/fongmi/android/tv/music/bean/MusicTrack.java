@@ -9,6 +9,8 @@ public class MusicTrack implements Serializable {
     public String album = "";
     public String albumId = "";
     public String cover = "";
+    /** 外边歌单封面（点图片进播放时透传）：歌曲封面为空/失效时播放页用它兜底显示。 */
+    public String playlistCover = "";
     public long durationMs;
     public String source = "wy";
     /** 酷狗歌曲 hash（洛雪 musicInfo.hash），其它平台为空。 */
@@ -23,6 +25,12 @@ public class MusicTrack implements Serializable {
     public String t4EpisodeUrl = "";
     /** 已下载到本地的文件绝对路径，非空时离线播放优先播本地文件。 */
     public String localPath = "";
+
+    /** 播放页封面源：优先歌曲封面，没有就用歌单封面，三种样式共用。 */
+    public String effectiveCover() {
+        if (cover != null && !cover.isEmpty()) return cover;
+        return playlistCover == null ? "" : playlistCover;
+    }
 
     public boolean isLocal() {
         return localPath != null && !localPath.isEmpty();

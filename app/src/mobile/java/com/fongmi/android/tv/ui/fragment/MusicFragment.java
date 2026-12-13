@@ -73,6 +73,7 @@ public class MusicFragment extends BaseFragment {
     private List<Flag> flags = new ArrayList<>();
     private List<MusicTrack> tracks = new ArrayList<>();
     private Vod detailVod;
+    private String detailCoverUrl = "";
 
     private boolean loading;
     private boolean loadingMore;
@@ -840,7 +841,8 @@ public class MusicFragment extends BaseFragment {
         updateChrome();
         binding.detailTitle.setText(target.getName());
         binding.detailSubtitle.setText(target.getRemarks());
-        ImgUtil.load(target.getName(), target.getPic(), binding.detailCover);
+        detailCoverUrl = target.getPic() == null ? "" : target.getPic();
+        ImgUtil.load(target.getName(), detailCoverUrl, binding.detailCover);
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.recycler.setAdapter(trackAdapter);
         trackAdapter.setItems(new ArrayList<>());
@@ -857,7 +859,10 @@ public class MusicFragment extends BaseFragment {
                     detailVod = result.getVod();
                     if (detailVod == null || TextUtils.isEmpty(detailVod.getName())) detailVod = fallback;
                     binding.detailTitle.setText(detailVod.getName());
-                    ImgUtil.load(detailVod.getName(), detailVod.getPic(), binding.detailCover);
+                    // 详情图为空时保留外边歌单封面，别把已显示的封面刷没。
+                    if (!TextUtils.isEmpty(detailVod.getPic())) detailCoverUrl = detailVod.getPic();
+                    else if (!TextUtils.isEmpty(fallback.getPic())) detailCoverUrl = fallback.getPic();
+                    ImgUtil.load(detailVod.getName(), detailCoverUrl, binding.detailCover);
                     flags = detailVod.getFlags() == null ? new ArrayList<>() : detailVod.getFlags();
                     buildFlags();
                     if (flags.isEmpty()) {
@@ -908,7 +913,8 @@ public class MusicFragment extends BaseFragment {
             track.singer = !TextUtils.isEmpty(detailVod.getActor())
                     ? detailVod.getActor() : MusicT4.displayName(site);
             track.album = detailVod.getName();
-            track.cover = detailVod.getPic();
+            track.cover = !TextUtils.isEmpty(detailVod.getPic()) ? detailVod.getPic() : detailCoverUrl;
+            track.playlistCover = detailCoverUrl;
             tracks.add(track);
         }
         trackAdapter.setItems(tracks);

@@ -15,6 +15,19 @@
         android:scaleType="centerCrop"
         android:visibility="gone" />
 
+    <!-- 全屏封面样式前景：完整封面图 fitCenter 不裁切，背景同图放大填充+渐变 -->
+    <ImageView
+        android:id="@+id/coverFull"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginStart="28dp"
+        android:layout_marginTop="150dp"
+        android:layout_marginEnd="28dp"
+        android:layout_marginBottom="330dp"
+        android:adjustViewBounds="true"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/coverFade"
         android:layout_width="match_parent"
@@ -52,7 +65,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="center"
-                android:text="0 / 0"
+                android:text="- / -"
                 android:textColor="#9A93AD"
                 android:textSize="14sp" />
 
@@ -72,7 +85,8 @@
             android:layout_marginTop="10dp"
             android:ellipsize="end"
             android:gravity="center"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:minHeight="56dp"
             android:textColor="#22242A"
             android:textSize="23sp"
             android:textStyle="bold" />
@@ -80,8 +94,8 @@
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/artist"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_height="20dp"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
@@ -91,10 +105,10 @@
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/status"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_height="20dp"
+            android:layout_marginTop="4dp"
             android:gravity="center"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#7C5CFF"
             android:textSize="13sp"
             android:visibility="gone" />
@@ -103,11 +117,11 @@
         <LinearLayout
             android:id="@+id/coverActions"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
             android:orientation="horizontal"
-            android:visibility="gone">
+            android:visibility="invisible">
 
             <ImageButton
                 android:id="@+id/favoriteCover"
@@ -138,8 +152,8 @@
 
             <FrameLayout
                 android:id="@+id/turntable"
-                android:layout_width="330dp"
-                android:layout_height="330dp"
+                android:layout_width="340dp"
+                android:layout_height="340dp"
                 android:layout_gravity="center">
 
                 <View
@@ -151,8 +165,8 @@
 
                 <FrameLayout
                     android:id="@+id/disc"
-                    android:layout_width="300dp"
-                    android:layout_height="300dp"
+                    android:layout_width="320dp"
+                    android:layout_height="320dp"
                     android:layout_gravity="center">
 
                     <View
@@ -162,12 +176,18 @@
 
                     <com.google.android.material.imageview.ShapeableImageView
                         android:id="@+id/cover"
-                        android:layout_width="200dp"
-                        android:layout_height="200dp"
+                        android:layout_width="186dp"
+                        android:layout_height="186dp"
                         android:layout_gravity="center"
                         android:background="#3A3D45"
                         android:scaleType="centerCrop"
                         app:shapeAppearanceOverlay="@style/Vod.Circle" />
+
+                    <View
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/shape_music_vinyl_hole" />
                 </FrameLayout>
 
                 <!-- 唱机绿灯 -->
@@ -181,34 +201,35 @@
                     android:background="@drawable/shape_music_lamp"
                     android:visibility="gone" />
 
-                <!-- 白色唱臂：轴座在右上，播放时旋转落到唱片上 -->
+                <!-- 白色唱臂：支点固定右上角（中心距右/上各 30dp），针臂长 150dp。
+                     黑胶播放 +14°/暂停 -10°；唱机（唱片更小）播放 +16°/暂停 -4° 停靠机台内 -->
                 <FrameLayout
                     android:id="@+id/tonearm"
-                    android:layout_width="140dp"
-                    android:layout_height="210dp"
-                    android:layout_gravity="top|end"
-                    android:layout_marginTop="14dp"
-                    android:layout_marginEnd="10dp">
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent">
 
                     <View
                         android:layout_width="6dp"
-                        android:layout_height="158dp"
+                        android:layout_height="150dp"
                         android:layout_gravity="top|end"
-                        android:layout_marginTop="24dp"
-                        android:layout_marginEnd="20dp"
+                        android:layout_marginTop="30dp"
+                        android:layout_marginEnd="27dp"
                         android:background="@drawable/shape_music_tonearm_bar" />
 
                     <View
-                        android:layout_width="28dp"
-                        android:layout_height="40dp"
-                        android:layout_gravity="bottom|end"
-                        android:layout_marginEnd="9dp"
+                        android:layout_width="24dp"
+                        android:layout_height="36dp"
+                        android:layout_gravity="top|end"
+                        android:layout_marginTop="162dp"
+                        android:layout_marginEnd="18dp"
                         android:background="@drawable/shape_music_tonearm_head" />
 
                     <View
-                        android:layout_width="46dp"
-                        android:layout_height="46dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:layout_gravity="top|end"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginEnd="8dp"
                         android:background="@drawable/shape_music_tonearm_pivot"
                         android:elevation="3dp" />
                 </FrameLayout>
@@ -233,6 +254,17 @@
                 android:textSize="16sp"
                 android:visibility="gone" />
         </FrameLayout>
+
+        <!-- 当前歌词一行（固定高度，无歌词留白，三样式不跳动） -->
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/lyricLine"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:textColor="#8A84A0"
+            android:textSize="14sp" />
 
         <!-- 底部功能区（全屏封面样式时半透明毛玻璃层） -->
         <LinearLayout
@@ -440,10 +472,10 @@
 
                     <ProgressBar
                         android:id="@+id/playLoading"
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
                         android:layout_gravity="center"
-                        android:indeterminateTint="@android:color/white"
+                        android:indeterminateDrawable="@drawable/shape_music_loading"
                         android:visibility="gone" />
                 </FrameLayout>
 
@@ -480,7 +512,9 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp">
 
                 <com.google.android.material.textview.MaterialTextView
                     android:id="@+id/position"

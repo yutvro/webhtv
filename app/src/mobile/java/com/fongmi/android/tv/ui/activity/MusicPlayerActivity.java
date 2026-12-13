@@ -68,14 +68,18 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private ObjectAnimator rotation;
     private boolean lyricsVisible;
     private boolean seeking;
-    private boolean tonearmDown;
+    private Boolean tonearmDown;
     private boolean downloading;
     private int style;
     private String loadedTrackId = "";
     private String skipHandledTrackId = "";
     private String outroHandledTrackId = "";
     private String retriedTrackId = "";
+    private String failHandledTrackId = "";
+    private int consecutiveFailures;
+    private boolean failStopToastShown;
     private String lyricTrackId = "";
+    private List<MusicLyric> lyricItems;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -137,9 +141,21 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             lyricAdapter.refreshStyle();
             refreshProgress();
         }));
-        binding.play.setOnClickListener(view -> MusicPlayer.toggle());
-        binding.next.setOnClickListener(view -> MusicPlayer.next());
-        binding.previous.setOnClickListener(view -> MusicPlayer.previous());
+        binding.play.setOnClickListener(view -> {
+            resetFailureState();
+            // 失败停住后点播放要重新解析当前歌，普通 resume 在出错状态下无反应。
+            int index = MusicPlayer.index();
+            if (!TextUtils.isEmpty(MusicPlayer.error()) && index >= 0) MusicPlayer.playAt(index);
+            else MusicPlayer.toggle();
+        });
+        binding.next.setOnClickListener(view -> {
+            resetFailureState();
+            MusicPlayer.next();
+        });
+        binding.previous.setOnClickListener(view -> {
+            resetFailureState();
+            MusicPlayer.previous();
+        });
         binding.mode.setOnClickListener(view -> {
             MusicPlayer.Mode mode = MusicPlayer.cycleMode();
             Notify.show(mode.label);
@@ -197,17 +213,20 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.root.setBackgroundResource(turntable
                 ? R.drawable.shape_music_player_bg_white : R.drawable.shape_music_player_bg);
         binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.coverFull.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.coverBg.setAlpha(0.55f);
         binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
         binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.lamp.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.tonearm.setVisibility(cover ? View.GONE : View.VISIBLE);
-        setSize(binding.disc, turntable ? 252 : 300);
-        setSize(binding.cover, turntable ? 142 : 200);
+        setSize(binding.disc, turntable ? 268 : 320);
+        setSize(binding.cover, turntable ? 156 : 186);
         int titleColor = cover ? Color.WHITE : Color.parseColor("#22242A");
         int subColor = cover ? Color.parseColor("#D8D2E8") : Color.parseColor("#8A84A0");
         binding.title.setTextColor(titleColor);
         binding.artist.setTextColor(subColor);
+        binding.lyricLine.setTextColor(subColor);
         binding.queuePosition.setTextColor(subColor);
         binding.position.setTextColor(subColor);
         binding.duration.setTextColor(subColor);
@@ -223,8 +242,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.skip.setColorFilter(iconTint);
         binding.lyricStyle.setColorFilter(iconTint);
         // 全屏封面：底部毛玻璃层 + ♡/··· 圆形按钮，功能行收进 ··· 菜单，音质居中紫字。
-        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
-        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.INVISIBLE);
+        binding.functionRow.setVisibility(cover ? View.INVISIBLE : View.VISIBLE);
         binding.download.setVisibility(cover ? View.GONE : View.VISIBLE);
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_glass : 0);
         int panelPad = cover ? (int) (16 * getResources().getDisplayMetrics().density) : 0;
@@ -245,8 +264,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.quality.setStrokeColor(android.content.res.ColorStateList.valueOf(
                 cover ? Color.TRANSPARENT : Color.parseColor("#D5D0E4")));
         refreshQuality();
+        // 切样式后唱片尺寸变了，强制按新样式几何重摆唱针（播放落下/暂停停靠）。
+        tonearmDown = null;
+        updateTonearm(MusicPlayer.isPlaying());
         MusicTrack track = MusicPlayer.current();
-        if (cover && track != null) ImgUtil.load(track.name, track.cover, binding.coverBg);
+        if (cover && track != null) {
+            ImgUtil.load(track.name, track.effectiveCover(), binding.coverBg);
+            // vod=false 走 fitCenter 完整显示不裁切（ImgUtil 会改 scaleType）。
+            ImgUtil.load(track.name, track.effectiveCover(), binding.coverFull, false);
+            binding.coverFull.setVisibility(View.VISIBLE);
+        }
         updateRotation();
     }
 
@@ -263,7 +290,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         MusicTrack track = MusicPlayer.current();
         int total = MusicPlayer.queue().size();
         int index = MusicPlayer.index();
-        binding.queuePosition.setText((index >= 0 ? index + 1 : 0) + " / " + total);
+        binding.queuePosition.setText(total <= 0 ? "- / -"
+                : Math.min(Math.max(index + 1, 1), total) + " / " + total);
         if (track == null) {
             binding.title.setText("暂无播放歌曲");
             binding.artist.setText("");
@@ -278,16 +306,33 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             loadedTrackId = track.id;
             if (rotation != null) rotation.cancel();
             binding.disc.setRotation(0f);
-            ImgUtil.load(track.name, track.cover, binding.cover);
-            ImgUtil.load(track.name, track.cover, binding.coverBg);
+            ImgUtil.load(track.name, track.effectiveCover(), binding.cover);
+            ImgUtil.load(track.name, track.effectiveCover(), binding.coverBg);
+            ImgUtil.load(track.name, track.effectiveCover(), binding.coverFull, false);
+            binding.coverFull.setVisibility(style == STYLE_COVER ? View.VISIBLE : View.GONE);
             loadLyrics(track);
         }
-        binding.title.setText(track.name);
-        binding.artist.setText(track.subtitle());
+        // 歌名/歌手拆分：T4 标题常是「歌名 - 歌手」，拆开两行显示，不再一行截断。
+        String songName = track.name == null ? "" : track.name.trim();
+        String singer = track.singer == null ? "" : track.singer.trim();
+        int split = songName.lastIndexOf(" - ");
+        if (split > 0 && split + 3 < songName.length()) {
+            String tail = songName.substring(split + 3).trim();
+            if (singer.isEmpty() || tail.equals(singer)) {
+                songName = songName.substring(0, split).trim();
+                if (singer.isEmpty()) singer = tail;
+            }
+        }
+        binding.title.setText(songName);
+        String album = track.album == null ? "" : track.album.trim();
+        binding.artist.setText(album.isEmpty() || album.equals(singer) ? singer
+                : singer.isEmpty() ? album : singer + " · " + album);
+        if (MusicPlayer.isPlaying()) resetFailureState();
         boolean loading = MusicPlayer.isLoading();
         binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
         binding.play.setImageResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
         binding.play.setImageAlpha(loading ? 0 : 255);
+        binding.play.setEnabled(true);
         int favoriteIcon = MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
         binding.favorite.setImageResource(favoriteIcon);
         binding.favoriteCover.setImageResource(favoriteIcon);
@@ -297,25 +342,48 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         maybeRetry(track, error, loading);
         String status = loading ? "正在解析播放地址…" : error;
         binding.status.setText(status);
-        binding.status.setVisibility(TextUtils.isEmpty(status) ? View.GONE : View.VISIBLE);
+        binding.status.setVisibility(TextUtils.isEmpty(status) ? View.INVISIBLE : View.VISIBLE);
         refreshMode();
         refreshProgress();
         updateRotation();
     }
 
-    /** 播放失败先 toast 提示并自动重试一次，再失败才切下一首。 */
+    private void resetFailureState() {
+        consecutiveFailures = 0;
+        failStopToastShown = false;
+        failHandledTrackId = "";
+        retriedTrackId = "";
+    }
+
+    /**
+     * 播放失败先自动重试一次，再失败切下一首；连续失败 3 首停止自动切，
+     * 只弹一次提示，避免整列坏源无限循环刷 toast。手动播放/切歌或成功播放后计数清零。
+     */
     private void maybeRetry(MusicTrack track, String error, boolean loading) {
         if (track == null || loading || TextUtils.isEmpty(error)) return;
+        if (track.id.equals(failHandledTrackId)) return;
+        failHandledTrackId = track.id;
         if (!track.id.equals(retriedTrackId)) {
             retriedTrackId = track.id;
-            Notify.show("播放失败，正在重试...");
             int index = MusicPlayer.index();
             handler.postDelayed(() -> {
                 MusicTrack current = MusicPlayer.current();
-                if (current != null && current.id.equals(track.id) && index >= 0) MusicPlayer.playAt(index);
+                if (current != null && current.id.equals(track.id) && index >= 0) {
+                    failHandledTrackId = "";
+                    MusicPlayer.playAt(index);
+                }
             }, 900);
         } else {
             retriedTrackId = "";
+            consecutiveFailures++;
+            if (consecutiveFailures >= 3) {
+                if (!failStopToastShown) {
+                    failStopToastShown = true;
+                    Notify.show("播放失败，请换一首或切换数据源");
+                }
+                binding.play.setEnabled(true);
+                return;
+            }
             handler.postDelayed(() -> {
                 MusicTrack current = MusicPlayer.current();
                 if (current != null && current.id.equals(track.id)
@@ -334,9 +402,23 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         }
         binding.duration.setText(MusicTrackAdapter.format(duration));
         int line = lyricAdapter.updatePosition(position);
+        updateLyricLine(position);
         if (lyricsVisible && line >= 0) binding.lyrics.smoothScrollToPosition(line);
         handleSkipIntroOutro(position, duration);
         updateRotation();
+    }
+
+    /** 唱片下方当前歌词一行；无歌词留白（高度固定）。 */
+    private void updateLyricLine(long position) {
+        if (binding == null) return;
+        String text = "";
+        if (lyricItems != null) {
+            for (MusicLyric item : lyricItems) {
+                if (item.timeMs <= position) text = item.text == null ? "" : item.text;
+                else break;
+            }
+        }
+        if (!text.equals(binding.lyricLine.getText().toString())) binding.lyricLine.setText(text);
     }
 
     /** 跳过片头片尾：新歌自动跳片头，进片尾区间自动下一首（播放页存活期间生效）。 */
@@ -375,14 +457,22 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     /** 唱臂绕轴座旋转：播放时落到唱片上，暂停时抬起停靠右侧。 */
     private void updateTonearm(boolean playing) {
-        if (binding == null || tonearmDown == playing) return;
+        if (binding == null || (tonearmDown != null && tonearmDown == playing)) return;
         tonearmDown = playing;
         View arm = binding.tonearm;
         arm.post(() -> {
             float density = getResources().getDisplayMetrics().density;
-            arm.setPivotX(arm.getWidth() - 23 * density);
-            arm.setPivotY(23 * density);
-            arm.animate().rotation(playing ? -24f : 0f).setDuration(650).start();
+            // 支点在右上角（距右/上各 30dp），针头中心距支点 150dp，舞台 340dp、唱片中心 (170,170)。
+            // 黑胶：唱片 320dp（半径160）、封面半径93，播放 +14° 针头距中心约104dp 落在胶纹内，
+            //       暂停 -10° 距中心约166dp 停靠唱片外。
+            // 唱机：唱片 268dp（半径134）、封面半径78，播放 +16° 针头距中心约99dp 落在胶纹中段，
+            //       暂停 -4° 距中心约151dp 停靠唱片外但仍在方形机台内，不悬出机台右侧。
+            arm.setPivotX(arm.getWidth() - 30 * density);
+            arm.setPivotY(30 * density);
+            float angle = style == STYLE_TURNTABLE
+                    ? (playing ? 16f : -4f)
+                    : (playing ? 14f : -10f);
+            arm.animate().rotation(angle).setDuration(650).start();
         });
     }
 
@@ -612,6 +702,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void loadLyrics(MusicTrack track) {
         lyricTrackId = track.id;
+        lyricItems = null;
+        binding.lyricLine.setText("");
         lyricAdapter.setItems(null);
         if (lyricsVisible) toggleLyricsVisibilityOnly();
         // T4 站点歌曲没有歌词接口，直接显示暂无歌词，不报错。
@@ -621,6 +713,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 List<MusicLyric> lyrics = MusicPlatforms.api(track.source).lyrics(track.id);
                 App.post(() -> {
                     if (!track.id.equals(lyricTrackId)) return;
+                    lyricItems = lyrics;
                     lyricAdapter.setItems(lyrics);
                     if (lyricsVisible) toggleLyricsVisibilityOnly();
                     refreshProgress();
