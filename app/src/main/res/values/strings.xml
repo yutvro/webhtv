@@ -1603,4 +1603,5 @@
     <string name="download_play">播放</string>
     <string name="download_completed">完成</string>
     <string name="download_more">更多操作</string>
+    <string name="adult_blocked">Adult content blocked</string>
 </resources>

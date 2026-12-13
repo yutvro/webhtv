@@ -47,6 +47,14 @@ public class SiteApi {
         }
     }
 
+    private static boolean isBlocked(@NonNull Site site) {
+        return AdultFilter.isEnabled() && AdultFilter.isAdultSite(site);
+    }
+
+    private static Result blocked() {
+        return Result.error(ResUtil.getString(R.string.adult_blocked));
+    }
+
     private static boolean isSpider(@NonNull Site site) {
         return site.getType() == 3;
     }
@@ -57,6 +65,7 @@ public class SiteApi {
 
     @NonNull
     public static Result homeContent(@NonNull Site site) throws Exception {
+        if (isBlocked(site)) return blocked();
         if (isSpider(site)) {
             Spider spider = site.recent().spider();
             boolean crash = Prefers.getBoolean("crash");
@@ -85,7 +94,7 @@ public class SiteApi {
                 Result result = Result.fromType(site.getType(), homeContent);
                 fetchPic(site, result);
                 setTypes(site, result);
-                return result;
+                return AdultFilter.filter(result);
             }
         }
     }
@@ -94,6 +103,7 @@ public class SiteApi {
     @NonNull
     public static Result homeContentWithFallback() throws Exception {
         Site home = VodConfig.get().getHome();
+        if (isBlocked(home)) return blocked();
         Exception last = null;
         java.util.List<Site> candidates = new java.util.ArrayList<>();
         candidates.add(home);
@@ -122,6 +132,7 @@ public class SiteApi {
     public static Result categoryContent(@NonNull String key, @NonNull String tid, @NonNull String page, boolean filter, @NonNull HashMap<String, String> extend) throws Exception {
         SpiderDebug.log("category", "key=%s,tid=%s,page=%s,filter=%s,extend=%s", key, tid, page, filter, extend);
         Site site = VodConfig.get().getSite(key);
+        if (isBlocked(site)) return blocked();
         if (isSpider(site)) {
             String categoryContent = site.recent().spider().categoryContent(tid, page, filter, extend);
             SpiderDebug.log("category", categoryContent);
@@ -144,6 +155,7 @@ public class SiteApi {
         SpiderDebug.log("detail", "key=%s,id=%s", key, id);
         if (WebHomeInlineVodStore.KEY.equals(key)) return WebHomeInlineVodStore.detail(id);
         Site site = VodConfig.get().getSite(key);
+        if (isBlocked(site)) return blocked();
         if (site.isEmpty() && PUSH.equals(key)) {
             Vod vod = new Vod();
             vod.setId(id);
@@ -226,6 +238,7 @@ public class SiteApi {
     @NonNull
     public static Result searchContent(@NonNull Site site, @NonNull String keyword, boolean quick, @NonNull String page) throws Exception {
         SpiderDebug.log("search", "site=%s,keyword=%s,quick=%s,page=%s", site.getName(), keyword, quick, page);
+        if (isBlocked(site)) return blocked();
         boolean hasPage = !page.equals("1");
         if (isSpider(site)) {
             String searchContent = hasPage ? site.spider().searchContent(keyword, quick, page) : site.spider().searchContent(keyword, quick);
@@ -251,6 +264,7 @@ public class SiteApi {
     public static Result action(@NonNull String key, @NonNull String action) throws Exception {
         Site site = VodConfig.get().getSite(key);
         SpiderDebug.log("action", "key=%s,action=%s", key, action);
+        if (isBlocked(site)) return blocked();
         if (site.getType() == 3) return AdultFilter.filter(Result.fromJson(site.recent().spider().action(action)));
         if (site.getType() == 4) return AdultFilter.filter(Result.fromJson(OkHttp.string(action)));
         return Result.empty();

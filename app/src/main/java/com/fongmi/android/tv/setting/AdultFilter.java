@@ -1,6 +1,9 @@
 package com.fongmi.android.tv.setting;
 
+import com.fongmi.android.tv.bean.Channel;
 import com.fongmi.android.tv.bean.Class;
+import com.fongmi.android.tv.bean.Group;
+import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Flag;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
@@ -12,8 +15,8 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * 屏蔽成人内容：设置开关开启后，按关键词隐藏成人源/分类/线路/影片。
- * 关键词只用明确词组，不用「性」「裸」等单字，避免误杀正常影视。
+ * 屏蔽成人内容：设置开关开启后，按关键词隐藏成人源/分类/线路/影片/直播频道。
+ * 最严模式（电视有未成年观看）：单字与泛词一律屏蔽，宁可误杀。
  */
 public class AdultFilter {
 
@@ -29,13 +32,68 @@ public class AdultFilter {
             "黄片", "黄站", "黄色视频", "激情视频", "激情电影", "激情直播",
             "制服诱惑", "人妻", "熟女", "萝莉", "巨乳", "爆乳", "美乳",
             "av女优", "女优", "男优", "av专区", "av视频", "av电影",
+            // 成人站名/域名与常见成人词（截图 spankbang.py、8X8X.py 等）
+            "草榴", "色花堂", "麻豆", "探花", "情趣", "黑丝", "绿帽", "大洋马", "闺蜜玩",
+            "spankbang", "8x8x", "brazzers", "hustler", "penthouse", "dorcel",
+            "pornhub", "xvideos", "xnxx", "onlyfans", "chaturbate", "youporn", "redtube", "91porn",
+            // 扩充：常见成人站/品牌/域名
+            "xhamster", "spankwire", "tube8", "youjizz", "beeg", "motherless", "eporner",
+            "hqporner", "txxx", "porntrex", "pornone", "porn300", "porndoe", "pornktube",
+            "faphouse", "fapvid", "fapnado", "javhd", "javbus", "javdb", "javlibrary",
+            "missav", "jable", "netflav", "supjav", "fc2", "caribbeancom", "1pondo",
+            "heyzo", "tokyohot", "sod", "moodyz", "ideapocket", "attackers", "dasdas",
+            "brazzers", "bangbros", "realitykings", "naughtyamerica", "digitalplayground",
+            "evilangel", "kink", "twistys", "playboy", "penthouse", "hustler", "dorcel",
+            "marc dorcel", "privatetv", "faptv", "frenchlover", "o-la-la",
+            "vivid", "wicked", "new sensations", "adulttime", "bellesa", "eroticax",
+            "mofos", "teamskeet", "nubilefilms", "vixen", "blacked", "tushy", "deeper",
+            "slayed", "milfy", "letsdoeit", "dorcelvision", "anal", "fap", "spank",
+            "cam4", "myfreecams", "stripchat", "livejasmin", "bongacams", "camsoda",
+            "fansly", "manyvids", "clips4sale", "iwantclips", "loyalfans",
+            // 中文成人站名/黑话
+            "草榴", "色花堂", "麻豆", "探花", "情趣", "黑丝", "绿帽", "大洋马", "闺蜜玩",
+            "91视频", "91porn", "91大神", "国产91", "香蕉视频", "榴莲视频", "蜜桃视频",
+            "茄子视频", "丝瓜视频", "南瓜视频", "红杏", "杏吧", "性吧", "色吧", "av天堂",
+            "天堂网", "色猫", "猫色", "夜色", "午夜", "深夜", "福利姬", "福利社", "福利堂",
+            "狼友", "老司机", "车牌", "bt天堂", "电影天堂成人",
+            "亚洲色", "欧美色", "日韩色", "国产色", "自拍偷拍", "偷拍", "厕拍", "更衣室偷拍",
+            "酒店偷拍", "针孔", "迷奸", "强奸", "轮奸", "乱伦", "母子", "父女", "兄妹",
+            "姐弟", "师生", "女教师", "女学生", "校花", "空姐", "护士", "女仆", "兔女郎",
+            "cosplay成人", "角色扮演成人", "制服", "丝袜", "高跟", "内衣", "比基尼美女",
+            "美女直播", "秀场直播", "裸播", "脱衣", "脱光", "一丝不挂", "春光", "走光",
+            // 成人分类/标题词
+            "动漫成人", "卡通成人", "里番", "里番剧", "h漫", "h动画",
+            "成人分类", "成人频道", "成人专区", "成人区", "色区", "黄区", "18区", "禁区视频",
+            "无码区", "有码区", "国产区", "自拍区", "偷拍区", "直播区成人", "主播区",
+            "颜值美女", "美女视频", "性感", "诱惑", "挑逗", "撩人", "酥胸", "翘臀", "美臀",
+            "大胸", "丰胸", "胸部", "乳房", "乳头", "阴部", "下体", "私处", "私密", "床上",
+            "床戏", "激情戏", "亲热", "缠绵", "云雨", "翻云覆雨", "鱼水之欢", "巫山",
+            "情欲", "欲望", "欲火", "发情", "春情", "春色", "春宫", "房事", "同房",
+            "开房", "约会开房", "一夜情", "婚外情", "出轨", "偷情", "小三", "情妇",
+            "包养", "援交", "卖淫", "嫖娼", "鸡店", "夜总会", "ktv公主", "陪酒", "陪睡",
+            "按摩店", "足浴", "洗浴中心", "桑拿", "大保健", "保健按摩", "精油按摩",
+            "电动马达", "按摩棒", "跳蛋", "飞机杯", "充气娃娃", "情趣用品", "情趣内衣",
+            "调教", "捆绑", "鞭打", "滴蜡", "奴隶", "女王", "女奴",
+            "露出", "野外露出", "公共露出", "人前", "羞耻", "凌辱", "羞辱", "侵犯",
+            "猥亵", "非礼", "骚扰", "性骚扰", "性侵", "强迫", "胁迫",
             // 英文明确词（子串匹配，av/jav/r18 等短词走下面的整词正则）
+
+            // 最严模式：单字/泛词一律屏蔽，宁可误杀
+            "性", "裸", "欲", "美女", "福利", "丝袜", "内衣", "泳装", "比基尼",
+            "直播秀", "秀场", "夜店", "酒吧", "按摩", "足疗", "会所", "主播", "网红",
+            "私房", "写真", "模特", "诱惑", "撩", "骚", "浪", "床", "睡", "抱", "吻",
+            "爱爱", "啪", "撸", "射", "潮", "湿", "硬", "挺", "翘", "臀", "胸", "乳", "奶",
+            "腿玩", "玉足", "高跟", "制服", "护士", "空姐", "学生妹", "少妇", "熟女",
+            "人妻", "御姐", "萝莉", "少女", "妹子", "小姐姐", "情色", "色", "黄",
+            "hot", "babe", "girl", "live show", "liveshow", "sexy", "nude", "naked",
+            "boobs", "tits", "ass", "pussy", "dick", "cock", "cum", "fuck", "bitch",
+            "milf", "teen", "young girl", "asian girl", "camgirl", "webcam",
             "porn", "hentai", "uncensored", "erotic", "xxx", "sexvideo", "adultvideo", "adultzone"
     };
 
     // 英文短词整词匹配，避免 av 误杀 avatar、sex 误杀 Middlesex 等
     private static final Pattern WORD = Pattern.compile(
-            "(?i)(?<![a-z0-9])(av|jav|r18|r-18|18\\+|nsfw|adult|sex)(?![a-z0-9])");
+            "(?i)(?<![a-z0-9])(av|jav|r18|r-18|18\\+|nsfw|adult|sex|hot|babe|girl|sexy|nude|teen|milf|ass|cum)(?![a-z0-9])");
 
     public static boolean isEnabled() {
         return Setting.isBlockAdult();
@@ -53,7 +111,7 @@ public class AdultFilter {
     }
 
     public static boolean isAdultSite(Site site) {
-        return site != null && matches(site.getName(), site.getKey());
+        return site != null && matches(site.getName(), site.getKey(), site.getApi(), site.getExt());
     }
 
     public static List<Site> filterSites(List<Site> sites) {
@@ -93,5 +151,24 @@ public class AdultFilter {
             if (flag != null && !matches(flag.getShow(), flag.getFlag())) flags.add(flag);
         }
         vod.setFlags(flags);
+    }
+
+    /** 最严过滤直播：成人分组整组隐藏，组内成人频道隐藏。 */
+    public static void filterLive(Live live) {
+        if (!isEnabled() || live == null) return;
+        List<Group> groups = new ArrayList<>();
+        for (Group group : live.getGroups()) {
+            if (group == null || matches(group.getName())) continue;
+            List<Channel> channels = new ArrayList<>();
+            for (Channel channel : group.getChannel()) {
+                if (channel != null && !matches(channel.getName(), channel.getShow(), channel.getTvgName())) channels.add(channel);
+            }
+            if (!channels.isEmpty()) {
+                group.setChannel(channels);
+                groups.add(group);
+            }
+        }
+        live.getGroups().clear();
+        live.getGroups().addAll(groups);
     }
 }

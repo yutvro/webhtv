@@ -1522,4 +1522,5 @@
 
     <string name="player_audio_badge_queue">佇列</string>
     <string name="player_audio_repeat">循環</string>
+    <string name="adult_blocked">已屏蔽成人內容</string>
 </resources>

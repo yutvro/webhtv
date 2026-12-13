@@ -294,6 +294,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private void setViewModel() {
         mViewModel = new ViewModelProvider(this).get(SiteViewModel.class);
         mViewModel.getResult().observe(this, result -> {
+            if (result != null && result.hasMsg()) Notify.show(result.getMsg());
             boolean categoryResult = isHomeCategoryResult(result);
             mAdapter.remove("progress");
             if (!categoryResult) {
