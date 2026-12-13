@@ -89,6 +89,34 @@ public class SiteApi {
         }
     }
 
+    // 首页站失败/空结果自动换下一个站，避免首站（如豆瓣）失效整页空白
+    @NonNull
+    public static Result homeContentWithFallback() throws Exception {
+        Site home = VodConfig.get().getHome();
+        Exception last = null;
+        java.util.List<Site> candidates = new java.util.ArrayList<>();
+        candidates.add(home);
+        for (Site site : VodConfig.get().getSites()) {
+            if (candidates.size() >= 6) break;
+            if (!site.getKey().equals(home.getKey()) && site.getType() != 4) candidates.add(site);
+        }
+        for (Site site : candidates) {
+            try {
+                Result result = homeContent(site);
+                if (!result.getTypes().isEmpty() || !result.getList().isEmpty()) {
+                    if (!site.getKey().equals(home.getKey())) VodConfig.get().setHome(site);
+                    return result;
+                }
+                SpiderDebug.log("home", "empty site=%s try next", site.getKey());
+            } catch (Exception e) {
+                last = e;
+                SpiderDebug.log("home", "failed site=%s error=%s try next", site.getKey(), e.getMessage());
+            }
+        }
+        if (last != null) throw last;
+        return new Result();
+    }
+
     @NonNull
     public static Result categoryContent(@NonNull String key, @NonNull String tid, @NonNull String page, boolean filter, @NonNull HashMap<String, String> extend) throws Exception {
         SpiderDebug.log("category", "key=%s,tid=%s,page=%s,filter=%s,extend=%s", key, tid, page, filter, extend);

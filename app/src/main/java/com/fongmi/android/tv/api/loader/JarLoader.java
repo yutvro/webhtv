@@ -68,7 +68,7 @@ public class JarLoader {
             SpiderDebug.log("jar-loader", "load skip missing key=%s file=%s", key, file);
             return;
         }
-        if (!file.setReadOnly()) {
+        if (!file.setReadOnly() && file.canWrite()) {
             SpiderDebug.log("jar-loader", "load skip readonly failed key=%s file=%s size=%s", key, file.getAbsolutePath(), file.length());
             return;
         }
@@ -172,7 +172,9 @@ public class JarLoader {
             if (!md5.isEmpty() && Util.equals(jar, md5)) {
                 load(key, Path.jar(jar));
             } else if (jar.startsWith("http")) {
-                load(key, Download.create(jar, Path.jar(jar)).get());
+                File target = Path.jar(jar);
+                if (target.exists()) { target.setWritable(true); target.delete(); }
+                load(key, Download.create(jar, target).get());
             } else if (jar.startsWith("file")) {
                 load(key, Path.local(jar));
             }
