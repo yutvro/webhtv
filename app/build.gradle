@@ -40,7 +40,7 @@ android {
         targetSdk libs.versions.targetSdk.get().toInteger()
         // 浮光掠影自有版本：v1.0.0 + 构建日期，versionCode 用日期保证可覆盖升级
         versionCode new Date().format('yyyyMMdd', TimeZone.getTimeZone('Asia/Shanghai')).toInteger()
-        versionName "1.0.0-" + new Date().format('yyyyMMdd', TimeZone.getTimeZone('Asia/Shanghai'))
+        versionName "1.0.0-" + new Date().format('yyyyMMddHHmm', TimeZone.getTimeZone('Asia/Shanghai'))
         buildConfigField "String", "BUILD_TIME", "\"${buildTime}\""
         buildConfigField "String", "BUILD_TAG", "\"${releaseTag}\""
         buildConfigField "String", "GIT_REVISION", "\"${gitRevision}\""
