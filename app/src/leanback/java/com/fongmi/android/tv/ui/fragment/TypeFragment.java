@@ -36,6 +36,7 @@ import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.presenter.FilterPresenter;
 import com.fongmi.android.tv.ui.presenter.VodPresenter;
 import com.fongmi.android.tv.utils.Notify;
@@ -57,6 +58,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     private List<Filter> mFilters;
     private boolean headerVisible;
     private boolean filterVisible;
+    private BlacklistMultiSelect mMultiSelect;
 
     public static TypeFragment newInstance(String key, String typeId, Style style, HashMap<String, String> extend, boolean folder) {
         Bundle args = new Bundle();
@@ -252,6 +254,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     @Override
     public void onItemClick(Vod item) {
+        if (BlacklistMultiSelect.isActive()) return;
         if (item.isAction()) {
             mViewModel.action(getKey(), item.getAction());
         } else if (item.isFolder()) {
@@ -266,11 +269,15 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     @Override
     public boolean onLongClick(Vod item) {
         if (item.isAction() || item.isFolder()) return false;
+        if (mMultiSelect == null) mMultiSelect = new BlacklistMultiSelect(requireActivity(), () -> mAdapter, () -> {
+            if (mLast != null && mLast.size() == 0) mLast = null;
+            mBinding.recycler.requestFocus();
+        });
         BlacklistDialog.showMenu(requireActivity(), item, () -> {
             BlacklistDialog.purgeBlocked(mAdapter);
             if (mLast != null && mLast.size() == 0) mLast = null;
             mBinding.recycler.requestFocus();
-        });
+        }, () -> mMultiSelect.start(item));
         return true;
     }
 
@@ -290,6 +297,12 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
             else mBinding.recycler.hideHeader();
             mBinding.recycler.requestFocus();
         }
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (mMultiSelect != null) mMultiSelect.destroy();
+        super.onDestroyView();
     }
 
     public boolean requestContentFocus() {

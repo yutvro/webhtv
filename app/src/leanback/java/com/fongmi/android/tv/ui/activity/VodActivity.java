@@ -23,6 +23,7 @@ import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.databinding.ActivityVodBinding;
 import com.fongmi.android.tv.event.RefreshEvent;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.adapter.TypeAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.fragment.FolderFragment;
@@ -172,6 +173,7 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (BlacklistMultiSelect.handleKey(event)) return true;
         if (KeyUtil.isMenuKey(event)) updateFilter();
         if (KeyUtil.isActionDown(event) && KeyUtil.isDownKey(event) && mBinding.recycler.hasFocus()) return requestContentFocus();
         return super.dispatchKeyEvent(event);

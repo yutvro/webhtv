@@ -29,6 +29,7 @@ import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.presenter.VodPresenter;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.google.common.collect.Lists;
@@ -47,6 +48,7 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
     private String mKeyword;
     private int mColumn;
     private int[] mSpec;
+    private BlacklistMultiSelect mMultiSelect;
 
     public static CollectFragment newInstance(String keyword, Collect collect) {
         Bundle args = new Bundle();
@@ -131,6 +133,7 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
 
     @Override
     public void onItemClick(Vod item) {
+        if (BlacklistMultiSelect.isActive()) return;
         requireActivity().setResult(Activity.RESULT_OK);
         if (item.isFolder()) VodActivity.start(requireActivity(), item.getSiteKey(), Result.folder(item));
         else VideoActivity.collect(requireActivity(), item.getSiteKey(), item.getId(), item.getName(), item.getPic());
@@ -139,11 +142,15 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
     @Override
     public boolean onLongClick(Vod item) {
         if (item.isAction() || item.isFolder()) return false;
+        if (mMultiSelect == null) mMultiSelect = new BlacklistMultiSelect(requireActivity(), () -> mAdapter, () -> {
+            if (mLast != null && mLast.size() == 0) mLast = null;
+            mBinding.recycler.requestFocus();
+        });
         BlacklistDialog.showMenu(requireActivity(), item, () -> {
             BlacklistDialog.purgeBlocked(mAdapter);
             if (mLast != null && mLast.size() == 0) mLast = null;
             mBinding.recycler.requestFocus();
-        });
+        }, () -> mMultiSelect.start(item));
         return true;
     }
 
@@ -152,6 +159,12 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
         if (mCollect == null || "all".equals(mCollect.getSite().getKey())) return false;
         mViewModel.searchContent(mCollect.getSite(), getKeyword(), false, page);
         return true;
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (mMultiSelect != null) mMultiSelect.destroy();
+        super.onDestroyView();
     }
 
     @Override

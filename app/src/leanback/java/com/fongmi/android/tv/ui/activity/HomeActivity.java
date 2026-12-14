@@ -59,6 +59,7 @@ import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.custom.CustomTitleView;
 import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.dialog.ExitConfirmDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.presenter.FuncPresenter;
@@ -619,6 +620,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void onItemClick(Vod item) {
+        if (BlacklistMultiSelect.isActive()) return;
         if (item.isAction()) mViewModel.action(getHome().getKey(), item.getAction());
         else if (getHome().isIndex()) CollectActivity.start(this, item.getName());
         else VideoActivity.start(this, getHome().getKey(), item.getId(), item.getName(), item.getPic());
@@ -630,7 +632,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         BlacklistDialog.showMenu(this, item, () -> {
             BlacklistDialog.purgeBlocked(mAdapter);
             mBinding.recycler.requestFocus();
-        });
+        }, () -> new BlacklistMultiSelect(this, () -> mAdapter, () -> mBinding.recycler.requestFocus()).start(item));
         return true;
     }
 
@@ -713,6 +715,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (BlacklistMultiSelect.handleKey(event)) return true;
         if (KeyUtil.isMenuKey(event)) {
             showDialog();
             return true;
@@ -811,6 +814,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void onDestroy() {
+        BlacklistMultiSelect.destroyActive();
         if (mWeb != null) mWeb.destroy();
         DLNARendererService.stop(this);
         LiveConfig.get().clear();

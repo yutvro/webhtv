@@ -26,6 +26,7 @@ import com.fongmi.android.tv.databinding.ActivityCollectBinding;
 import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.SiteHealthStore;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.adapter.CollectAdapter;
 import com.fongmi.android.tv.ui.adapter.SearchAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -393,6 +394,12 @@ public class CollectActivity extends BaseActivity implements CollectAdapter.OnCl
         super.onResume();
         mLeavingForPlayback = false;
         if (canLoadImage()) Glide.with(this).resumeRequests();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (BlacklistMultiSelect.handleKey(event)) return true;
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

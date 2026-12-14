@@ -27,8 +27,14 @@ public class BlacklistDialog {
      * 长按影片弹菜单。onBlocked 在加入黑名单后回调，调用方据此刷新/移除列表项。
      */
     public static void showMenu(Activity activity, Vod item, Runnable onBlocked) {
+        showMenu(activity, item, onBlocked, null);
+    }
+
+    public static void showMenu(Activity activity, Vod item, Runnable onBlocked, Runnable onMultiSelect) {
         if (activity == null || item == null) return;
-        String[] options = new String[]{"加入黑名单", "搜索同名"};
+        String[] options = onMultiSelect == null
+                ? new String[]{"加入黑名单", "搜索同名"}
+                : new String[]{"加入黑名单", "多选", "搜索同名"};
         new MaterialAlertDialogBuilder(activity)
                 .setTitle(item.getName())
                 .setItems(options, (dialog, which) -> {
@@ -36,6 +42,8 @@ public class BlacklistDialog {
                         boolean added = Blacklist.add(item);
                         Notify.show((added ? "已加入黑名单：" : "已在黑名单中：") + item.getName());
                         if (onBlocked != null) onBlocked.run();
+                    } else if (onMultiSelect != null && which == 1) {
+                        onMultiSelect.run();
                     } else {
                         CollectActivity.start(activity, item.getName());
                     }
