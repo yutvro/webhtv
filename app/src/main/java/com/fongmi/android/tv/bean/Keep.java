@@ -10,6 +10,7 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.impl.Diffable;
 import com.fongmi.android.tv.setting.AdultFilter;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
 
@@ -69,7 +70,22 @@ public class Keep implements Diffable<Keep> {
     }
 
     public static List<Keep> getVod() {
-        return AdultFilter.filterKeep(AppDatabase.get().getKeepDao().getVod());
+        List<Keep> items = AdultFilter.filterKeep(AppDatabase.get().getKeepDao().getVod());
+        if (items == null || Blacklist.count() == 0) return items;
+        List<Keep> kept = new java.util.ArrayList<>();
+        for (Keep item : items) {
+            if (item == null) continue;
+            String siteKey = "";
+            String vodId = "";
+            try {
+                siteKey = item.getSiteKey();
+                vodId = item.getVodId();
+            } catch (Exception ignored) {
+                // key 不是 siteKey+分隔符+vodId 形式时只按片名匹配。
+            }
+            if (!Blacklist.isBlocked(siteKey, vodId, item.getVodName())) kept.add(item);
+        }
+        return kept;
     }
 
     public static List<Keep> getLive() {

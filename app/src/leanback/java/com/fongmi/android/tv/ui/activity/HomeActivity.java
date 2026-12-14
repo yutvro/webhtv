@@ -58,6 +58,7 @@ import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.custom.CustomTitleView;
+import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
 import com.fongmi.android.tv.ui.dialog.ExitConfirmDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.presenter.FuncPresenter;
@@ -626,7 +627,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     public boolean onLongClick(Vod item) {
         if (item.isAction()) return false;
-        CollectActivity.start(this, item.getName());
+        BlacklistDialog.showMenu(this, item, () -> {
+            BlacklistDialog.purgeBlocked(mAdapter);
+            mBinding.recycler.requestFocus();
+        });
         return true;
     }
 

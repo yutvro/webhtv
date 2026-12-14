@@ -29,7 +29,51 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
     public interface OnClickListener {
 
         void onItemClick(Vod item);
+
+        default boolean onLongClick(Vod item) {
+            return false;
+        }
     }
+
+    private final java.util.Set<Vod> selected = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private boolean multiMode;
+
+    public boolean isMultiMode() {
+        return multiMode;
+    }
+
+    public void setMultiMode(boolean multiMode) {
+        if (this.multiMode == multiMode) return;
+        this.multiMode = multiMode;
+        if (!multiMode) selected.clear();
+        notifyDataSetChanged();
+    }
+
+    public boolean isSelected(Vod item) {
+        return selected.contains(item);
+    }
+
+    public int getSelectedCount() {
+        return selected.size();
+    }
+
+    public java.util.List<Vod> getSelected() {
+        return new java.util.ArrayList<>(selected);
+    }
+
+    public boolean toggleSelected(Vod item) {
+        boolean now = !selected.remove(item);
+        if (now) selected.add(item);
+        java.util.List<Vod> items = getItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i) == item) {
+                notifyItemChanged(i);
+                break;
+            }
+        }
+        return now;
+    }
+
 
     public void setGrid(boolean grid, int[] size) {
         this.grid = grid;
@@ -51,6 +95,9 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
         Vod item = getItem(position);
+        boolean checked = selected.contains(item);
+        holder.itemView.setSelected(checked);
+        holder.itemView.setAlpha(checked ? 0.4f : 1f);
         if (holder instanceof GridHolder gridHolder) {
             gridHolder.initView(item);
             return;
@@ -61,6 +108,8 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
 
     @Override
     public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
+        holder.itemView.setAlpha(1f);
+        holder.itemView.setSelected(false);
         if (holder instanceof GridHolder gridHolder) {
             Glide.with(gridHolder.binding.image).clear(gridHolder.binding.image);
             gridHolder.setMarquee(false);
@@ -91,6 +140,7 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
             binding.site.setVisibility(item.getSiteVisible());
             binding.remark.setVisibility(item.getRemarkVisible());
             binding.getRoot().setOnClickListener(v -> listener.onItemClick(item));
+            binding.getRoot().setOnLongClickListener(v -> listener.onLongClick(item));
             ImgUtil.load(item.getName(), item.getPic(), binding.image);
         }
 
@@ -129,6 +179,7 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
             binding.name.setVisibility(item.getNameVisible());
             binding.remark.setVisibility(item.getRemarkVisible());
             binding.getRoot().setOnClickListener(v -> listener.onItemClick(item));
+            binding.getRoot().setOnLongClickListener(v -> listener.onLongClick(item));
             ImgUtil.load(item.getName(), item.getPic(), binding.image);
         }
 

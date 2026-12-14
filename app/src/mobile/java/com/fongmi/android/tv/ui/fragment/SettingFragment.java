@@ -24,6 +24,7 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.impl.LiveListener;
 import com.fongmi.android.tv.impl.SiteListener;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
 import com.fongmi.android.tv.ui.base.BaseFragment;
@@ -41,6 +42,7 @@ import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.github.catvod.bean.Doh;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.github.catvod.net.OkHttp;
 
 import org.greenrobot.eventbus.EventBus;
@@ -93,6 +95,11 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.versionText.setText(AppVersion.fullName());
         setOtherText();
         setCacheText();
+        setBlacklistText();
+    }
+
+    private void setBlacklistText() {
+        mBinding.blacklistText.setText(Blacklist.count() + " 条");
     }
 
     private void setOtherText() {
@@ -131,6 +138,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.wall.setOnLongClickListener(this::onWallEdit);
         mBinding.incognito.setOnClickListener(this::setIncognito);
         mBinding.blockAdult.setOnClickListener(this::setBlockAdult);
+        mBinding.blacklist.setOnClickListener(this::onBlacklist);
         mBinding.vodHistory.setOnClickListener(this::onVodHistory);
         mBinding.liveHistory.setOnClickListener(this::onLiveHistory);
         mBinding.wallDefault.setOnClickListener(this::setWallDefault);
@@ -297,6 +305,39 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.blockAdultText.setText(getSwitch(Setting.isBlockAdult()));
     }
 
+    private void onBlacklist(View view) {
+        showBlacklist();
+    }
+
+    private void showBlacklist() {
+        List<Blacklist.Entry> entries = Blacklist.all();
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog)
+                .setTitle("黑名单管理")
+                .setNegativeButton("关闭", null);
+        if (entries.isEmpty()) {
+            builder.setMessage("黑名单为空");
+        } else {
+            CharSequence[] items = new CharSequence[entries.size()];
+            for (int i = 0; i < entries.size(); i++) {
+                Blacklist.Entry entry = entries.get(i);
+                String site = entry.getSiteName();
+                items[i] = site == null || site.isEmpty() ? entry.getName() : entry.getName() + " · " + site;
+            }
+            builder.setItems(items, (dialog, which) -> {
+                Blacklist.remove(entries.get(which));
+                setBlacklistText();
+                Notify.show("已移出黑名单");
+                showBlacklist();
+            });
+            builder.setPositiveButton("清空全部", (dialog, which) -> {
+                Blacklist.clear();
+                setBlacklistText();
+                Notify.show("黑名单已清空");
+            });
+        }
+        builder.show();
+    }
+
     private void setDoh(View view) {
         ChoiceDialog.showSingle(this, R.string.setting_doh, getDohList(), getDohIndex(), which -> {
             setDoh(VodConfig.get().getDoh().get(which));
@@ -378,6 +419,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     public void onHiddenChanged(boolean hidden) {
         if (hidden) return;
         setCacheText();
+        setBlacklistText();
     }
 
     @Override

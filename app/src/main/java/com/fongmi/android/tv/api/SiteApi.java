@@ -14,6 +14,7 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.setting.AdultFilter;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
@@ -78,7 +79,7 @@ public class SiteApi {
             List<Vod> list = Result.fromJson(video).getList();
             if (!list.isEmpty()) result.setList(list);
             setTypes(site, result);
-            return AdultFilter.filter(result);
+            return Blacklist.filter(AdultFilter.filter(result), site.getKey());
         } else if (site.getType() == 4) {
             ArrayMap<String, String> params = new ArrayMap<>();
             params.put("filter", "true");
@@ -86,7 +87,7 @@ public class SiteApi {
             SpiderDebug.log("home", homeContent);
             Result result = Result.fromJson(homeContent);
             setTypes(site, result);
-            return AdultFilter.filter(result);
+            return Blacklist.filter(AdultFilter.filter(result), site.getKey());
         } else {
             try (Response response = OkHttp.newCall(site.getApi(), site.getHeader()).execute()) {
                 String homeContent = response.body().string();
@@ -94,7 +95,7 @@ public class SiteApi {
                 Result result = Result.fromType(site.getType(), homeContent);
                 fetchPic(site, result);
                 setTypes(site, result);
-                return AdultFilter.filter(result);
+                return Blacklist.filter(AdultFilter.filter(result), site.getKey());
             }
         }
     }
@@ -136,7 +137,7 @@ public class SiteApi {
         if (isSpider(site)) {
             String categoryContent = site.recent().spider().categoryContent(tid, page, filter, extend);
             SpiderDebug.log("category", categoryContent);
-            return AdultFilter.filter(Result.fromJson(categoryContent));
+            return Blacklist.filter(AdultFilter.filter(Result.fromJson(categoryContent)), site.getKey());
         } else {
             ArrayMap<String, String> params = new ArrayMap<>();
             if (site.getType() == 1 && !extend.isEmpty()) params.put("f", App.gson().toJson(extend));
@@ -146,16 +147,23 @@ public class SiteApi {
             params.put("pg", page);
             String categoryContent = call(site, params);
             SpiderDebug.log("category", categoryContent);
-            return AdultFilter.filter(Result.fromType(site.getType(), categoryContent));
+            return Blacklist.filter(AdultFilter.filter(Result.fromType(site.getType(), categoryContent)), site.getKey());
         }
     }
 
     @NonNull
     public static Result detailContent(@NonNull String key, @NonNull String id) throws Exception {
         SpiderDebug.log("detail", "key=%s,id=%s", key, id);
-        if (WebHomeInlineVodStore.KEY.equals(key)) return WebHomeInlineVodStore.detail(id);
+        if (WebHomeInlineVodStore.KEY.equals(key)) {
+            Result result = WebHomeInlineVodStore.detail(id);
+            Vod vod = result.getVod();
+            if (Blacklist.isBlocked(key, vod.getId(), vod.getName())) return Result.error(Blacklist.MSG);
+            return Blacklist.filter(result, key);
+        }
         Site site = VodConfig.get().getSite(key);
         if (isBlocked(site)) return blocked();
+        // 黑名单同站同 id：打开详情前直接拦截，不发请求。片名跨站命中在拿到详情后再拦（见下）。
+        if (Blacklist.isBlocked(key, id, "")) return Result.error(Blacklist.MSG);
         if (site.isEmpty() && PUSH.equals(key)) {
             Vod vod = new Vod();
             vod.setId(id);
@@ -169,8 +177,9 @@ public class SiteApi {
             String detailContent = site.recent().spider().detailContent(Arrays.asList(id));
             SpiderDebug.log("detail", detailContent);
             Result result = Result.fromJson(detailContent);
+            if (Blacklist.isBlocked(key, result.getVod().getId(), result.getVod().getName())) return Result.error(Blacklist.MSG);
             Source.get().parse(result.getVod().setFlags());
-            return AdultFilter.filter(result);
+            return Blacklist.filter(AdultFilter.filter(result), site.getKey());
         } else {
             ArrayMap<String, String> params = new ArrayMap<>();
             params.put("ac", ac(site.getType()));
@@ -178,8 +187,9 @@ public class SiteApi {
             String detailContent = call(site, params);
             SpiderDebug.log("detail", detailContent);
             Result result = Result.fromType(site.getType(), detailContent);
+            if (Blacklist.isBlocked(key, result.getVod().getId(), result.getVod().getName())) return Result.error(Blacklist.MSG);
             Source.get().parse(result.getVod().setFlags());
-            return AdultFilter.filter(result);
+            return Blacklist.filter(AdultFilter.filter(result), site.getKey());
         }
     }
 
@@ -243,7 +253,7 @@ public class SiteApi {
         if (isSpider(site)) {
             String searchContent = hasPage ? site.spider().searchContent(keyword, quick, page) : site.spider().searchContent(keyword, quick);
             SpiderDebug.log("search", searchContent);
-            Result result = AdultFilter.filter(Result.fromJson(searchContent));
+            Result result = Blacklist.filter(AdultFilter.filter(Result.fromJson(searchContent)), site.getKey());
             for (Vod vod : result.getList()) vod.setSite(site);
             return result;
         } else {
@@ -254,7 +264,7 @@ public class SiteApi {
             if (hasPage) params.put("pg", page);
             String searchContent = call(site, params);
             SpiderDebug.log("search", searchContent);
-            Result result = AdultFilter.filter(fetchPic(site, Result.fromType(site.getType(), searchContent)));
+            Result result = Blacklist.filter(AdultFilter.filter(fetchPic(site, Result.fromType(site.getType(), searchContent))), site.getKey());
             for (Vod vod : result.getList()) vod.setSite(site);
             return result;
         }
@@ -265,8 +275,8 @@ public class SiteApi {
         Site site = VodConfig.get().getSite(key);
         SpiderDebug.log("action", "key=%s,action=%s", key, action);
         if (isBlocked(site)) return blocked();
-        if (site.getType() == 3) return AdultFilter.filter(Result.fromJson(site.recent().spider().action(action)));
-        if (site.getType() == 4) return AdultFilter.filter(Result.fromJson(OkHttp.string(action)));
+        if (site.getType() == 3) return Blacklist.filter(AdultFilter.filter(Result.fromJson(site.recent().spider().action(action))), site.getKey());
+        if (site.getType() == 4) return Blacklist.filter(AdultFilter.filter(Result.fromJson(OkHttp.string(action))), site.getKey());
         return Result.empty();
     }
 

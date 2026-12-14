@@ -28,6 +28,7 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
+import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
 import com.fongmi.android.tv.ui.presenter.VodPresenter;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.google.common.collect.Lists;
@@ -137,7 +138,13 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
 
     @Override
     public boolean onLongClick(Vod item) {
-        return false;
+        if (item.isAction() || item.isFolder()) return false;
+        BlacklistDialog.showMenu(requireActivity(), item, () -> {
+            BlacklistDialog.purgeBlocked(mAdapter);
+            if (mLast != null && mLast.size() == 0) mLast = null;
+            mBinding.recycler.requestFocus();
+        });
+        return true;
     }
 
     @Override

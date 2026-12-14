@@ -8,6 +8,7 @@ import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -30,15 +31,19 @@ import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.FragmentCollectBinding;
 import com.fongmi.android.tv.model.SearchProgress;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.SiteHealthStore;
 import com.fongmi.android.tv.ui.activity.FolderActivity;
+import com.fongmi.android.tv.ui.activity.SearchActivity;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.ui.adapter.CollectAdapter;
 import com.fongmi.android.tv.ui.adapter.SearchAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.utils.MobileWindow;
+import com.fongmi.android.tv.utils.Notify;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.ArrayList;
@@ -127,6 +132,8 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
             getParentFragmentManager().setFragmentResult("result", result);
             getParentFragmentManager().popBackStack();
         });
+        mBinding.selectCancel.setOnClickListener(v -> exitMultiSelect());
+        mBinding.selectBlacklist.setOnClickListener(v -> confirmBlacklist());
     }
 
     private void setRecyclerView() {
@@ -239,9 +246,11 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
     private void setCollect(Result result) {
         if (result == null || result.getList().isEmpty()) return;
         List<Vod> items = new ArrayList<>(result.getList());
+        Collect collect = Collect.create(items);
+        items.removeIf(Blacklist::isBlocked);
         mAllResults.addAll(items);
         mCollects.get(0).getList().addAll(items);
-        mCollects.add(Collect.create(items));
+        mCollects.add(collect);
         mCollectAdapter.setItems(new ArrayList<>(mCollects));
         if (mCollectAdapter.getPosition() == 0) mSearchAdapter.setItems(new ArrayList<>(mAllResults));
     }
@@ -254,12 +263,17 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
         if (result == null) return;
         mScroller.endLoading(result);
         boolean same = !result.getList().isEmpty() && mCollectAdapter.getActivated().getSite().equals(result.getVod().getSite());
-        if (same) mCollectAdapter.getActivated().getList().addAll(result.getList());
+        if (same) {
+            List<Vod> items = new ArrayList<>(result.getList());
+            items.removeIf(Blacklist::isBlocked);
+            mCollectAdapter.getActivated().getList().addAll(items);
+        }
         if (same) mSearchAdapter.setItems(new ArrayList<>(mCollectAdapter.getActivated().getList()));
     }
 
     @Override
     public void onItemClick(int position, Collect item) {
+        exitMultiSelect();
         mSearchAdapter.setItems(item.getList(), () -> mBinding.recycler.scrollToPosition(0));
         mCollectAdapter.setSelected(position);
         mScroller.setPage(item.getPage());
@@ -267,11 +281,80 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
 
     @Override
     public void onItemClick(Vod item) {
+        if (mSearchAdapter.isMultiMode()) {
+            if (!item.isFolder()) toggleSelect(item);
+            return;
+        }
         if (item.isFolder()) FolderActivity.start(requireActivity(), item.getSiteKey(), Result.folder(item));
         else {
             String pic = item.getPic().isEmpty() ? getPic() : item.getPic();
             VideoActivity.collect(requireActivity(), item.getSiteKey(), item.getId(), item.getName(), pic, getWallPic());
         }
+    }
+
+    @Override
+    public boolean onLongClick(Vod item) {
+        if (item.isFolder()) return false;
+        if (mSearchAdapter.isMultiMode()) {
+            toggleSelect(item);
+            return true;
+        }
+        new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog)
+                .setTitle(item.getName())
+                .setItems(new CharSequence[]{"加入黑名单", "多选", "搜索同名"}, (dialog, which) -> {
+                    if (which == 0) addBlacklist(item);
+                    else if (which == 1) enterMultiSelect(item);
+                    else SearchActivity.start(requireActivity(), item.getName());
+                })
+                .show();
+        return true;
+    }
+
+    private void addBlacklist(Vod item) {
+        Blacklist.add(item);
+        purgeBlocked();
+        Notify.show("已加入黑名单");
+    }
+
+    private void enterMultiSelect(Vod item) {
+        mSearchAdapter.setMultiMode(true);
+        if (!mSearchAdapter.isSelected(item)) mSearchAdapter.toggleSelected(item);
+        mBinding.selectBar.setVisibility(View.VISIBLE);
+        updateSelectBar();
+    }
+
+    private void exitMultiSelect() {
+        if (mSearchAdapter == null) return;
+        mSearchAdapter.setMultiMode(false);
+        mBinding.selectBar.setVisibility(View.GONE);
+    }
+
+    private void toggleSelect(Vod item) {
+        mSearchAdapter.toggleSelected(item);
+        updateSelectBar();
+    }
+
+    private void updateSelectBar() {
+        mBinding.selectCount.setText("已选 " + mSearchAdapter.getSelectedCount() + " 部");
+    }
+
+    private void confirmBlacklist() {
+        List<Vod> items = mSearchAdapter.getSelected();
+        if (items.isEmpty()) {
+            Notify.show("请先选择影片");
+            return;
+        }
+        int count = Blacklist.addAll(items);
+        exitMultiSelect();
+        purgeBlocked();
+        Notify.show("已加入黑名单 " + count + " 部");
+    }
+
+    private void purgeBlocked() {
+        mAllResults.removeIf(Blacklist::isBlocked);
+        for (Collect collect : mCollects) collect.getList().removeIf(Blacklist::isBlocked);
+        mCollectAdapter.setItems(new ArrayList<>(mCollects));
+        mSearchAdapter.setItems(new ArrayList<>(mCollectAdapter.getActivated().getList()));
     }
 
     @Override

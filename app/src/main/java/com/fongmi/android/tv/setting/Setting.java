@@ -354,11 +354,11 @@ public class Setting {
     }
 
     public static boolean isBlockAdult() {
-        return Prefers.getBoolean("block_adult", true);
+        return Prefers.getBoolean("block_adult_v2", true);
     }
 
     public static void putBlockAdult(boolean block) {
-        Prefers.put("block_adult", block);
+        Prefers.put("block_adult_v2", block);
     }
 
     public static int getLanguage() {

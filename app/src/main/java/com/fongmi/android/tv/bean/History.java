@@ -17,6 +17,7 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.impl.Diffable;
 import com.fongmi.android.tv.setting.AdultFilter;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.playback.PlaybackProgressWriter;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
@@ -119,7 +120,20 @@ public class History implements Diffable<History> {
     }
 
     public static List<History> get(int cid) {
-        return AdultFilter.filterHistory(AppDatabase.get().getHistoryDao().find(cid, System.currentTimeMillis() - Constant.HISTORY_TIME));
+        List<History> items = AdultFilter.filterHistory(AppDatabase.get().getHistoryDao().find(cid, System.currentTimeMillis() - Constant.HISTORY_TIME));
+        if (items == null || Blacklist.count() == 0) return items;
+        List<History> kept = new java.util.ArrayList<>();
+        for (History item : items) {
+            if (item == null) continue;
+            String siteKey = "";
+            try {
+                siteKey = item.getSiteKey();
+            } catch (Exception ignored) {
+                // key 异常时只按 vodId/片名匹配。
+            }
+            if (!Blacklist.isBlocked(siteKey, item.getVodId(), item.getVodName())) kept.add(item);
+        }
+        return kept;
     }
 
     public static History find(String key) {

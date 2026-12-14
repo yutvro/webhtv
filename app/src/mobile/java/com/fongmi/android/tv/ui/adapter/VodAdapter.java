@@ -39,6 +39,45 @@ public class VodAdapter extends BaseDiffAdapter<Vod, BaseVodHolder> {
         return style;
     }
 
+    private final java.util.Set<Vod> selected = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private boolean multiMode;
+
+    public boolean isMultiMode() {
+        return multiMode;
+    }
+
+    public void setMultiMode(boolean multiMode) {
+        if (this.multiMode == multiMode) return;
+        this.multiMode = multiMode;
+        if (!multiMode) selected.clear();
+        notifyDataSetChanged();
+    }
+
+    public boolean isSelected(Vod item) {
+        return selected.contains(item);
+    }
+
+    public int getSelectedCount() {
+        return selected.size();
+    }
+
+    public java.util.List<Vod> getSelected() {
+        return new java.util.ArrayList<>(selected);
+    }
+
+    public boolean toggleSelected(Vod item) {
+        boolean now = !selected.remove(item);
+        if (now) selected.add(item);
+        java.util.List<Vod> items = getItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i) == item) {
+                notifyItemChanged(i);
+                break;
+            }
+        }
+        return now;
+    }
+
     @Override
     public int getItemViewType(int position) {
         return style.getViewType();
@@ -46,11 +85,17 @@ public class VodAdapter extends BaseDiffAdapter<Vod, BaseVodHolder> {
 
     @Override
     public void onBindViewHolder(@NonNull BaseVodHolder holder, int position) {
-        holder.initView(getItem(position));
+        Vod item = getItem(position);
+        holder.initView(item);
+        boolean checked = selected.contains(item);
+        holder.itemView.setSelected(checked);
+        holder.itemView.setAlpha(checked ? 0.4f : 1f);
     }
 
     @Override
     public void onViewRecycled(@NonNull BaseVodHolder holder) {
+        holder.itemView.setAlpha(1f);
+        holder.itemView.setSelected(false);
         holder.unbind();
     }
 

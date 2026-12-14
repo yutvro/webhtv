@@ -2,6 +2,7 @@ package com.fongmi.android.tv.ui.fragment;
 
 import android.os.Bundle;
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -13,6 +14,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.Product;
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
@@ -21,6 +23,7 @@ import com.fongmi.android.tv.bean.Value;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.FragmentTypeBinding;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.ui.activity.SearchActivity;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.ui.adapter.VodAdapter;
@@ -28,8 +31,11 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 
 public class TypeFragment extends BaseFragment implements CustomScroller.Callback, VodAdapter.OnClickListener, SwipeRefreshLayout.OnRefreshListener {
 
@@ -107,6 +113,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     protected void initEvent() {
         mBinding.swipeLayout.setOnRefreshListener(this);
         mBinding.recycler.addOnScrollListener(mScroller);
+        mBinding.selectCancel.setOnClickListener(v -> exitMultiSelect());
+        mBinding.selectBlacklist.setOnClickListener(v -> confirmBlacklist());
     }
 
     private void setRecyclerView() {
@@ -117,6 +125,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     private void setStyle(Style style) {
         mBinding.recycler.setAdapter(mAdapter = new VodAdapter(this, style, Product.getSpec(requireActivity(), style)));
+        mBinding.selectBar.setVisibility(View.GONE);
         mBinding.recycler.setLayoutManager(style.isList() ? new LinearLayoutManager(requireActivity()) : new GridLayoutManager(getContext(), Product.getColumn(requireActivity(), style)));
     }
 
@@ -155,7 +164,9 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     private void addVideo(Result result) {
         Style style = result.getVod().getStyle(getStyle());
         if (!style.equals(mAdapter.getStyle())) setStyle(style);
-        mAdapter.addAll(result.getList(), this::checkMore);
+        List<Vod> items = new ArrayList<>();
+        for (Vod item : result.getList()) if (!Blacklist.isBlocked(item)) items.add(item);
+        mAdapter.addAll(items, this::checkMore);
     }
 
     private void checkMore() {
@@ -190,6 +201,10 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     @Override
     public void onItemClick(Vod item) {
+        if (mAdapter.isMultiMode()) {
+            if (!item.isAction() && !item.isFolder()) toggleSelect(item);
+            return;
+        }
         if (item.isAction()) {
             mViewModel.action(getKey(), item.getAction());
         } else if (item.isFolder()) {
@@ -203,7 +218,63 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     @Override
     public boolean onLongClick(Vod item) {
         if (item.isAction() || item.isFolder()) return false;
-        SearchActivity.start(requireActivity(), item.getName());
+        if (mAdapter.isMultiMode()) {
+            toggleSelect(item);
+            return true;
+        }
+        new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog)
+                .setTitle(item.getName())
+                .setItems(new CharSequence[]{"加入黑名单", "多选", "搜索同名"}, (dialog, which) -> {
+                    if (which == 0) addBlacklist(item);
+                    else if (which == 1) enterMultiSelect(item);
+                    else SearchActivity.start(requireActivity(), item.getName());
+                })
+                .show();
         return true;
+    }
+
+    private void addBlacklist(Vod item) {
+        Blacklist.add(item);
+        purgeBlocked();
+        Notify.show("已加入黑名单");
+    }
+
+    private void enterMultiSelect(Vod item) {
+        mAdapter.setMultiMode(true);
+        if (!mAdapter.isSelected(item)) mAdapter.toggleSelected(item);
+        mBinding.selectBar.setVisibility(View.VISIBLE);
+        updateSelectBar();
+    }
+
+    private void exitMultiSelect() {
+        mAdapter.setMultiMode(false);
+        mBinding.selectBar.setVisibility(View.GONE);
+    }
+
+    private void toggleSelect(Vod item) {
+        mAdapter.toggleSelected(item);
+        updateSelectBar();
+    }
+
+    private void updateSelectBar() {
+        mBinding.selectCount.setText("已选 " + mAdapter.getSelectedCount() + " 部");
+    }
+
+    private void confirmBlacklist() {
+        List<Vod> items = mAdapter.getSelected();
+        if (items.isEmpty()) {
+            Notify.show("请先选择影片");
+            return;
+        }
+        int count = Blacklist.addAll(items);
+        exitMultiSelect();
+        purgeBlocked();
+        Notify.show("已加入黑名单 " + count + " 部");
+    }
+
+    private void purgeBlocked() {
+        List<Vod> remain = new ArrayList<>();
+        for (Vod item : mAdapter.getItems()) if (!Blacklist.isBlocked(item)) remain.add(item);
+        if (remain.size() != mAdapter.getItemCount()) mAdapter.setItems(remain);
     }
 }
