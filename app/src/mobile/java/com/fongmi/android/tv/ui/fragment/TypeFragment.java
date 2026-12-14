@@ -240,6 +240,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private void enterMultiSelect(Vod item) {
+        setFabHidden(true);
         mAdapter.setMultiMode(true);
         if (!mAdapter.isSelected(item)) mAdapter.toggleSelected(item);
         mBinding.selectBar.setVisibility(View.VISIBLE);
@@ -247,8 +248,21 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private void exitMultiSelect() {
+        setFabHidden(false);
         mAdapter.setMultiMode(false);
         mBinding.selectBar.setVisibility(View.GONE);
+    }
+
+    /** 多选时隐藏父页链接推送 FAB，避免挡住取消按钮。 */
+    private void setFabHidden(boolean hidden) {
+        androidx.fragment.app.Fragment parent = getParentFragment();
+        while (parent != null) {
+            if (parent instanceof VodFragment) {
+                ((VodFragment) parent).setMultiSelectFabHidden(hidden);
+                return;
+            }
+            parent = parent.getParentFragment();
+        }
     }
 
     private void toggleSelect(Vod item) {

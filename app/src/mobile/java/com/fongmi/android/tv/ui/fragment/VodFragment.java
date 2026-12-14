@@ -201,7 +201,28 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.typeMore.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
+    private boolean mMultiSelect;
+
+    /** 多选影片时隐藏链接/筛选/回顶 FAB，避免挡住底部取消按钮；退出恢复。 */
+    public void setMultiSelectFabHidden(boolean hidden) {
+        mMultiSelect = hidden;
+        if (mBinding == null) return;
+        if (hidden) {
+            mBinding.link.hide();
+            mBinding.filter.hide();
+            mBinding.top.setVisibility(View.INVISIBLE);
+        } else {
+            setFabVisible(mBinding.pager.getCurrentItem());
+        }
+    }
+
     private void setFabVisible(int position) {
+        if (mMultiSelect) {
+            mBinding.top.setVisibility(View.INVISIBLE);
+            mBinding.link.setVisibility(View.GONE);
+            mBinding.filter.setVisibility(View.GONE);
+            return;
+        }
         if (isNativeChromeHidden()) {
             mBinding.top.setVisibility(View.GONE);
             mBinding.link.setVisibility(View.GONE);
@@ -302,6 +323,12 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             return;
         }
         mBinding.filterRows.setAdapter(new FilterAdapter(this, mAdapter.get(position).getFilters()));
+        // 筛选区限高（约5排）内部滚动，封面至少露出3行。
+        int rows = mAdapter.get(position).getFilters().size();
+        float density = getResources().getDisplayMetrics().density;
+        ViewGroup.LayoutParams params = mBinding.filterRows.getLayoutParams();
+        params.height = (int) (Math.min(rows * 32, 160) * density);
+        mBinding.filterRows.setLayoutParams(params);
         mBinding.filterRows.setVisibility(mFilterExpanded ? View.VISIBLE : View.GONE);
     }
 

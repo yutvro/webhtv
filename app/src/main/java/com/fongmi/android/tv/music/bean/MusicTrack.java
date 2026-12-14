@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.music.bean;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 
 public class MusicTrack implements Serializable {
     public String id = "";
@@ -23,6 +24,10 @@ public class MusicTrack implements Serializable {
     public String t4Flag = "";
     /** T4 模式：集链接（Episode url），playerContent 解析时要用。 */
     public String t4EpisodeUrl = "";
+    /** T4 全部线路（音质）显示名，与 t4FlagKeys/t4FlagUrls 一一对应，播放页切换音质用。 */
+    public ArrayList<String> t4FlagNames = new ArrayList<>();
+    public ArrayList<String> t4FlagKeys = new ArrayList<>();
+    public ArrayList<String> t4FlagUrls = new ArrayList<>();
     /** 已下载到本地的文件绝对路径，非空时离线播放优先播本地文件。 */
     public String localPath = "";
 

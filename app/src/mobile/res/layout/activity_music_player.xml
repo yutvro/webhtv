@@ -131,8 +131,7 @@
                     android:id="@+id/turntableBase"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:background="@drawable/shape_music_turntable_base"
-                    android:elevation="6dp" />
+                    android:background="@drawable/shape_music_turntable_base" />
 
                 <FrameLayout
                     android:id="@+id/disc"

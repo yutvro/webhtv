@@ -372,7 +372,8 @@ public class MusicT4Activity extends BaseActivity {
         Flag flag = flags.get(index);
         tracks = new ArrayList<>();
         List<Episode> episodes = flag.getEpisodes() == null ? new ArrayList<>() : flag.getEpisodes();
-        for (Episode episode : episodes) {
+        for (int i = 0; i < episodes.size(); i++) {
+            Episode episode = episodes.get(i);
             if (episode == null || TextUtils.isEmpty(episode.getUrl())) continue;
             MusicTrack track = new MusicTrack();
             track.source = "t4";
@@ -384,6 +385,19 @@ public class MusicT4Activity extends BaseActivity {
             track.singer = !TextUtils.isEmpty(detailVod.getActor()) ? detailVod.getActor() : site.getName();
             track.album = detailVod.getName();
             track.cover = detailVod.getPic();
+            for (Flag f : flags) {
+                if (f == null) continue;
+                List<Episode> eps = f.getEpisodes() == null ? new ArrayList<>() : f.getEpisodes();
+                Episode match = null;
+                if (!TextUtils.isEmpty(episode.getName())) {
+                    for (Episode e : eps) if (e != null && episode.getName().equals(e.getName())) { match = e; break; }
+                }
+                if (match == null && i < eps.size()) match = eps.get(i);
+                if (match == null || TextUtils.isEmpty(match.getUrl())) continue;
+                track.t4FlagNames.add(TextUtils.isEmpty(f.getShow()) ? f.getFlag() : f.getShow());
+                track.t4FlagKeys.add(f.getFlag() == null ? "" : f.getFlag());
+                track.t4FlagUrls.add(match.getUrl());
+            }
             tracks.add(track);
         }
         trackAdapter.setItems(tracks);

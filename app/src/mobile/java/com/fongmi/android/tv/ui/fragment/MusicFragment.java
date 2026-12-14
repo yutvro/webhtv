@@ -972,7 +972,8 @@ public class MusicFragment extends BaseFragment {
         if (detailFlags.isEmpty()) return list;
         Flag flag = detailFlags.get(0);
         List<Episode> episodes = flag.getEpisodes() == null ? new ArrayList<>() : flag.getEpisodes();
-        for (Episode episode : episodes) {
+        for (int i = 0; i < episodes.size(); i++) {
+            Episode episode = episodes.get(i);
             if (episode == null || TextUtils.isEmpty(episode.getUrl())) continue;
             MusicTrack track = new MusicTrack();
             track.source = "t4";
@@ -986,9 +987,28 @@ public class MusicFragment extends BaseFragment {
             track.album = detail.getName();
             track.cover = !TextUtils.isEmpty(detail.getPic()) ? detail.getPic() : coverUrl;
             track.playlistCover = coverUrl;
+            fillFlagOptions(track, detailFlags, i, episode.getName());
             list.add(track);
         }
         return list;
+    }
+
+    /** 把详情全部线路（音质）挂到歌曲上：各线路按集名优先、序号兜底找同一首，播放页可切换。 */
+    private void fillFlagOptions(MusicTrack track, List<Flag> allFlags, int index, String episodeName) {
+        if (allFlags == null) return;
+        for (Flag f : allFlags) {
+            if (f == null) continue;
+            List<Episode> eps = f.getEpisodes() == null ? new ArrayList<>() : f.getEpisodes();
+            Episode match = null;
+            if (!TextUtils.isEmpty(episodeName)) {
+                for (Episode e : eps) if (e != null && episodeName.equals(e.getName())) { match = e; break; }
+            }
+            if (match == null && index >= 0 && index < eps.size()) match = eps.get(index);
+            if (match == null || TextUtils.isEmpty(match.getUrl())) continue;
+            track.t4FlagNames.add(TextUtils.isEmpty(f.getShow()) ? f.getFlag() : f.getShow());
+            track.t4FlagKeys.add(f.getFlag() == null ? "" : f.getFlag());
+            track.t4FlagUrls.add(match.getUrl());
+        }
     }
 
     private void buildFlags() {
@@ -1010,7 +1030,8 @@ public class MusicFragment extends BaseFragment {
         Flag flag = flags.get(index);
         tracks = new ArrayList<>();
         List<Episode> episodes = flag.getEpisodes() == null ? new ArrayList<>() : flag.getEpisodes();
-        for (Episode episode : episodes) {
+        for (int i = 0; i < episodes.size(); i++) {
+            Episode episode = episodes.get(i);
             if (episode == null || TextUtils.isEmpty(episode.getUrl())) continue;
             MusicTrack track = new MusicTrack();
             track.source = "t4";
@@ -1024,6 +1045,7 @@ public class MusicFragment extends BaseFragment {
             track.album = detailVod.getName();
             track.cover = !TextUtils.isEmpty(detailVod.getPic()) ? detailVod.getPic() : detailCoverUrl;
             track.playlistCover = detailCoverUrl;
+            fillFlagOptions(track, flags, i, episode.getName());
             tracks.add(track);
         }
         trackAdapter.setItems(tracks);
