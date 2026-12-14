@@ -7,9 +7,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.LinearInterpolator;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -39,10 +42,13 @@ import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Task;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Prefers;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
@@ -236,21 +242,17 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.turntableMark.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.lamp.setVisibility(turntable ? View.VISIBLE : View.GONE);
-        // 黑胶唱针全白细臂+小白圆点支点；唱机银色圆座+黑色针头块。
-        binding.tonearmBar.setBackgroundResource(turntable
-                ? R.drawable.shape_music_tonearm_bar : R.drawable.shape_music_tonearm_bar_white);
-        binding.tonearmHead.setBackgroundResource(turntable
-                ? R.drawable.shape_music_tonearm_head : R.drawable.shape_music_tonearm_head_white);
-        binding.tonearmPivot.setBackgroundResource(turntable
-                ? R.drawable.shape_music_tonearm_pivot : R.drawable.shape_music_tonearm_pivot_white);
-        binding.tonearm.setVisibility(cover ? View.GONE : View.VISIBLE);
+        // 黑胶弯臂小白唱头；唱机银球座粗臂大黑唱头（整图 vector，播放位绘制）。
+        binding.tonearmImage.setImageResource(turntable
+                ? R.drawable.ic_music_tonearm_turntable : R.drawable.ic_music_tonearm_vinyl);
+        binding.tonearmImage.setVisibility(cover ? View.GONE : View.VISIBLE);
         // 机台灰底在最下，唱片/P/开关/唱臂依次在上（唱机空白曾因 base elevation 盖住上层）。
         binding.turntableBase.bringToFront();
         binding.disc.bringToFront();
         binding.coverPlaceholder.bringToFront();
         binding.turntableMark.bringToFront();
         binding.lamp.bringToFront();
-        binding.tonearm.bringToFront();
+        binding.tonearmImage.bringToFront();
         layoutStage();
         int titleColor = cover ? Color.WHITE : Color.parseColor("#22242A");
         int subColor = cover ? Color.parseColor("#D8D2E8") : Color.parseColor("#8A84A0");
@@ -352,7 +354,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         if (size <= 0) size = max;
         float k = size / (340f * density);
         setSizePx(binding.turntable, size);
-        int discDp = style == STYLE_TURNTABLE ? 268 : 300;
+        int discDp = style == STYLE_TURNTABLE ? 268 : 260;
         int discPx = (int) (discDp * density * k);
         setSizePx(binding.disc, discPx);
         // 羊壳黑胶封面占唱片约78%留黑边；唱机封面占约55%。
@@ -362,14 +364,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         // 全屏封面前景方形居中。
         int fullPx = (int) (Math.min(stageW > 0 ? stageW : size, stageH > 0 ? stageH : size) * 0.92f);
         if (fullPx > 0) setSizePx(binding.coverFull, fullPx);
-        // 唱针几何（340dp 基准）：黑胶支点唱片上方中间偏右小白点(230,20)臂长130，
-        // 唱机支点机台右上银座(310,30)臂长150。子件按 k 等比。
-        boolean tt = style == STYLE_TURNTABLE;
-        float px = tt ? 310 : 215, py = tt ? 30 : 30, armLen = tt ? 150 : 118;
-        int barW = tt ? 6 : 4, headW = tt ? 24 : 18, headH = tt ? 36 : 14, pivotSize = tt ? 44 : 18;
-        setBox(binding.tonearmBar, barW, (int) armLen, (int) py, (int) (340 - px - barW / 2f), k);
-        setBox(binding.tonearmHead, headW, headH, (int) (py + armLen - headH / 2f), (int) (340 - px - headW / 2f), k);
-        setBox(binding.tonearmPivot, pivotSize, pivotSize, (int) (py - pivotSize / 2f), (int) (340 - px - pivotSize / 2f), k);
+        // 唱臂整图随舞台等比（340 基准 vector 铺满 turntable），无需子件几何。
         tonearmDown = null;
         updateTonearm(MusicPlayer.isPlaying());
     }
@@ -490,8 +485,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             refreshQuality();
         }
         // 羊壳：歌名粗体居中单行，下方歌手灰字居中；封面模式底部左对齐白字。
-        String songTitle = track.name == null ? "" : track.name.trim();
-        String singer = track.singer == null ? "" : track.singer.trim();
+        String songTitle = cleanText(track.name);
+        String singer = cleanText(track.singer);
         if (singer.contains("|") || singer.contains("┃")) {
             int cut = songTitle.indexOf(" - ");
             singer = cut > 0 ? songTitle.substring(0, cut).trim() : "";
@@ -629,25 +624,45 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         }
     }
 
-    /** 唱臂绕轴座旋转：播放时落到唱片上，暂停时抬起停靠右侧。 */
+    /**
+     * 唱臂绕支点旋转（vector 按播放位绘制，0°=落针）：
+     * 黑胶支点(185,14)唱片上方中间，暂停 -18° 外摆，唱头离开唱片到右上方；
+     * 唱机球座(308,32)，暂停 -14° 外摆，唱头移出机台右外侧，绿灯灭变灰（播放绿灯亮）。
+     */
     private void updateTonearm(boolean playing) {
-        if (binding == null || (tonearmDown != null && tonearmDown == playing)) return;
+        if (binding == null) return;
+        binding.lamp.setBackgroundResource(playing
+                ? R.drawable.shape_music_turntable_switch
+                : R.drawable.shape_music_turntable_switch_off);
+        if (tonearmDown != null && tonearmDown == playing) return;
         tonearmDown = playing;
-        View arm = binding.tonearm;
+        View arm = binding.tonearmImage;
         arm.post(() -> {
             float density = getResources().getDisplayMetrics().density;
-            // 黑胶支点(185,8)唱片上方中间、臂长140：播放 -42° 针头落右上黑边，暂停 -52° 抬到边缘外。
-            // 唱机支点(310,30)臂长150：播放 +6° 针头贴唱片右缘，暂停 -6° 停靠机台内。
             float k = arm.getWidth() / (340f * density);
             boolean tt = style == STYLE_TURNTABLE;
-            arm.setPivotX((tt ? 310 : 215) * density * k);
-            arm.setPivotY(30 * density * k);
-            // 黑胶支点唱片上方中间偏右，播放 +32° 针头落右上黑边，暂停 +46° 抬到边缘外。
-            float angle = tt
-                    ? (playing ? 6f : -6f)
-                    : (playing ? 32f : 46f);
+            arm.setPivotX((tt ? 308 : 185) * density * k);
+            arm.setPivotY((tt ? 32 : 14) * density * k);
+            float angle = playing ? 0f : (tt ? -14f : -18f);
             arm.animate().rotation(angle).setDuration(650).start();
         });
+    }
+
+    /** 解码 HTML 实体（如歌手名 Katy&amp;nbsp;Perry -> Katy Perry）并合并空白。 */
+    private static String cleanText(String text) {
+        if (text == null) return "";
+        return text.replace("&nbsp;", " ").replace("&#160;", " ").replace("&#xA0;", " ")
+                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    /** 音质/线路名去广告词（如「免费分享！切勿上当！」），只留干净音质名，空则显示「音质」。 */
+    private static String cleanQualityLabel(String text) {
+        String label = cleanText(text)
+                .replaceAll("免费分享|切勿上当|谨防上当|谨防被骗|免费|分享|广告|推广|公众号|微信|QQ群|https?://\\S+|www\\.[^\\s]+", "")
+                .replaceAll("^[!！|┃·\\-—:：\\s]+|[!！|┃·\\-—:：\\s]+$", "").trim();
+        return label.isEmpty() ? "音质" : label;
     }
 
     private void toggleLyrics() {
@@ -677,12 +692,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         MusicTrack current = MusicPlayer.current();
         if (current != null && current.isT4()) {
             String label = "音质";
-            if (current.t4FlagNames != null && current.t4FlagKeys != null) {
+            // 优先 playerContent 返回的真音质名，其次才是详情线路名。
+            if (current.t4QualityNames != null && !current.t4QualityNames.isEmpty()) {
+                int index = Math.max(0, Math.min(current.t4QualityIndex, current.t4QualityNames.size() - 1));
+                label = current.t4QualityNames.get(index);
+            } else if (current.t4FlagNames != null && current.t4FlagKeys != null) {
                 for (int i = 0; i < current.t4FlagKeys.size() && i < current.t4FlagNames.size(); i++) {
                     if (current.t4FlagKeys.get(i).equals(current.t4Flag == null ? "" : current.t4Flag)) label = current.t4FlagNames.get(i);
                 }
             }
-            binding.quality.setText(label);
+            binding.quality.setText(cleanQualityLabel(label));
             return;
         }
         String value = LxHost.qualityPreference();
@@ -693,34 +712,103 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.quality.setText(label);
     }
 
-    /** T4 音质=线路：多线路列名选择，切换后按新线路重播当前歌；单线路提示。 */
+    /** 羊壳式音质选择底部 sheet：深色圆角、拖动条、HQ 标题、两列描边按钮，选中紫底紫字。 */
+    private void showQualitySheet(String[] names, int checked, java.util.function.IntConsumer onPick) {
+        BottomSheetDialog dialog = new BottomSheetDialog(this);
+        View root = getLayoutInflater().inflate(R.layout.dialog_music_quality, null);
+        GridLayout grid = root.findViewById(R.id.qualityGrid);
+        for (int i = 0; i < names.length; i++) {
+            int which = i;
+            boolean selected = i == checked;
+            TextView option = new TextView(this);
+            option.setText(names[i]);
+            option.setGravity(Gravity.CENTER);
+            option.setTextSize(16);
+            option.setTextColor(Color.parseColor(selected ? "#C39BFF" : "#E8E8EE"));
+            option.setBackgroundResource(selected ? R.drawable.shape_music_quality_option_selected : R.drawable.shape_music_quality_option);
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+            params.width = 0;
+            params.height = ResUtil.dp2px(56);
+            params.columnSpec = GridLayout.spec(i % 2, 1f);
+            params.rowSpec = GridLayout.spec(i / 2);
+            params.setMargins(ResUtil.dp2px(i % 2 == 0 ? 0 : 6), ResUtil.dp2px(i < 2 ? 0 : 12), ResUtil.dp2px(i % 2 == 0 ? 6 : 0), 0);
+            option.setLayoutParams(params);
+            option.setOnClickListener(v -> {
+                dialog.dismiss();
+                onPick.accept(which);
+            });
+            grid.addView(option);
+        }
+        dialog.setContentView(root);
+        dialog.setOnShowListener(d -> {
+            FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (sheet == null) return;
+            sheet.setBackgroundColor(Color.TRANSPARENT);
+            BottomSheetBehavior<FrameLayout> behavior = BottomSheetBehavior.from(sheet);
+            behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+            behavior.setSkipCollapsed(true);
+        });
+        dialog.show();
+    }
+
+    /**
+     * T4 音质选择：优先 playerContent 多音质（与羊壳一致），
+     * 还没解析过就先后台解析一次拿音质列表；真单音质时再退回详情线路。
+     */
     private void showT4QualityDialog(MusicTrack track) {
-        if (track.t4FlagNames == null || track.t4FlagNames.size() <= 1) {
-            String only = track.t4FlagNames != null && !track.t4FlagNames.isEmpty() ? track.t4FlagNames.get(0) : "";
-            Notify.show(only.isEmpty() ? "当前歌曲只有一种音质" : "当前只有一种音质：" + only);
+        if (track.t4QualityNames != null && track.t4QualityNames.size() > 1) {
+            String[] names = track.t4QualityNames.stream().map(MusicPlayerActivity::cleanQualityLabel).toArray(String[]::new);
+            int checked = Math.max(0, Math.min(track.t4QualityIndex, names.length - 1));
+            showQualitySheet(names, checked, which -> {
+                if (which < 0 || which >= names.length || which == track.t4QualityIndex) return;
+                track.t4QualityIndex = which;
+                MusicT4.setQualityIndex(which);
+                refreshQuality();
+                int index = MusicPlayer.index();
+                if (index >= 0) MusicPlayer.playAt(index);
+                Notify.show("已切换音质：" + names[which]);
+            });
             return;
         }
-        String[] names = track.t4FlagNames.toArray(new String[0]);
+        if (track.t4QualityNames == null || track.t4QualityNames.isEmpty()) {
+            Notify.show("正在获取音质…");
+            Task.execute(() -> {
+                try {
+                    MusicT4.resolve(track);
+                } catch (Exception ignored) {
+                    // 解析失败也继续走下面的线路/单音质提示。
+                }
+                App.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    refreshQuality();
+                    showT4QualityDialog(track);
+                });
+            });
+            return;
+        }
+        if (track.t4FlagNames == null || track.t4FlagNames.size() <= 1) {
+            String only = track.t4QualityNames != null && !track.t4QualityNames.isEmpty()
+                    ? cleanQualityLabel(track.t4QualityNames.get(0))
+                    : track.t4FlagNames != null && !track.t4FlagNames.isEmpty() ? cleanQualityLabel(track.t4FlagNames.get(0)) : "";
+            Notify.show(only.isEmpty() || "音质".equals(only) ? "当前歌曲只有一种音质" : "当前只有一种音质：" + only);
+            return;
+        }
+        String[] names = track.t4FlagNames.stream().map(MusicPlayerActivity::cleanQualityLabel).toArray(String[]::new);
         int checked = 0;
         for (int i = 0; i < track.t4FlagKeys.size(); i++) {
             if (track.t4FlagKeys.get(i).equals(track.t4Flag == null ? "" : track.t4Flag)) checked = i;
         }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("音质选择")
-                .setSingleChoiceItems(names, checked, (dialog, which) -> {
-                    dialog.dismiss();
-                    if (which < 0 || which >= track.t4FlagKeys.size()) return;
-                    if (track.t4FlagKeys.get(which).equals(track.t4Flag)) return;
-                    track.t4Flag = track.t4FlagKeys.get(which);
-                    track.t4EpisodeUrl = track.t4FlagUrls.get(which);
-                    track.id = track.t4SiteKey + "|" + track.t4Flag + "|" + track.t4EpisodeUrl;
-                    refreshQuality();
-                    int index = MusicPlayer.index();
-                    if (index >= 0) MusicPlayer.playAt(index);
-                    Notify.show("已切换音质：" + names[which]);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        showQualitySheet(names, checked, which -> {
+            if (which < 0 || which >= track.t4FlagKeys.size()) return;
+            if (track.t4FlagKeys.get(which).equals(track.t4Flag)) return;
+            track.t4Flag = track.t4FlagKeys.get(which);
+            track.t4EpisodeUrl = track.t4FlagUrls.get(which);
+            track.id = track.t4SiteKey + "|" + track.t4Flag + "|" + track.t4EpisodeUrl;
+            refreshQuality();
+            int index = MusicPlayer.index();
+            if (index >= 0) MusicPlayer.playAt(index);
+            Notify.show("已切换音质：" + names[which]);
+        });
     }
 
     private void showQualityDialog() {
@@ -732,25 +820,20 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         String current = LxHost.qualityPreference();
         int checked = 0;
         for (int i = 0; i < QUALITY_VALUES.length; i++) if (QUALITY_VALUES[i].equals(current)) checked = i;
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("音质选择")
-                .setSingleChoiceItems(QUALITY_LABELS, checked, (dialog, which) -> {
-                    dialog.dismiss();
-                    String value = QUALITY_VALUES[which];
-                    if (value.equals(LxHost.qualityPreference())) return;
-                    LxHost.setQualityPreference(value);
-                    refreshQuality();
-                    int index = MusicPlayer.index();
-                    if (MusicPlayer.current() != null && index >= 0) {
-                        // 立即按新音质重解析当前歌（会从头播放）。
-                        MusicPlayer.playAt(index);
-                        Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，正在重新解析");
-                    } else {
-                        Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，下首歌生效");
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        showQualitySheet(QUALITY_LABELS, checked, which -> {
+            String value = QUALITY_VALUES[which];
+            if (value.equals(LxHost.qualityPreference())) return;
+            LxHost.setQualityPreference(value);
+            refreshQuality();
+            int index = MusicPlayer.index();
+            if (MusicPlayer.current() != null && index >= 0) {
+                // 立即按新音质重解析当前歌（会从头播放）。
+                MusicPlayer.playAt(index);
+                Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，正在重新解析");
+            } else {
+                Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，下首歌生效");
+            }
+        });
     }
 
 

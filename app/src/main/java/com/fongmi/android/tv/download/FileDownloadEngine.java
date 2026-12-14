@@ -62,6 +62,8 @@ public final class FileDownloadEngine {
     private static final Deque<String> QUEUE = new ArrayDeque<>();
     private static final Set<String> ACTIVE = new HashSet<>();
     private static final Map<String, TaskState> STATES = new ConcurrentHashMap<>();
+    /** HLS 分片进度登记（id -> {已下分片, 总分片}），下载列表显示「第N个，共M个」用；暂停保留，删除清除。 */
+    private static final Map<String, int[]> SEGMENT_INFO = new ConcurrentHashMap<>();
     private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "file-download-scheduler");
         thread.setDaemon(true);
@@ -139,6 +141,7 @@ public final class FileDownloadEngine {
 
     /** 取消并删除本地文件（目录/单文件），Room 记录由调用方删。容错：文件不存在不报错。 */
     public static void cancelAndDelete(String downloadId, String localPath) {
+        if (downloadId != null) SEGMENT_INFO.remove(downloadId);
         if (TextUtils.isEmpty(downloadId)) return;
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         state.cancelled = true;
@@ -177,6 +180,12 @@ public final class FileDownloadEngine {
         synchronized (LOCK) {
             return ACTIVE.contains(downloadId) || QUEUE.contains(downloadId);
         }
+    }
+
+    /** HLS 分片进度 {已下, 总数}；非 HLS/未知返回 null。 */
+    public static int[] segmentInfo(String downloadId) {
+        int[] info = downloadId == null ? null : SEGMENT_INFO.get(downloadId);
+        return info == null ? null : info.clone();
     }
 
     /** 供前台通知取一条正在下载的记录（标题/百分比）；没有返回 null。 */
@@ -718,6 +727,7 @@ public final class FileDownloadEngine {
         Progress(String downloadId, int totalSegments) {
             this.downloadId = downloadId;
             this.totalSegments = totalSegments;
+            if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{0, totalSegments});
         }
 
         boolean isSegmentMode() {
@@ -726,6 +736,7 @@ public final class FileDownloadEngine {
 
         void onSegmentDone(long segmentBytes) {
             doneSegments++;
+            if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{doneSegments, totalSegments});
             downloadedBytes += segmentBytes;
             write(false);
         }

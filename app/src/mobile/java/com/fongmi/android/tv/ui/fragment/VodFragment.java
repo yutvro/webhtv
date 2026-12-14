@@ -323,11 +323,9 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             return;
         }
         mBinding.filterRows.setAdapter(new FilterAdapter(this, mAdapter.get(position).getFilters()));
-        // 筛选区限高（约5排）内部滚动，封面至少露出3行。
-        int rows = mAdapter.get(position).getFilters().size();
-        float density = getResources().getDisplayMetrics().density;
+        // 筛选标签原大小完整显示，不限高。
         ViewGroup.LayoutParams params = mBinding.filterRows.getLayoutParams();
-        params.height = (int) (Math.min(rows * 32, 160) * density);
+        params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         mBinding.filterRows.setLayoutParams(params);
         mBinding.filterRows.setVisibility(mFilterExpanded ? View.VISIBLE : View.GONE);
     }

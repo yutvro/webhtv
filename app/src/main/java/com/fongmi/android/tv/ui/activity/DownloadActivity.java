@@ -230,7 +230,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         for (int i = 0; i < tabs.length; i++) {
             boolean selected = mTab == i;
             tabs[i].setBackgroundResource(selected ? R.drawable.shape_download_tab_selected : R.drawable.shape_download_tab_unselected);
-            tabs[i].setTextColor(selected ? 0xFFFFD54F : 0xFF9E9E9E);
+            tabs[i].setTextColor(selected ? 0xFFFFFFFF : 0xFFB8B0D0);
         }
     }
 
@@ -422,11 +422,12 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
             mAdapter.toggleSelected(item);
             return;
         }
+        // 1DM+ 操作：点行下载中暂停、已暂停/失败继续、已完成播放。
         if (!item.isDone()) {
-            Notify.show(statusString(item));
+            onPauseResume(item);
             return;
         }
-        // 已下载直接离线播放这一集（哔哩式），不绕详情页在线加载，断网也能播。
+        // 已下载直接离线播放这一集，不绕详情页在线加载，断网也能播。
         VideoActivity.startOffline(this, item.getId(), item.getVodName());
     }
 

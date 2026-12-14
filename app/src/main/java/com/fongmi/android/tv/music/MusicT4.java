@@ -31,6 +31,7 @@ public final class MusicT4 {
     private static final String KEY_MODE = "music_mode";
     private static final String KEY_SITE_KEY = "music_t4_site_key";
     private static final String KEY_SITE_NAME = "music_t4_site_name";
+    private static final String KEY_QUALITY_INDEX = "music_t4_quality_index";
     private static final String MODE_T4 = "t4";
     private static final String MODE_LX = "lx";
     /** ParseJob 自带超时，这里再兜底一个等待上限，避免解析卡死播放。 */
@@ -44,10 +45,19 @@ public final class MusicT4 {
     public static final class Resolved {
         public final String url;
         public final Map<String, String> headers;
+        /** playerContent 多音质名（Url values 的 n），单音质时为空。 */
+        public final List<String> qualityNames;
+        public final int qualityIndex;
 
         public Resolved(String url, Map<String, String> headers) {
+            this(url, headers, new ArrayList<>(), 0);
+        }
+
+        public Resolved(String url, Map<String, String> headers, List<String> qualityNames, int qualityIndex) {
             this.url = url;
             this.headers = headers == null ? new HashMap<>() : headers;
+            this.qualityNames = qualityNames == null ? new ArrayList<>() : qualityNames;
+            this.qualityIndex = qualityIndex;
         }
     }
 
@@ -149,20 +159,39 @@ public final class MusicT4 {
             throw new IOException("站点解析失败：没有返回播放地址");
         }
         if (result.getDrm() != null) throw new IOException("该歌曲带 DRM，无法播放");
+        // 音质不在详情线路里：playerContent 的 url 是多值数组（名称/地址对，
+        // 与视频清晰度同机制），之前只取 v() 第一个，羊壳能选我们选不了就是这里丢的。
+        List<String> qualityNames = new ArrayList<>();
+        int valueCount = result.getUrl().getValues().size();
+        for (int i = 0; i < valueCount; i++) {
+            String name = result.getUrl().n(i);
+            qualityNames.add(TextUtils.isEmpty(name) ? "音质" + (i + 1) : name.trim());
+        }
+        int qualityIndex = track.t4QualityIndex >= 0 ? track.t4QualityIndex
+                : Prefers.getInt(KEY_QUALITY_INDEX, result.getUrl().getPosition());
+        if (qualityIndex < 0 || qualityIndex >= Math.max(valueCount, 1)) qualityIndex = Math.min(result.getUrl().getPosition(), Math.max(valueCount - 1, 0));
+        if (valueCount > 0) result.getUrl().set(qualityIndex);
+        track.t4QualityNames = new ArrayList<>(qualityNames);
+        track.t4QualityIndex = qualityIndex;
         if (result.needParse() || result.shouldUseParse()) {
             Resolved parsed = parseWithJob(result);
-            if (parsed != null && !TextUtils.isEmpty(parsed.url)) return parsed;
+            if (parsed != null && !TextUtils.isEmpty(parsed.url)) return new Resolved(parsed.url, parsed.headers, qualityNames, qualityIndex);
             // 解析失败兜底：站点给的本身是 http 直链就直接用。
             String realUrl = result.getRealUrl();
             if (realUrl.startsWith("http://") || realUrl.startsWith("https://")) {
-                return new Resolved(realUrl, result.getHeader());
+                return new Resolved(realUrl, result.getHeader(), qualityNames, qualityIndex);
             }
             throw new IOException("播放地址解析失败，请换一首或换线路");
         }
         String url = result.getUrl().v();
         if (TextUtils.isEmpty(url)) url = result.getRealUrl();
         if (TextUtils.isEmpty(url)) throw new IOException("站点解析失败：没有返回播放地址");
-        return new Resolved(url, result.getHeader());
+        return new Resolved(url, result.getHeader(), qualityNames, qualityIndex);
+    }
+
+    /** 记住用户选的音质下标，下一首同源歌曲默认用它（超出范围时 resolve 里钳制）。 */
+    public static void setQualityIndex(int index) {
+        Prefers.put(KEY_QUALITY_INDEX, index);
     }
 
     /** 与 BatchDownloadResolver 同款：后台线程等 ParseJob 在主线程回调。 */

@@ -7,5 +7,5 @@
     android:layout_marginHorizontal="3dp"
     android:background="@drawable/selector_filter_glass_chip"
     android:textColor="@color/selector_dialog_glass_chip_text"
-    android:textSize="12sp"
+    android:textSize="14sp"
     tools:text="全部" />

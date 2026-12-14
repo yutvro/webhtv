@@ -142,6 +142,8 @@ public final class MusicDownloads {
         item.t4SiteKey = track.t4SiteKey;
         item.t4Flag = track.t4Flag;
         item.t4EpisodeUrl = track.t4EpisodeUrl;
+        item.t4QualityIndex = track.t4QualityIndex;
+        if (track.t4QualityNames != null) item.t4QualityNames = new java.util.ArrayList<>(track.t4QualityNames);
         return item;
     }
 

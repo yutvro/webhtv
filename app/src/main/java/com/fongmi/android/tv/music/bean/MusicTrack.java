@@ -28,6 +28,9 @@ public class MusicTrack implements Serializable {
     public ArrayList<String> t4FlagNames = new ArrayList<>();
     public ArrayList<String> t4FlagKeys = new ArrayList<>();
     public ArrayList<String> t4FlagUrls = new ArrayList<>();
+    /** playerContent 返回的多音质名（Url values 的 n，如标准/高品质/无损），解析后填充；-1 表示未选过，用上次偏好。 */
+    public ArrayList<String> t4QualityNames = new ArrayList<>();
+    public int t4QualityIndex = -1;
     /** 已下载到本地的文件绝对路径，非空时离线播放优先播本地文件。 */
     public String localPath = "";
 

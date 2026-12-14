@@ -1,6 +1,10 @@
 package com.fongmi.android.tv.ui.adapter;
 
 import android.view.LayoutInflater;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.os.SystemClock;
 import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
@@ -12,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.databinding.AdapterDownloadBinding;
+import com.fongmi.android.tv.download.FileDownloadEngine;
 import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.Collection;
@@ -35,6 +40,8 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
     private final Set<String> selectedIds = new HashSet<>();
     /** 下载速度（字节/秒），Activity 按相邻刷新字节差估算后喂进来，算不出的不在表里。 */
     private final Map<String, Long> speeds = new HashMap<>();
+    /** 首次见到下载中的时刻（uptimeMillis），算已用/剩余时间；终态清除。 */
+    private final Map<String, Long> startTimes = new HashMap<>();
     private boolean selectMode;
     /** 已完成页签分组模式：按剧名显示分组标题行，行内标题只显示集名。 */
     private boolean grouped;
@@ -126,26 +133,24 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         bindGroupHeader(holder, item, position);
         holder.binding.metaLeft.setText(metaLeftText(item));
         holder.binding.metaRight.setText(statusText(item));
-        int progress = item.getProgress();
-        // 行底部细进度条：已完成/失败不显示；下载中且总大小未知才用不确定进度，不闪。
-        boolean showProgress = item.getStatus() == Download.QUEUED
-                || item.getStatus() == Download.DOWNLOADING
-                || item.getStatus() == Download.PAUSED;
-        holder.binding.progress.setVisibility(showProgress ? View.VISIBLE : View.GONE);
-        boolean indeterminate = item.getStatus() == Download.DOWNLOADING && progress < 0;
-        if (holder.binding.progress.isIndeterminate() != indeterminate) holder.binding.progress.setIndeterminate(indeterminate);
-        if (!indeterminate) {
-            int value = Math.max(progress, 0);
-            if (holder.binding.progress.getProgress() != value) holder.binding.progress.setProgress(value, false);
-        }
+        int progress = item.isDone() ? 100 : Math.max(item.getProgress(), 0);
         boolean selected = selectMode && isSelected(item);
         holder.binding.check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
         holder.binding.check.setChecked(selected);
         holder.binding.more.setVisibility(selectMode ? View.GONE : View.VISIBLE);
-        // 选中/遥控焦点行青绿底，普通行深色分隔线（1DM+ 样式）。
-        setRowBackground(holder.binding.getRoot(), selected || holder.binding.getRoot().isFocused());
+        // 右侧圆形按钮：下载中/排队=暂停，已暂停/失败=继续，已完成=播放。
+        holder.binding.pauseResume.setVisibility(selectMode ? View.GONE : View.VISIBLE);
+        boolean playing = item.getStatus() == Download.DOWNLOADING || item.getStatus() == Download.QUEUED;
+        holder.binding.pauseResume.setImageResource(playing
+                ? R.drawable.ic_download_pause_circle : R.drawable.ic_download_play_circle);
+        holder.binding.pauseResume.setOnClickListener(view -> {
+            if (item.isDone()) listener.onItemClick(item);
+            else listener.onPauseResume(item);
+        });
+        // 1DM+ 式整行填充：青绿从左填到百分比；选中/焦点行填充更实带描边。
+        setRowBackground(holder.binding.rowContent, selected || holder.binding.getRoot().isFocused(), progress);
         holder.binding.getRoot().setOnFocusChangeListener((view, hasFocus) ->
-                setRowBackground(view, selected || hasFocus));
+                setRowBackground(holder.binding.rowContent, selected || hasFocus, progress));
         holder.binding.more.setOnClickListener(view -> showMenu(view, item));
         holder.binding.getRoot().setOnClickListener(view -> listener.onItemClick(item));
         holder.binding.getRoot().setOnLongClickListener(view -> {
@@ -205,26 +210,57 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         menu.show();
     }
 
-    private void setRowBackground(View root, boolean highlighted) {
-        root.setBackgroundResource(highlighted ? R.drawable.shape_download_row_selected : R.drawable.shape_download_row);
+    private void setRowBackground(View row, boolean highlighted, int progress) {
+        row.setBackgroundResource(highlighted ? R.drawable.shape_download_row_selected : R.drawable.shape_download_row);
+        Drawable background = row.getBackground();
+        if (background instanceof LayerDrawable layer) {
+            Drawable fill = layer.findDrawableByLayerId(R.id.downloadProgressFill);
+            if (fill instanceof ClipDrawable clip) clip.setLevel(Math.max(0, Math.min(100, progress)) * 100);
+        }
     }
 
-    /** 左下小字：「百分比 | 大小」。 */
+    /** 左下小字（1DM+ 式）：「百分比 | 大小 - 第N个，共M个分片」（分片数仅 HLS 有登记时显示）。 */
     private String metaLeftText(Download item) {
         long size = item.getTotalBytes() > 0 ? item.getTotalBytes() : item.getDownloadedBytes();
         int progress = item.isDone() ? 100 : item.getProgress();
-        if (progress >= 0 && size > 0) return progress + "% | " + formatSize(size);
-        if (progress >= 0) return progress + "%";
-        if (size > 0) return formatSize(item.getDownloadedBytes()) + " / " + formatSize(size);
-        return "";
+        StringBuilder text = new StringBuilder();
+        if (progress >= 0) text.append(progress).append('%');
+        if (size > 0) {
+            if (text.length() > 0) text.append(" | ");
+            text.append(formatSize(size));
+        }
+        int[] segments = FileDownloadEngine.segmentInfo(item.getId());
+        if (segments != null && segments[1] > 0) {
+            if (text.length() > 0) text.append(" - ");
+            text.append("第").append(segments[0]).append("个，共").append(segments[1]).append("个分片");
+        }
+        return text.toString();
     }
 
-    /** 右下小字：状态 + 速度/失败原因。 */
+    /** 右下小字（1DM+ 式）：下载中「速度 已用/剩余」，其余状态文字/失败原因。 */
     private String statusText(Download item) {
-        if (item.isDone()) return ResUtil.getString(R.string.download_completed);
+        if (item.isDone()) {
+            startTimes.remove(item.getId());
+            return ResUtil.getString(R.string.download_completed);
+        }
+        if (item.getStatus() == Download.DOWNLOADING) {
+            long now = SystemClock.uptimeMillis();
+            long start = startTimes.computeIfAbsent(item.getId(), id -> now);
+            long elapsedSec = Math.max(0, (now - start) / 1000);
+            Long speed = speeds.get(item.getId());
+            String speedText = speed != null && speed > 0 ? formatSize(speed) + "/s" : "0.00B/s";
+            long remainSec = -1;
+            int progress = item.getProgress();
+            if (speed != null && speed > 0 && item.getTotalBytes() > item.getDownloadedBytes()) {
+                remainSec = (item.getTotalBytes() - item.getDownloadedBytes()) / speed;
+            } else if (progress > 0 && progress < 100 && elapsedSec > 0) {
+                remainSec = elapsedSec * (100 - progress) / progress;
+            }
+            return speedText + "  " + formatDuration(elapsedSec) + "/" + (remainSec >= 0 ? formatDuration(remainSec) : "未知");
+        }
+        if (item.getStatus() != Download.PAUSED) startTimes.remove(item.getId());
         int res = switch (item.getStatus()) {
             case Download.QUEUED -> R.string.download_queued;
-            case Download.DOWNLOADING -> R.string.download_downloading;
             case Download.PAUSED -> R.string.download_paused;
             case Download.FAILED -> R.string.download_failed;
             case Download.CANCELLED -> R.string.download_cancelled;
@@ -234,11 +270,14 @@ public class DownloadAdapter extends BaseDiffAdapter<Download, DownloadAdapter.V
         if (item.isFailed() && item.getFailureReason() != null && !item.getFailureReason().isEmpty()) {
             text += "：" + item.getFailureReason();
         }
-        if (item.getStatus() == Download.DOWNLOADING) {
-            Long speed = speeds.get(item.getId());
-            if (speed != null && speed > 0) text += " · " + formatSize(speed) + "/s";
-        }
         return text;
+    }
+
+    /** 1DM+ 式时长：53s / 5m38s / 1h02m。 */
+    private static String formatDuration(long seconds) {
+        if (seconds < 60) return seconds + "s";
+        if (seconds < 3600) return (seconds / 60) + "m" + (seconds % 60) + "s";
+        return (seconds / 3600) + "h" + String.format(Locale.US, "%02dm", (seconds % 3600) / 60);
     }
 
     public static String formatSize(long bytes) {

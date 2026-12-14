@@ -197,41 +197,13 @@
                     android:background="@drawable/shape_music_turntable_switch"
                     android:visibility="gone" />
 
-                <!-- 白色唱臂：支点固定右上角（中心距右/上各 30dp），针臂长 150dp。
-                     黑胶播放 +14°/暂停 -10°；唱机（唱片更小）播放 +16°/暂停 -4° 停靠机台内 -->
-                <FrameLayout
-                    android:id="@+id/tonearm"
+                <!-- 唱臂整图（vector，340 基准播放位）：黑胶支点唱片上方中间弯臂落右上黑边，
+                     唱机右上银球座粗臂大黑唱头压右缘；暂停绕支点外摆。 -->
+                <ImageView
+                    android:id="@+id/tonearmImage"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent">
-
-                    <View
-                        android:id="@+id/tonearmBar"
-                        android:layout_width="6dp"
-                        android:layout_height="150dp"
-                        android:layout_gravity="top|end"
-                        android:layout_marginTop="30dp"
-                        android:layout_marginEnd="27dp"
-                        android:background="@drawable/shape_music_tonearm_bar" />
-
-                    <View
-                        android:id="@+id/tonearmHead"
-                        android:layout_width="24dp"
-                        android:layout_height="36dp"
-                        android:layout_gravity="top|end"
-                        android:layout_marginTop="162dp"
-                        android:layout_marginEnd="18dp"
-                        android:background="@drawable/shape_music_tonearm_head" />
-
-                    <View
-                        android:id="@+id/tonearmPivot"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
-                        android:layout_gravity="top|end"
-                        android:layout_marginTop="8dp"
-                        android:layout_marginEnd="8dp"
-                        android:background="@drawable/shape_music_tonearm_pivot"
-                        android:elevation="3dp" />
-                </FrameLayout>
+                    android:layout_height="match_parent"
+                    android:src="@drawable/ic_music_tonearm_vinyl" />
             </FrameLayout>
 
             <androidx.recyclerview.widget.RecyclerView
