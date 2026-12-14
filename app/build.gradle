@@ -39,7 +39,7 @@ android {
     ndkVersion "29.0.14206865"
 
     defaultConfig {
-        applicationId "com.fongmi.android.tv"
+        applicationId "com.yutvro.yingshi"
         minSdk libs.versions.minSdk.get().toInteger()
         targetSdk libs.versions.targetSdk.get().toInteger()
         // 浮光掠影自有版本：v1.0.0 + 构建日期，versionCode 用日期保证可覆盖升级
