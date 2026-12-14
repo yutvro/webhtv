@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.fragment;
 
+import android.content.Intent;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -36,6 +37,7 @@ import com.fongmi.android.tv.ui.adapter.MusicDownloadAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicPlaylistAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
+import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
@@ -87,6 +89,8 @@ public class MusicFragment extends BaseFragment {
     private int autoRetryCount;
     private boolean autoAdvanceCategory;
     private Runnable retryAction;
+    // 用户点分类页签时置位：分类歌曲加载完直接进播放页播第一首，队列为该分类全部歌曲。
+    private boolean autoPlayCategory;
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -664,7 +668,7 @@ public class MusicFragment extends BaseFragment {
             Class type = categories.get(i);
             int index = i;
             com.google.android.material.button.MaterialButton button = chip(type.getTypeName());
-            button.setOnClickListener(view -> selectCategory(index));
+            button.setOnClickListener(view -> selectCategory(index, true));
             categoryButtons.add(button);
             binding.categories.addView(button);
         }
@@ -674,6 +678,10 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void selectCategory(int index) {
+        selectCategory(index, false);
+    }
+
+    private void selectCategory(int index, boolean autoPlay) {
         if (index < 0 || index >= categories.size()) return;
         // 从收藏/最近/已下载点分类也要回首页：先切浏览模式+网格，
         // 否则 loadCategory 回调因 mode 不是 BROWSE 被丢弃，首页空白，
@@ -687,7 +695,8 @@ public class MusicFragment extends BaseFragment {
             binding.recycler.setAdapter(playlistAdapter);
         }
         autoRetryCount = 0;
-        retryAction = () -> selectCategory(index);
+        autoPlayCategory = autoPlay;
+        retryAction = () -> selectCategory(index, autoPlay);
         searchKeyword = "";
         currentTid = categories.get(index).getTypeId();
         page = 1;
@@ -730,6 +739,10 @@ public class MusicFragment extends BaseFragment {
                     }
                     autoAdvanceCategory = false;
                     showVods(list, more);
+                    if (!more && autoPlayCategory) {
+                        autoPlayCategory = false;
+                        playCategoryTracks(new ArrayList<>(list), token);
+                    }
                 });
             } catch (Exception e) {
                 App.post(() -> {
@@ -768,7 +781,7 @@ public class MusicFragment extends BaseFragment {
             if (categories.get(i).getTypeId().equals(currentTid)) current = i;
         }
         if (current >= 0 && current + 1 < categories.size()) {
-            selectCategory(current + 1);
+            selectCategory(current + 1, autoPlayCategory);
             return true;
         }
         autoAdvanceCategory = false;
@@ -872,19 +885,11 @@ public class MusicFragment extends BaseFragment {
 
     // ---------- 详情：首页内二级视图 ----------
 
+    /** 点歌单直接播放：拉详情取全部歌曲，进播放页播第一首，不再进二级选歌页。 */
     private void openDetail(MusicPlaylist item) {
         Vod target = null;
         for (Vod vod : vods) if (vod.getId().equals(item.id)) target = vod;
         if (target == null || site == null) return;
-        mode = Mode.DETAIL;
-        updateChrome();
-        binding.detailTitle.setText(target.getName());
-        binding.detailSubtitle.setText(target.getRemarks());
-        detailCoverUrl = target.getPic() == null ? "" : target.getPic();
-        ImgUtil.load(target.getName(), detailCoverUrl, binding.detailCover);
-        binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
-        binding.recycler.setAdapter(trackAdapter);
-        trackAdapter.setItems(new ArrayList<>());
         setStatus(getString(R.string.music_loading));
         Site targetSite = site;
         int token = ++generation;
@@ -894,31 +899,96 @@ public class MusicFragment extends BaseFragment {
             try {
                 Result result = SiteApi.detailContent(targetSite.getKey(), id);
                 App.post(() -> {
-                    if (binding == null || token != generation || mode != Mode.DETAIL) return;
-                    detailVod = result.getVod();
-                    if (detailVod == null || TextUtils.isEmpty(detailVod.getName())) detailVod = fallback;
-                    binding.detailTitle.setText(detailVod.getName());
-                    // 详情图为空时保留外边歌单封面，别把已显示的封面刷没。
-                    if (!TextUtils.isEmpty(detailVod.getPic())) detailCoverUrl = detailVod.getPic();
-                    else if (!TextUtils.isEmpty(fallback.getPic())) detailCoverUrl = fallback.getPic();
-                    ImgUtil.load(detailVod.getName(), detailCoverUrl, binding.detailCover);
-                    flags = detailVod.getFlags() == null ? new ArrayList<>() : detailVod.getFlags();
-                    buildFlags();
-                    if (flags.isEmpty()) {
-                        tracks = new ArrayList<>();
-                        trackAdapter.setItems(tracks);
+                    if (binding == null || token != generation) return;
+                    Vod detail = result.getVod();
+                    if (detail == null || TextUtils.isEmpty(detail.getName())) detail = fallback;
+                    String cover = !TextUtils.isEmpty(detail.getPic()) ? detail.getPic() : fallback.getPic();
+                    List<MusicTrack> list = buildTracks(targetSite, detail, cover);
+                    if (list.isEmpty()) {
                         setStatus(getString(R.string.music_empty));
-                    } else {
-                        selectFlag(0);
+                        return;
                     }
+                    setStatus("");
+                    playAndOpen(list);
                 });
             } catch (Exception e) {
                 App.post(() -> {
-                    if (binding == null || token != generation || mode != Mode.DETAIL) return;
-                    setStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
+                    if (binding == null || token != generation) return;
+                    setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
                 });
             }
         });
+    }
+
+    /**
+     * 点分类直接播放：逐个拉该分类歌单详情，汇总全部歌曲为播放队列，
+     * 进播放页播第一首。歌单过多时只汇总前 30 个，避免长时间等待。
+     */
+    private void playCategoryTracks(List<Vod> list, int token) {
+        Site targetSite = site;
+        if (targetSite == null || list.isEmpty()) return;
+        setStatus(getString(R.string.music_loading));
+        Task.execute(() -> {
+            List<MusicTrack> all = new ArrayList<>();
+            int limit = Math.min(list.size(), 30);
+            for (int i = 0; i < limit; i++) {
+                Vod vod = list.get(i);
+                if (vod == null || TextUtils.isEmpty(vod.getId())) continue;
+                try {
+                    Result result = SiteApi.detailContent(targetSite.getKey(), vod.getId());
+                    Vod detail = result.getVod();
+                    if (detail == null || TextUtils.isEmpty(detail.getName())) detail = vod;
+                    String cover = !TextUtils.isEmpty(detail.getPic()) ? detail.getPic() : vod.getPic();
+                    all.addAll(buildTracks(targetSite, detail, cover));
+                } catch (Exception ignored) {
+                    // 单个歌单拉取失败跳过，不挡整个分类播放。
+                }
+            }
+            App.post(() -> {
+                if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                if (all.isEmpty()) {
+                    setRetryStatus(getString(R.string.music_empty));
+                    return;
+                }
+                setStatus("");
+                playAndOpen(all);
+            });
+        });
+    }
+
+    /** 播第一首并打开播放页（MusicPlayer.play 本身只起服务不跳页）。 */
+    private void playAndOpen(List<MusicTrack> list) {
+        if (list == null || list.isEmpty() || binding == null) return;
+        tracks = list;
+        MusicPlayer.play(list, 0);
+        startActivity(new Intent(requireContext(), MusicPlayerActivity.class));
+    }
+
+    /** 详情第一条线路的集数转歌曲列表（歌单直达播放与分类汇总共用）。 */
+    private List<MusicTrack> buildTracks(Site targetSite, Vod detail, String coverUrl) {
+        List<MusicTrack> list = new ArrayList<>();
+        if (targetSite == null || detail == null) return list;
+        List<Flag> detailFlags = detail.getFlags() == null ? new ArrayList<>() : detail.getFlags();
+        if (detailFlags.isEmpty()) return list;
+        Flag flag = detailFlags.get(0);
+        List<Episode> episodes = flag.getEpisodes() == null ? new ArrayList<>() : flag.getEpisodes();
+        for (Episode episode : episodes) {
+            if (episode == null || TextUtils.isEmpty(episode.getUrl())) continue;
+            MusicTrack track = new MusicTrack();
+            track.source = "t4";
+            track.t4SiteKey = targetSite.getKey();
+            track.t4Flag = flag.getFlag();
+            track.t4EpisodeUrl = episode.getUrl();
+            track.id = targetSite.getKey() + "|" + flag.getFlag() + "|" + episode.getUrl();
+            track.name = TextUtils.isEmpty(episode.getName()) ? detail.getName() : episode.getName();
+            track.singer = !TextUtils.isEmpty(detail.getActor())
+                    ? detail.getActor() : MusicT4.displayName(targetSite);
+            track.album = detail.getName();
+            track.cover = !TextUtils.isEmpty(detail.getPic()) ? detail.getPic() : coverUrl;
+            track.playlistCover = coverUrl;
+            list.add(track);
+        }
+        return list;
     }
 
     private void buildFlags() {

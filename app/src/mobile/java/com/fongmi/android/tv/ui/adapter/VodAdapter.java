@@ -89,13 +89,15 @@ public class VodAdapter extends BaseDiffAdapter<Vod, BaseVodHolder> {
         holder.initView(item);
         boolean checked = selected.contains(item);
         holder.itemView.setSelected(checked);
-        holder.itemView.setAlpha(checked ? 0.4f : 1f);
+        holder.itemView.setAlpha(1f);
+        holder.setCheck(multiMode, checked);
     }
 
     @Override
     public void onViewRecycled(@NonNull BaseVodHolder holder) {
         holder.itemView.setAlpha(1f);
         holder.itemView.setSelected(false);
+        holder.setCheck(false, false);
         holder.unbind();
     }
 

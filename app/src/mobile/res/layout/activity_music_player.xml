@@ -75,7 +75,7 @@
             android:gravity="center"
             android:maxLines="1"
                         android:textColor="#22242A"
-            android:textSize="20sp"
+            android:textSize="21sp"
             android:textStyle="bold" />
 
         <com.google.android.material.textview.MaterialTextView
@@ -191,7 +191,7 @@
                 <View
                     android:id="@+id/lamp"
                     android:layout_width="16dp"
-                    android:layout_height="44dp"
+                    android:layout_height="60dp"
                     android:layout_gravity="bottom|start"
                     android:layout_marginStart="26dp"
                     android:layout_marginBottom="26dp"
@@ -332,11 +332,11 @@
                 android:src="@drawable/ic_music_more" />
         </LinearLayout>
 
-            <!-- 功能行 6 小图标：收藏 / 歌词 / 下载 / 跳片头片尾 / 歌词样式 / 定时（三样式同位置常显） -->
+            <!-- 功能行 6 小按钮：收藏 / 歌词 / 下载 / 跳片头片尾 / 歌词样式 / 定时（无倍速、无专业音效） -->
             <LinearLayout
                 android:id="@+id/functionRow"
                 android:layout_width="match_parent"
-                android:layout_height="40dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
@@ -344,7 +344,7 @@
                 <ImageButton
                     android:id="@+id/favorite"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="44dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="收藏"
@@ -354,12 +354,14 @@
                 <ImageButton
                     android:id="@+id/lyricsBtn"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="44dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="歌词"
                     android:padding="9dp"
                     android:src="@drawable/ic_music_lyrics" />
+
+
 
                 <FrameLayout
                     android:layout_width="0dp"
@@ -395,7 +397,7 @@
                 <ImageButton
                     android:id="@+id/skip"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="44dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="跳过片头片尾"
@@ -405,7 +407,7 @@
                 <ImageButton
                     android:id="@+id/lyricStyle"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="44dp"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="歌词样式"

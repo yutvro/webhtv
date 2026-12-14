@@ -268,7 +268,9 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         if (versionAboutRunnable != null) versionHandler.removeCallbacks(versionAboutRunnable);
         if (versionClickCount >= 6) {
             versionClickCount = 0;
-            mBinding.blockAdult.setVisibility(mBinding.blockAdult.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            int visibility = mBinding.blockAdult.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
+            mBinding.blockAdult.setVisibility(visibility);
+            mBinding.blacklist.setVisibility(visibility);
             return;
         }
         versionAboutRunnable = () -> {

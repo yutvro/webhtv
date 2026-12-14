@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 羊壳黑胶样式底：米色浅底 -->
+<!-- 羊壳黑胶样式底：浅紫粉渐变 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient android:angle="270" android:startColor="#F5EFE8" android:centerColor="#F2EAE2" android:endColor="#EFE6DC" android:type="linear" />
+    <gradient android:angle="270" android:startColor="#E7E1F0" android:centerColor="#EFE4EE" android:endColor="#F4E3EC" android:type="linear" />
 </shape>

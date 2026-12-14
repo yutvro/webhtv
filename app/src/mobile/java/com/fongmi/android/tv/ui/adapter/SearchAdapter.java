@@ -8,6 +8,10 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
+import android.view.View;
+import android.widget.TextView;
+
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.AdapterSearchBinding;
 import com.fongmi.android.tv.databinding.AdapterVodRectBinding;
@@ -97,7 +101,13 @@ public class SearchAdapter extends BaseDiffAdapter<Vod, RecyclerView.ViewHolder>
         Vod item = getItem(position);
         boolean checked = selected.contains(item);
         holder.itemView.setSelected(checked);
-        holder.itemView.setAlpha(checked ? 0.4f : 1f);
+        holder.itemView.setAlpha(1f);
+        TextView check = holder.itemView.findViewById(R.id.check);
+        if (check != null) {
+            check.setVisibility(multiMode ? View.VISIBLE : View.GONE);
+            check.setText(checked ? "\u2713" : "");
+            check.setBackgroundResource(checked ? R.drawable.shape_vod_check_on : R.drawable.shape_vod_check_off);
+        }
         if (holder instanceof GridHolder gridHolder) {
             gridHolder.initView(item);
             return;

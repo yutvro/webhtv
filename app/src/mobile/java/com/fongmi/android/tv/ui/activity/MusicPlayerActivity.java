@@ -358,7 +358,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         // 唱针几何（340dp 基准）：黑胶支点唱片上方中间偏右小白点(230,20)臂长130，
         // 唱机支点机台右上银座(310,30)臂长150。子件按 k 等比。
         boolean tt = style == STYLE_TURNTABLE;
-        float px = tt ? 310 : 230, py = tt ? 30 : 20, armLen = tt ? 150 : 130;
+        float px = tt ? 310 : 185, py = tt ? 30 : 8, armLen = tt ? 150 : 140;
         int barW = tt ? 6 : 4, headW = tt ? 24 : 18, headH = tt ? 36 : 14, pivotSize = tt ? 44 : 18;
         setBox(binding.tonearmBar, barW, (int) armLen, (int) py, (int) (340 - px - barW / 2f), k);
         setBox(binding.tonearmHead, headW, headH, (int) (py + armLen - headH / 2f), (int) (340 - px - headW / 2f), k);
@@ -628,15 +628,15 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         View arm = binding.tonearm;
         arm.post(() -> {
             float density = getResources().getDisplayMetrics().density;
-            // 黑胶支点(230,20)臂长130：播放 -33° 针头落唱片右上边缘，暂停 -47° 抬到边缘外，角度差小。
-            // 唱机支点(310,30)臂长150：播放 +10° 针头落胶纹，暂停 -4° 停靠机台内。
+            // 黑胶支点(185,8)唱片上方中间、臂长140：播放 -42° 针头落右上黑边，暂停 -52° 抬到边缘外。
+            // 唱机支点(310,30)臂长150：播放 +6° 针头贴唱片右缘，暂停 -6° 停靠机台内。
             float k = arm.getWidth() / (340f * density);
             boolean tt = style == STYLE_TURNTABLE;
-            arm.setPivotX((tt ? 310 : 230) * density * k);
-            arm.setPivotY((tt ? 30 : 20) * density * k);
+            arm.setPivotX((tt ? 310 : 185) * density * k);
+            arm.setPivotY((tt ? 30 : 8) * density * k);
             float angle = tt
-                    ? (playing ? 10f : -4f)
-                    : (playing ? -33f : -47f);
+                    ? (playing ? 6f : -6f)
+                    : (playing ? -42f : -52f);
             arm.animate().rotation(angle).setDuration(650).start();
         });
     }
