@@ -28,6 +28,10 @@ try {
     }
 } catch (Exception ignored) { /* Source archives may not contain Git metadata. */ }
 
+// 固定 debug 签名：keystore 以 base64 文本存仓库（连接器不能推二进制），构建前由 decodeDebugKeystore 解码到 build 目录，
+// 避免 CI 每次生成不同 debug 签名导致覆盖安装失败
+def debugKeystoreFile = layout.buildDirectory.file('debug.keystore').get().asFile
+
 android {
     namespace = 'com.fongmi.android.tv'
 
@@ -93,6 +97,12 @@ android {
     sourceSets.main.jniLibs.srcDir(rootProject.file('third_party/exo-ass-native/prebuilt'))
 
     signingConfigs {
+        debug {
+            storeFile debugKeystoreFile
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
         release {
             if (hasReleaseSigning) {
                 storeFile file(localProps['storeFile'])
@@ -104,6 +114,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.debug
+        }
         release {
             minifyEnabled = !fastRelease
             shrinkResources = !fastRelease
@@ -166,6 +179,23 @@ tasks.named('preBuild').configure { dependsOn(decodeIcon) }
 tasks.configureEach { task ->
     if (task.name.startsWith('merge') && task.name.endsWith('Resources')) {
         task.dependsOn(decodeIcon)
+    }
+}
+
+// 固定 debug 签名解码：debug.keystore.b64 -> build/debug.keystore（signingConfigs.debug 指向它）
+def decodeDebugKeystore = tasks.register('decodeDebugKeystore') {
+    def b64File = layout.projectDirectory.file('debug.keystore.b64')
+    inputs.file(b64File)
+    outputs.file(debugKeystoreFile)
+    doLast {
+        debugKeystoreFile.parentFile.mkdirs()
+        debugKeystoreFile.bytes = b64File.asFile.text.replaceAll('\\s', '').decodeBase64()
+    }
+}
+tasks.named('preBuild').configure { dependsOn(decodeDebugKeystore) }
+tasks.configureEach { task ->
+    if (task.name.startsWith('validateSigning') || task.name.startsWith('package')) {
+        task.dependsOn(decodeDebugKeystore)
     }
 }
 
