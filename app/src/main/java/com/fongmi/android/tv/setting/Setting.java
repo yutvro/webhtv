@@ -354,7 +354,7 @@ public class Setting {
     }
 
     public static boolean isBlockAdult() {
-        return Prefers.getBoolean("block_adult");
+        return Prefers.getBoolean("block_adult", true);
     }
 
     public static void putBlockAdult(boolean block) {
