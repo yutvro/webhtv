@@ -64,7 +64,8 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
     }
 
     private int getIcon(Class item) {
-        return Cache.get(item).isEmpty() ? 0 : item.getFilter() ? R.drawable.ic_vod_filter_off : R.drawable.ic_vod_filter_on;
+        boolean hasFilter = !item.getFilters().isEmpty() || !Cache.get(item).isEmpty();
+        return !hasFilter ? 0 : item.getFilter() ? R.drawable.ic_vod_filter_off : R.drawable.ic_vod_filter_on;
     }
 
     public interface OnClickListener {

@@ -9,8 +9,10 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
+import com.fongmi.android.tv.bean.Filter;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.bean.Value;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.setting.AdultFilter;
@@ -28,10 +30,13 @@ import com.github.catvod.utils.Util;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import okhttp3.Call;
 import okhttp3.Response;
@@ -298,10 +303,45 @@ public class SiteApi {
 
     private static void setTypes(@NonNull Site site, @NonNull Result result) {
         result.getTypes().stream().filter(type -> result.getFilters().containsKey(type.getTypeId())).forEach(type -> type.setFilters(result.getFilters().get(type.getTypeId())));
+        addSingapore(result.getTypes());
         if (site.getCategories().isEmpty()) return;
         Map<String, Class> typeByName = new HashMap<>();
         result.getTypes().forEach(type -> typeByName.put(type.getTypeName(), type));
         List<Class> types = site.getCategories().stream().map(typeByName::get).filter(Objects::nonNull).toList();
         if (!types.isEmpty()) result.setTypes(types);
+    }
+
+    // 地区行在中国香港后补新加坡（源数据没有时）；同一 List/Filter 被多 type 共用时只处理一次
+    private static void addSingapore(List<Class> types) {
+        if (types == null || types.isEmpty()) return;
+        Set<List<Filter>> seenLists = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<Filter> seenFilters = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Class type : types) {
+            if (type == null) continue;
+            List<Filter> filters = type.getFilters();
+            if (filters.isEmpty() || !seenLists.add(filters)) continue;
+            for (Filter filter : filters) {
+                if (filter == null || !seenFilters.add(filter)) continue;
+                List<Value> values = filter.getValue();
+                if (values.isEmpty()) continue;
+                int hongKong = -1;
+                boolean singapore = false;
+                for (int i = 0; i < values.size(); i++) {
+                    Value value = values.get(i);
+                    if (value == null) continue;
+                    if ("新加坡".equals(value.getN()) || "新加坡".equals(value.getV())) singapore = true;
+                    if (hongKong < 0 && ("中国香港".equals(value.getN()) || "中国香港".equals(value.getV()))) hongKong = i;
+                }
+                if (hongKong < 0 || singapore) continue;
+                Value item = Value.create("新加坡", "新加坡");
+                try {
+                    values.add(hongKong + 1, item);
+                } catch (UnsupportedOperationException e) {
+                    List<Value> copy = new ArrayList<>(values);
+                    copy.add(hongKong + 1, item);
+                    filter.setValue(copy);
+                }
+            }
+        }
     }
 }

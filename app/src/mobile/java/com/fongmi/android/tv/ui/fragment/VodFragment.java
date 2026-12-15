@@ -317,6 +317,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     /** TV 版式内嵌筛选：当前分类有 filters 时在分类行下方展开多排 chips，点选即刷新列表。 */
     private void updateFilterPanel(int position) {
+        if (mAdapter != null) mAdapter.setFilterExpanded(mFilterExpanded);
         if (mBinding == null || mAdapter == null || position < 0 || position >= mAdapter.getItemCount()
                 || mAdapter.get(position).getFilters().isEmpty() || isNativeChromeHidden()) {
             if (mBinding != null) mBinding.filterRows.setVisibility(View.GONE);

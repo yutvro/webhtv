@@ -61,12 +61,17 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     private BlacklistMultiSelect mMultiSelect;
 
     public static TypeFragment newInstance(String key, String typeId, Style style, HashMap<String, String> extend, boolean folder) {
+        return newInstance(key, typeId, style, extend, folder, null);
+    }
+
+    public static TypeFragment newInstance(String key, String typeId, Style style, HashMap<String, String> extend, boolean folder, List<Filter> filters) {
         Bundle args = new Bundle();
         args.putString("key", key);
         args.putString("typeId", typeId);
         args.putBoolean("folder", folder);
         args.putParcelable("style", style);
         args.putSerializable("extend", extend);
+        if (filters != null && !filters.isEmpty()) args.putParcelableArrayList("filters", new ArrayList<>(filters));
         TypeFragment fragment = new TypeFragment();
         fragment.setArguments(args);
         return fragment;
@@ -93,7 +98,12 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private List<Filter> getFilter() {
-        return Cache.copy(getTypeId());
+        ArrayList<Filter> filters = getArguments().getParcelableArrayList("filters");
+        if (filters == null || filters.isEmpty()) return Cache.copy(getTypeId());
+        // 副本：后续 setSelected 只改副本，不污染 type 自带/源数据
+        List<Filter> copy = new ArrayList<>();
+        for (Filter filter : filters) if (filter != null) copy.add(filter.copy());
+        return copy;
     }
 
     private Site getSite() {

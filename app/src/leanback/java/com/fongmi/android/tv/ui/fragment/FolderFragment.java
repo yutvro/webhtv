@@ -18,6 +18,7 @@ import com.fongmi.android.tv.ui.activity.VodActivity;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 
 public class FolderFragment extends BaseFragment {
@@ -58,12 +59,14 @@ public class FolderFragment extends BaseFragment {
     @Override
     protected void initView() {
         mType = getType();
-        getChildFragmentManager().beginTransaction().replace(R.id.container, TypeFragment.newInstance(getKey(), mType.getTypeId(), mType.getStyle(), getExtend(), mType.isFolder())).commit();
+        getChildFragmentManager().beginTransaction().replace(R.id.container, TypeFragment.newInstance(getKey(), mType.getTypeId(), mType.getStyle(), getExtend(), mType.isFolder(), mType.getFilters())).commit();
     }
 
     private HashMap<String, String> getExtend() {
         HashMap<String, String> extend = new HashMap<>();
-        for (Filter filter : Cache.get(mType)) if (filter.getInit() != null) extend.put(filter.getKey(), filter.getInit());
+        List<Filter> filters = mType.getFilters();
+        if (filters.isEmpty()) filters = Cache.get(mType);
+        for (Filter filter : filters) if (filter != null && filter.getInit() != null) extend.put(filter.getKey(), filter.getInit());
         return extend;
     }
 

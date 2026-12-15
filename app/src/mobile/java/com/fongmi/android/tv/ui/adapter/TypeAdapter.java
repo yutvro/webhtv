@@ -1,9 +1,12 @@
 package com.fongmi.android.tv.ui.adapter;
 
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.content.res.AppCompatResources;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.fongmi.android.tv.R;
@@ -19,6 +22,7 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
 
     private final OnClickListener listener;
     private final List<Class> mItems;
+    private boolean mFilterExpanded = true;
 
     public TypeAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -50,9 +54,19 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
     }
 
     public void setSelected(int position) {
+        if (position < 0 || position >= mItems.size()) return;
         for (Class item : mItems) item.setSelected(false);
         mItems.get(position).setSelected(true);
         notifyItemRangeChanged(0, mItems.size());
+    }
+
+    /** 筛选面板展开状态，只影响选中分类漏斗图标的明暗。 */
+    public void setFilterExpanded(boolean expanded) {
+        if (mFilterExpanded == expanded) return;
+        mFilterExpanded = expanded;
+        for (int i = 0; i < mItems.size(); i++) {
+            if (mItems.get(i).isSelected()) notifyItemChanged(i);
+        }
     }
 
     public Class get(int position) {
@@ -80,9 +94,21 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
         holder.binding.text.setText(item.getTypeName());
         holder.binding.text.setSelected(item.isSelected());
         boolean hasFilter = !item.getFilters().isEmpty();
-        holder.binding.text.setCompoundDrawablesWithIntrinsicBounds(0, 0, hasFilter ? R.drawable.ic_fab_filter : 0, 0);
+        holder.binding.text.setCompoundDrawables(null, null, hasFilter ? filterIcon(holder, item) : null, null);
         holder.binding.text.setCompoundDrawablePadding(hasFilter ? ResUtil.dp2px(2) : 0);
         holder.binding.text.setOnClickListener(v -> listener.onItemClick(position, item));
+    }
+
+    /** 小漏斗：选中且展开白色不透明，选中收起半透明，未选中更淡。 */
+    private Drawable filterIcon(ViewHolder holder, Class item) {
+        Drawable icon = AppCompatResources.getDrawable(holder.itemView.getContext(), R.drawable.ic_fab_filter);
+        if (icon == null) return null;
+        icon = icon.mutate();
+        int size = ResUtil.dp2px(16);
+        icon.setBounds(0, 0, size, size);
+        icon.setTint(Color.WHITE);
+        icon.setAlpha(item.isSelected() ? (mFilterExpanded ? 255 : 160) : 110);
+        return icon;
     }
 
     public class ViewHolder extends RecyclerView.ViewHolder {
