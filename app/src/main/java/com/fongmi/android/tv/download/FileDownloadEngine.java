@@ -35,6 +35,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import okhttp3.Call;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -70,7 +72,28 @@ public final class FileDownloadEngine {
         return thread;
     });
     private static boolean wifiRetryScheduled;
+    private static boolean watchdogStarted;
     private static volatile OkHttpClient client;
+
+    /** 单文件/分片传输自动重试次数（不含首次尝试），退避递增。 */
+    private static final int MAX_TRANSFER_RETRIES = 3;
+    private static final long[] RETRY_BACKOFF_MS = {2_000, 5_000, 10_000};
+    /** 整集直链失效时自动重新解析的上限（内存计数，防死循环；手动继续/重新批量时清零）。 */
+    private static final int MAX_AUTO_RERESOLVE = 2;
+    private static final Map<String, Integer> AUTO_RERESOLVE_COUNTS = new ConcurrentHashMap<>();
+    /**
+     * 看门狗：下载中约 50 秒没有有效进展（累计收到 64KB 或完成一个分片）就取消当前连接走重试路径。
+     * 只看“有没有字节”不够：服务器涓流发包时读超时永远不触发、速度显示 0.00B/s 却一直挂下载中。
+     */
+    private static final long STALL_TIMEOUT_MS = 50_000;
+    private static final long WATCHDOG_INTERVAL_MS = 10_000;
+    private static final long MEANINGFUL_BYTES = 64 * 1024;
+    /** 看门狗独立线程，不与 WiFi/重新解析共用 SCHEDULER，免得被别的调度任务堵住。 */
+    private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "file-download-watchdog");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private FileDownloadEngine() {
     }
@@ -79,6 +102,31 @@ public final class FileDownloadEngine {
         volatile boolean paused;
         volatile boolean cancelled;
         volatile Call call;
+        /** 最后一次有有效进展的时间（uptimeMillis），看门狗据此判停滞。 */
+        volatile long lastProgressMs;
+        /** 自上次有效进展以来累计收到的字节，攒够 MEANINGFUL_BYTES 才刷新 lastProgressMs。 */
+        volatile long bytesSinceProgress;
+        /** 当前连接是被看门狗取消的（区别于用户暂停/删除），重试循环据此走重试而非停下。 */
+        volatile boolean stalled;
+    }
+
+    /** 看门狗取消停滞连接后重试仍无进展：整集走自动重新解析换新直链。 */
+    private static final class StallException extends IOException {
+        StallException() {
+            super("连接停滞无进展");
+        }
+    }
+
+    /** HTTP 状态码异常：403/404/410 等要快速上抛走重新解析，不能和普通 IOException 混在一起。 */
+    private static final class HttpException extends IOException {
+        final int code;
+        final long retryAfterMs;
+
+        HttpException(int code, long retryAfterMs) {
+            super("HTTP " + code);
+            this.code = code;
+            this.retryAfterMs = retryAfterMs;
+        }
     }
 
     /** 暂停/取消信号，靠异常 unwind 当前传输。 */
@@ -109,9 +157,12 @@ public final class FileDownloadEngine {
             TaskState state = STATES.computeIfAbsent(item.getId(), id -> new TaskState());
             state.paused = false;
             state.cancelled = false;
+            state.stalled = false;
+            touch(state);
             if (ACTIVE.contains(item.getId()) || QUEUE.contains(item.getId())) return;
             QUEUE.offer(item.getId());
         }
+        ensureWatchdog();
         pump();
     }
 
@@ -165,6 +216,7 @@ public final class FileDownloadEngine {
         }
         deleteFiles(downloadId, localPath);
         STATES.remove(downloadId);
+        AUTO_RERESOLVE_COUNTS.remove(downloadId);
         FileDownloadService.refresh(App.get());
     }
 
@@ -182,6 +234,68 @@ public final class FileDownloadEngine {
     public static boolean isActive(String downloadId) {
         synchronized (LOCK) {
             return ACTIVE.contains(downloadId) || QUEUE.contains(downloadId);
+        }
+    }
+
+    /** 用户是否已暂停该任务（解析队列入队前检查，防暂停后被自动路径复活）。 */
+    static boolean isPaused(String downloadId) {
+        TaskState state = downloadId == null ? null : STATES.get(downloadId);
+        return state != null && state.paused && !state.cancelled;
+    }
+
+    /** 手动继续/重新批量时清暂停标记，否则解析队列会把手动重试也当成用户暂停而拦下。 */
+    public static void clearPaused(String downloadId) {
+        TaskState state = downloadId == null ? null : STATES.get(downloadId);
+        if (state != null && !state.cancelled) state.paused = false;
+    }
+
+    /** 手动继续/重新批量下载时清零自动重新解析计数，重新给足自动恢复机会。 */
+    public static void clearAutoRetry(String downloadId) {
+        if (downloadId != null) AUTO_RERESOLVE_COUNTS.remove(downloadId);
+    }
+
+    private static void touch(TaskState state) {
+        state.bytesSinceProgress = 0;
+        state.lastProgressMs = SystemClock.uptimeMillis();
+    }
+
+    /** 收到字节：攒够 64KB 才算有效进展，涓流发包骗不过看门狗。 */
+    private static void onBytesReceived(TaskState state, int count) {
+        state.bytesSinceProgress += count;
+        if (state.bytesSinceProgress >= MEANINGFUL_BYTES) touch(state);
+    }
+
+    /** 看门狗只启动一次：定期扫 ACTIVE 任务，长时间无进展就取消当前连接，传输重试接手恢复。 */
+    private static void ensureWatchdog() {
+        synchronized (LOCK) {
+            if (watchdogStarted) return;
+            watchdogStarted = true;
+        }
+        WATCHDOG.scheduleWithFixedDelay(FileDownloadEngine::checkStalled,
+                WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static void checkStalled() {
+        try {
+            long now = SystemClock.uptimeMillis();
+            List<String> active;
+            synchronized (LOCK) {
+                active = new ArrayList<>(ACTIVE);
+            }
+            for (String id : active) {
+                TaskState state = STATES.get(id);
+                if (state == null || state.paused || state.cancelled) continue;
+                Call call = state.call;
+                if (call == null) continue;
+                if (now - state.lastProgressMs < STALL_TIMEOUT_MS) continue;
+                // 先刷新时间戳给重试+退避留宽限，避免看门狗反复取消刚恢复的连接。
+                state.stalled = true;
+                touch(state);
+                android.util.Log.w("FileDownloadEngine", "watchdog cancel stalled download: " + id);
+                call.cancel();
+            }
+        } catch (Exception ignored) {
+            // 看门狗自身不能挂，下一轮继续扫。
         }
     }
 
@@ -225,7 +339,19 @@ public final class FileDownloadEngine {
         for (String id : toStart) {
             Thread thread = new Thread(() -> runTask(id), "file-download-" + id.substring(0, Math.min(8, id.length())));
             thread.setDaemon(true);
-            thread.start();
+            try {
+                thread.start();
+            } catch (Throwable e) {
+                // 线程起不来不能让 ACTIVE 永久占位（其余任务永远排队、状态挂下载中）：
+                // 释放占位并稍后重新入队。
+                synchronized (LOCK) {
+                    ACTIVE.remove(id);
+                }
+                SCHEDULER.schedule(() -> {
+                    Download row = Download.find(id);
+                    if (row != null && row.isActive()) enqueue(row);
+                }, 15, TimeUnit.SECONDS);
+            }
         }
         if (!toStart.isEmpty()) FileDownloadService.start(App.get());
     }
@@ -243,6 +369,9 @@ public final class FileDownloadEngine {
 
     private static void runTask(String downloadId) {
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
+        touch(state);
+        boolean autoRetry = false;
+        String autoReason = null;
         try {
             Download item = Download.find(downloadId);
             // 记录刚入队时可能还没落库，稍等重试，别直接丢弃任务（否则永远等待下载）。
@@ -267,6 +396,7 @@ public final class FileDownloadEngine {
             } else {
                 downloadProgressive(item, state);
             }
+            AUTO_RERESOLVE_COUNTS.remove(downloadId);
         } catch (StoppedException e) {
             if (e.wifiWait && !state.cancelled && !state.paused) {
                 // 仅 WiFi 且不在 WiFi：回排队，15 秒后自动重试（连上 WiFi 即续传）。
@@ -292,10 +422,29 @@ public final class FileDownloadEngine {
             } else {
                 android.util.Log.w("FileDownloadEngine", "download failed: " + downloadId, e);
                 String reason = shortReason(e);
-                updateRoom(downloadId, row -> {
-                    row.setStatus(Download.FAILED);
-                    row.setFailureReason(reason);
-                });
+                int autoCount = AUTO_RERESOLVE_COUNTS.getOrDefault(downloadId, 0);
+                if (isReResolvable(e) && autoCount < MAX_AUTO_RERESOLVE) {
+                    // 签名直链/分片地址排队久了过期（403/404/410）或清单失效：
+                    // 自动重新解析直链再入队续下已下分片，不用等用户手动点继续。
+                    // 先标 FAILED（解析队列据此接管），真正触发放在 finally 移除
+                    // ACTIVE 之后，避免解析队列把本任务当成还在下载而跳过。
+                    AUTO_RERESOLVE_COUNTS.put(downloadId, autoCount + 1);
+                    autoRetry = true;
+                    autoReason = reason;
+                    updateRoom(downloadId, row -> {
+                        if (row.isDone() || row.isPaused()) return;
+                        row.setStatus(Download.FAILED);
+                        row.setFailureReason(reason + "，正在重新解析");
+                    });
+                } else {
+                    String finalReason = isReResolvable(e) && autoCount >= MAX_AUTO_RERESOLVE
+                            ? reason + "，自动重新解析已达上限" : reason;
+                    updateRoom(downloadId, row -> {
+                        if (row.isDone() || row.isPaused()) return;
+                        row.setStatus(Download.FAILED);
+                        row.setFailureReason(finalReason);
+                    });
+                }
             }
         } finally {
             state.call = null;
@@ -304,7 +453,26 @@ public final class FileDownloadEngine {
             }
             FileDownloadService.refresh(App.get());
             pump();
+            if (autoRetry) {
+                String reason = autoReason;
+                SCHEDULER.schedule(() -> {
+                    // 等待期间用户暂停/删除了就不要复活；记录状态由 DownloadCenter 再核一遍。
+                    if (state.cancelled || state.paused) return;
+                    DownloadCenter.autoReResolve(downloadId, reason);
+                }, 2, TimeUnit.SECONDS);
+            }
         }
+    }
+
+    /** 直链失效类失败：重新解析能拿到新地址；普通网络错误已在传输层重试，不走这里。 */
+    private static boolean isReResolvable(Exception e) {
+        if (e instanceof StallException) return true;
+        if (e instanceof HttpException) {
+            int code = ((HttpException) e).code;
+            return code == 401 || code == 403 || code == 404 || code == 410;
+        }
+        String message = e == null ? null : e.getMessage();
+        return message != null && message.contains("播放列表");
     }
 
     // ------------------------- HLS -------------------------
@@ -411,7 +579,7 @@ public final class FileDownloadEngine {
             }
         }
 
-        Progress progress = new Progress(item.getId(), segments.size());
+        Progress progress = new Progress(item.getId(), segments.size(), state);
         // 密钥与 init 段先下（体积小，失败早暴露）。
         for (Map.Entry<String, String> entry : keyFiles.entrySet()) {
             downloadToFile(item, state, resolve(baseUrl, entry.getKey()), new File(dir, entry.getValue()), null, progress);
@@ -540,7 +708,7 @@ public final class FileDownloadEngine {
         String ext = extensionOf(item.getResolvedUrl(), null);
         if (ext == null) ext = extensionOfMime(item.getMimeType());
         File target = new File(root, item.getId() + ext);
-        Progress progress = new Progress(item.getId(), 0);
+        Progress progress = new Progress(item.getId(), 0, state);
         downloadToFile(item, state, item.getResolvedUrl(), target, null, progress);
         long bytes = target.length();
         updateRoom(item.getId(), row -> {
@@ -561,7 +729,39 @@ public final class FileDownloadEngine {
      * 已有 .part（或 target 本身是渐进式大文件）时发 Range 续传，服务器不支持 Range（回 200）则重下。
      * byteRange 非空时是 HLS #EXT-X-BYTERANGE 分片，按指定范围下载成独立文件。
      */
+    /**
+     * 带自动重试的单文件传输：瞬时错误（IOException/超时/HTTP 429/5xx/看门狗取消停滞连接）
+     * 退避重试 {@link #MAX_TRANSFER_RETRIES} 次，每次都按 .part/已下字节 Range 续传；
+     * HTTP 403/404/410 等直链失效快速上抛，由整集自动重新解析接手，不在原地址死重试。
+     * 退避等待中可被暂停/取消打断。
+     */
     private static void downloadToFile(Download item, TaskState state, String url, File target, String byteRange, Progress progress) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
+            checkStopped(state);
+            if (attempt > 0) checkWifi(state);
+            try {
+                downloadToFileOnce(item, state, url, target, byteRange, progress);
+                return;
+            } catch (StoppedException e) {
+                throw e;
+            } catch (IOException e) {
+                if (state.cancelled) throw new StoppedException(false);
+                if (state.paused) throw new StoppedException(true);
+                last = e;
+                boolean stalled = state.stalled;
+                state.stalled = false;
+                if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
+                    if (stalled) throw new StallException();
+                    throw e;
+                }
+                sleepBeforeRetry(state, e, attempt);
+            }
+        }
+        throw last != null ? last : new IOException("下载失败");
+    }
+
+    private static void downloadToFileOnce(Download item, TaskState state, String url, File target, String byteRange, Progress progress) throws IOException {
         if (target.exists() && target.length() > 0 && byteRange == null && progress.isSegmentMode()) return;
         File part = new File(target.getParentFile(), target.getName() + ".part");
         long existing = part.exists() ? part.length() : 0;
@@ -581,6 +781,7 @@ public final class FileDownloadEngine {
 
         Call call = client().newCall(builder.build());
         state.call = call;
+        touch(state);
         try (Response response = call.execute()) {
             if (response.code() == 416 && existing > 0) {
                 // Range 超出文件大小：本地已有完整文件。
@@ -588,7 +789,7 @@ public final class FileDownloadEngine {
                 progress.onBytes(existing, existing);
                 return;
             }
-            if (!response.isSuccessful()) throw new IOException("HTTP " + response.code());
+            if (!response.isSuccessful()) throw new HttpException(response.code(), retryAfterMs(response));
             ResponseBody body = response.body();
             if (body == null) throw new IOException("服务器没有返回内容");
             boolean append = response.code() == 206 && existing > 0;
@@ -601,12 +802,16 @@ public final class FileDownloadEngine {
                 int n;
                 while ((n = in.read(buffer)) >= 0) {
                     checkStopped(state);
+                    if (n == 0) continue;
                     out.write(buffer, 0, n);
                     written += n;
-                    if (!progress.isSegmentMode()) progress.onBytes(written, total);
+                    onBytesReceived(state, n);
+                    if (progress.isSegmentMode()) progress.onPartialBytes(written);
+                    else progress.onBytes(written, total);
                 }
                 out.flush();
             }
+            if (written == 0) throw new IOException("服务器没有返回内容");
             if (total > 0 && written < total) throw new IOException("下载中断，请重试");
             if (!directToTarget) {
                 if (target.exists()) target.delete();
@@ -655,7 +860,33 @@ public final class FileDownloadEngine {
     /** 拉取清单文本；重定向后的最终 URL 记在 lastFinalUrl，供相对分片解析。 */
     private static final ThreadLocal<String> LAST_FINAL_URL = new ThreadLocal<>();
 
+    /** 清单拉取同样带传输重试；403/404/410 快速上抛走整集重新解析。 */
     private static String fetchText(Download item, TaskState state, String url) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
+            checkStopped(state);
+            if (attempt > 0) checkWifi(state);
+            try {
+                return fetchTextOnce(item, state, url);
+            } catch (StoppedException e) {
+                throw e;
+            } catch (IOException e) {
+                if (state.cancelled) throw new StoppedException(false);
+                if (state.paused) throw new StoppedException(true);
+                last = e;
+                boolean stalled = state.stalled;
+                state.stalled = false;
+                if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
+                    if (stalled) throw new StallException();
+                    throw e;
+                }
+                sleepBeforeRetry(state, e, attempt);
+            }
+        }
+        throw last != null ? last : new IOException("播放列表拉取失败");
+    }
+
+    private static String fetchTextOnce(Download item, TaskState state, String url) throws IOException {
         // data: 内嵌清单（爱奇艺解析返回 data:application/vnd.apple.mpegurl;base64,...）：
         // 直接解码，不发网络请求。分片须为绝对地址，相对分片在 downloadHls 处明确报错。
         if (url != null && url.regionMatches(true, 0, "data:", 0, 5)) {
@@ -671,18 +902,67 @@ public final class FileDownloadEngine {
         applyHeaders(builder, url, item);
         Call call = client().newCall(builder.build());
         state.call = call;
+        touch(state);
         try (Response response = call.execute()) {
-            if (!response.isSuccessful()) throw new IOException("HTTP " + response.code());
+            if (!response.isSuccessful()) throw new HttpException(response.code(), retryAfterMs(response));
             LAST_FINAL_URL.set(response.request().url().toString());
             ResponseBody body = response.body();
             if (body == null) throw new IOException("服务器没有返回内容");
-            return body.string();
+            String text = body.string();
+            touch(state);
+            if (TextUtils.isEmpty(text)) throw new IOException("服务器没有返回内容");
+            return text;
         } catch (IOException e) {
             if (state.cancelled) throw new StoppedException(false);
             if (state.paused) throw new StoppedException(true);
             throw e;
         } finally {
             if (state.call == call) state.call = null;
+        }
+    }
+
+    /** 瞬时错误才重试：看门狗取消、普通 IOException、HTTP 429/5xx；其余 4xx 是直链问题，重试原地址没用。 */
+    private static boolean isRetryable(TaskState state, IOException e) {
+        if (e instanceof HttpException) {
+            int code = ((HttpException) e).code;
+            return code == 429 || code >= 500;
+        }
+        String message = e.getMessage();
+        // 本地落盘类错误重试也解决不了，快速失败写明原因。
+        if (message != null && (message.contains("无法保存") || message.contains("无法创建")
+                || message.contains("播放列表"))) return false;
+        return true;
+    }
+
+    /** 退避等待（2s/5s/10s，429 尊重 Retry-After 上限 30s），分片睡眠以便暂停/取消立即打断。 */
+    private static void sleepBeforeRetry(TaskState state, IOException e, int attempt) throws IOException {
+        // 退避加随机抖动：两集同时卡死时不要同一秒一起重试再撞服务器限流。
+        long delay = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
+                + java.util.concurrent.ThreadLocalRandom.current().nextInt(1000);
+        if (e instanceof HttpException) delay = Math.max(delay, Math.min(((HttpException) e).retryAfterMs, 30_000));
+        touch(state);
+        long deadline = SystemClock.uptimeMillis() + delay;
+        while (SystemClock.uptimeMillis() < deadline) {
+            checkStopped(state);
+            try {
+                Thread.sleep(Math.min(100, Math.max(1, deadline - SystemClock.uptimeMillis())));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                checkStopped(state);
+                throw new IOException("下载被中断");
+            }
+        }
+        checkStopped(state);
+        touch(state);
+    }
+
+    private static long retryAfterMs(Response response) {
+        String value = response.header("Retry-After");
+        if (TextUtils.isEmpty(value)) return 0;
+        try {
+            return Math.max(0, Long.parseLong(value.trim())) * 1000;
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 
@@ -703,9 +983,15 @@ public final class FileDownloadEngine {
         if (current == null) {
             synchronized (FileDownloadEngine.class) {
                 if (client == null) {
+                    // 借播放器 client 的拦截器/DNS/代理，但连接池与 dispatcher 独立：
+                    // 共用池时播放侧的死连接/淘汰会波及下载，两集同时卡死也无从隔离。
                     client = OkHttp.player().newBuilder()
-                            .connectTimeout(30, TimeUnit.SECONDS)
-                            .readTimeout(60, TimeUnit.SECONDS)
+                            .dispatcher(new Dispatcher())
+                            .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
+                            .connectTimeout(15, TimeUnit.SECONDS)
+                            .readTimeout(45, TimeUnit.SECONDS)
+                            .writeTimeout(30, TimeUnit.SECONDS)
+                            .retryOnConnectionFailure(true)
                             .build();
                 }
                 current = client;
@@ -724,13 +1010,18 @@ public final class FileDownloadEngine {
     private static final class Progress {
         private final String downloadId;
         private final int totalSegments;
+        private final TaskState state;
         private int doneSegments;
         private long downloadedBytes;
+        /** HLS 已完成分片字节 + 当前分片已下字节：分片没下完时下载页速度/字节也要动，不能假装 0 速。 */
+        private long completedBytes;
+        private long partialBytes;
         private long lastWriteMs;
 
-        Progress(String downloadId, int totalSegments) {
+        Progress(String downloadId, int totalSegments, TaskState state) {
             this.downloadId = downloadId;
             this.totalSegments = totalSegments;
+            this.state = state;
             if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{0, totalSegments});
         }
 
@@ -739,9 +1030,17 @@ public final class FileDownloadEngine {
         }
 
         void onSegmentDone(long segmentBytes) {
+            touch(state);
             doneSegments++;
             if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{doneSegments, totalSegments});
-            downloadedBytes += segmentBytes;
+            completedBytes += segmentBytes;
+            partialBytes = 0;
+            downloadedBytes = completedBytes;
+            write(false);
+        }
+
+        void onPartialBytes(long written) {
+            partialBytes = written;
             write(false);
         }
 
@@ -758,7 +1057,7 @@ public final class FileDownloadEngine {
         private void write(boolean force) {
             int percent = totalSegments > 0 ? (int) Math.min(99, doneSegments * 100L / totalSegments) : -1;
             long total = -1;
-            if (totalSegments > 0 && doneSegments > 0) total = downloadedBytes * totalSegments / doneSegments;
+            if (totalSegments > 0 && doneSegments > 0) total = completedBytes * totalSegments / doneSegments;
             write(force, percent, total);
         }
 
@@ -766,7 +1065,7 @@ public final class FileDownloadEngine {
             long now = SystemClock.uptimeMillis();
             if (!force && now - lastWriteMs < 1000) return;
             lastWriteMs = now;
-            long bytes = downloadedBytes;
+            long bytes = totalSegments > 0 ? completedBytes + partialBytes : downloadedBytes;
             updateRoom(downloadId, row -> {
                 if (row.isDone()) return;
                 row.setStatus(Download.DOWNLOADING);
@@ -951,6 +1250,21 @@ public final class FileDownloadEngine {
     /** 失败短原因（中文），风格与 DownloadCenter.ProgressListener 一致。 */
     private static String shortReason(Exception error) {
         if (error == null) return "未知错误";
+        if (error instanceof StallException) return "连接停滞无进展";
+        if (error instanceof HttpException) {
+            int code = ((HttpException) error).code;
+            if (code == 401 || code == 403 || code == 404 || code == 410) return "直链已失效（HTTP " + code + "）";
+            if (code == 429) return "服务器限流（HTTP 429）";
+            if (code >= 500) return "服务器错误（HTTP " + code + "）";
+            return "服务器拒绝请求（HTTP " + code + "）";
+        }
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        String name = cause.getClass().getSimpleName();
+        if ("SocketTimeoutException".equals(name)) return "连接超时，已自动重试";
+        if ("UnknownHostException".equals(name)) return "网络无法连接";
+        if ("ConnectException".equals(name)) return "无法连接服务器，已自动重试";
+        if ("SSLException".equals(name) || "SSLHandshakeException".equals(name)) return "安全连接失败";
         String message = error.getMessage();
         if (!TextUtils.isEmpty(message) && message.startsWith("HTTP ")) return "服务器拒绝请求（" + message + "）";
         if (!TextUtils.isEmpty(message) && isChinese(message)) return message;

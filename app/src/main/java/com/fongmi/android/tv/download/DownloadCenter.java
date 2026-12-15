@@ -256,6 +256,13 @@ public final class DownloadCenter {
             Notify.show(R.string.download_wifi_only);
             return false;
         }
+        // 用户手动重新批量：自动重新解析计数清零，重新给足自动恢复机会。
+        for (Episode episode : episodes) {
+            if (episode == null) continue;
+            String id = downloadId(history.getKey(), episode.getUrl());
+            FileDownloadEngine.clearAutoRetry(id);
+            FileDownloadEngine.clearPaused(id);
+        }
         boolean started = BatchDownloadResolver.start(context.getApplicationContext(), history, siteKey, flagName, new ArrayList<>(episodes), (added, failed) -> {
             if (failed > 0) Notify.show(ResUtil.getString(R.string.download_batch_fail, added, failed));
             else if (added > 0) Notify.show(ResUtil.getString(R.string.download_batch_done, added));
@@ -417,6 +424,8 @@ public final class DownloadCenter {
         Download item = Download.find(downloadId);
         if (item == null) return;
         if (item.isDone()) return;
+        FileDownloadEngine.clearAutoRetry(downloadId);
+        FileDownloadEngine.clearPaused(downloadId);
         if (item.isFailed() || item.getStatus() == Download.CANCELLED
                 || TextUtils.isEmpty(item.getResolvedUrl())) {
             // 直链为空的是批量占位（或解析中断留下的孤儿），没有地址可续传，重新解析。
@@ -471,12 +480,51 @@ public final class DownloadCenter {
     }
 
     /**
+     * 整集自动重新解析（引擎直链失效/停滞时调用）：静默走单集解析队列换新直链再入队，
+     * 已下分片保留续传。记录已被删/已完成/已暂停/已被用户手动恢复（非 FAILED）时不复活；
+     * 无法重新解析（历史已删）或解析失败时标 FAILED 并写清原因。不弹提示，避免整批刷屏。
+     */
+    static boolean autoReResolve(String downloadId, String reason) {
+        if (TextUtils.isEmpty(downloadId)) return false;
+        Download item = Download.find(downloadId);
+        if (item == null || item.isDone() || item.isPaused() || item.isActive()) return false;
+        if (FileDownloadEngine.isPaused(downloadId)) return false;
+        History history = TextUtils.isEmpty(item.getHistoryKey()) ? null : History.find(item.getHistoryKey());
+        if (history == null || TextUtils.isEmpty(item.getEpisodeUrl())) {
+            item.setStatus(Download.FAILED);
+            item.setFailureReason(reason);
+            item.save();
+            return false;
+        }
+        String flagName = !TextUtils.isEmpty(item.getFlagName()) ? item.getFlagName() : history.getVodFlag();
+        Episode episode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
+        boolean started = BatchDownloadResolver.start(App.get(), history, history.getSiteKey(), flagName,
+                Collections.singletonList(episode), (added, failed) -> {
+                    if (failed <= 0) return;
+                    Download row = Download.find(downloadId);
+                    if (row != null && row.isFailed()) {
+                        row.setFailureReason(reason + "，重新解析失败");
+                        row.save();
+                    }
+                });
+        if (!started) {
+            Download row = Download.find(downloadId);
+            if (row != null && row.isFailed()) {
+                row.setFailureReason(reason);
+                row.save();
+            }
+        }
+        return started;
+    }
+
+    /**
      * 删除下载。默认（isAutoCleanup 开）从 Media3 移除（删缓存）并删 Room 行；
      * isAutoCleanup 关时只删 Room 行、保留 Media3 索引和已缓存的数据（之后重新入队可直接复用缓存），
      * 这是因为 Media3 的 removeDownload 删缓存是整体行为、没有“只删索引不删缓存”的接口。
      */
     public static void remove(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
+        FileDownloadEngine.clearAutoRetry(downloadId);
         Download item = Download.find(downloadId);
         if (item != null) unregisterHeaders(item.getResolvedUrl());
         // Room 行同步删（已 allowMainThreadQueries）：异步删时用户删完立刻重新下载，

@@ -79,13 +79,20 @@ public final class BatchDownloadResolver {
         final boolean wasFailed;
         /** 已下载/真在下载/已在解析队列：不解析，直接算已加入。 */
         final boolean skip;
+        /** 入队时本就是暂停（用户手动批量点了它，允许恢复）；解析中途才被暂停则不要复活。 */
+        final boolean wasPaused;
 
         Item(Episode episode, String downloadId, boolean ownPlaceholder, boolean wasFailed, boolean skip) {
+            this(episode, downloadId, ownPlaceholder, wasFailed, skip, false);
+        }
+
+        Item(Episode episode, String downloadId, boolean ownPlaceholder, boolean wasFailed, boolean skip, boolean wasPaused) {
             this.episode = episode;
             this.downloadId = downloadId;
             this.ownPlaceholder = ownPlaceholder;
             this.wasFailed = wasFailed;
             this.skip = skip;
+            this.wasPaused = wasPaused;
         }
     }
 
@@ -154,6 +161,7 @@ public final class BatchDownloadResolver {
                 return new Item(episode, downloadId, true, false, false);
             }
             boolean wasFailed = existing != null && (existing.isFailed() || existing.getStatus() == Download.CANCELLED);
+            boolean wasPaused = existing != null && existing.isPaused();
             if (existing == null) {
                 Download placeholder = new Download();
                 placeholder.setId(downloadId);
@@ -173,7 +181,7 @@ public final class BatchDownloadResolver {
                 placeholder.save();
             }
             PENDING.add(downloadId);
-            return new Item(episode, downloadId, existing == null, wasFailed, false);
+            return new Item(episode, downloadId, existing == null, wasFailed, false, wasPaused);
         }
     }
 
@@ -219,8 +227,17 @@ public final class BatchDownloadResolver {
 
     private enum Outcome {SUCCESS, RETRYABLE, FAILED}
 
+    /** 解析中途被用户删除/暂停：不要再解析或入队复活它（入队时本就暂停的手动批量除外）。 */
+    private static boolean stoppedByUser(Item item) {
+        Download row = Download.find(item.downloadId);
+        if (row == null) return true;
+        if (item.wasPaused) return false;
+        return row.isPaused() || FileDownloadEngine.isPaused(item.downloadId);
+    }
+
     /** 解析一集并入队：解析失败延时重试一次；最终失败把占位/失败记录标记 FAILED。 */
     private static boolean resolveAndEnqueue(Batch batch, Item item) {
+        if (stoppedByUser(item)) return false;
         Outcome outcome = resolveOnce(batch, item);
         if (outcome == Outcome.RETRYABLE) {
             try {
@@ -228,8 +245,8 @@ public final class BatchDownloadResolver {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            // 重试前再确认：占位被用户删掉就别再解析复活它。
-            if (item.ownPlaceholder && Download.find(item.downloadId) == null) return false;
+            // 重试前再确认：被用户删掉/暂停就别再解析复活它。
+            if (stoppedByUser(item)) return false;
             outcome = resolveOnce(batch, item);
         }
         if (outcome == Outcome.SUCCESS) return true;
@@ -283,8 +300,8 @@ public final class BatchDownloadResolver {
 
     /** 快路径支持的直接入队；UNSUPPORTED_FORMAT 时走探测分支；其余结果算失败。 */
     private static boolean enqueueResolved(Batch batch, Item item, String resolvedUrl, Map<String, String> headers, String format) {
-        // 解析期间占位被用户删掉：不要把已删的集又下回来。
-        if (item.ownPlaceholder && Download.find(item.downloadId) == null) return false;
+        // 解析期间被用户删掉/暂停：不要把已删/已暂停的集又下回来（enqueueInternal 会重建记录）。
+        if (stoppedByUser(item)) return false;
         DownloadEligibility.Result eligible = DownloadCenter.canDownload(resolvedUrl, format, false, false);
         if (eligible == DownloadEligibility.Result.SUPPORTED) {
             return DownloadCenter.enqueueQuiet(batch.context, batch.history, item.episode, resolvedUrl, headers, format, null, batch.flagName);
@@ -302,6 +319,7 @@ public final class BatchDownloadResolver {
         if (!item.ownPlaceholder && !item.wasFailed) return;
         Download row = Download.find(item.downloadId);
         if (row == null || row.isDone()) return;
+        if (!item.wasPaused && (row.isPaused() || FileDownloadEngine.isPaused(item.downloadId))) return;
         if (row.isActive() && !TextUtils.isEmpty(row.getResolvedUrl())) return;
         row.setStatus(Download.FAILED);
         row.setFailureReason(reason);
