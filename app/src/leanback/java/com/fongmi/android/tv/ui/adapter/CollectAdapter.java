@@ -11,6 +11,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.bean.Collect;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.AdapterTypeBinding;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.ArrayList;
@@ -43,6 +44,11 @@ public class CollectAdapter extends RecyclerView.Adapter<CollectAdapter.ViewHold
     public void add(List<Vod> items) {
         if (mItems.isEmpty()) return;
         mItems.get(0).getList().addAll(items);
+    }
+
+    /** 拉黑后清掉各站点缓存列表里的已屏蔽影片，切换站点不会再显示。 */
+    public void removeBlocked() {
+        for (Collect item : mItems) item.getList().removeIf(Blacklist::isBlocked);
     }
 
     public void clear() {

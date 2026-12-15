@@ -267,7 +267,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         selector.addPresenter(ListRow.class, new CustomRowPresenter(16, FocusHighlight.ZOOM_FACTOR_SMALL, HorizontalGridView.FOCUS_SCROLL_ALIGNED), HistoryPresenter.class);
         mBinding.recycler.setAdapter(new ItemBridgeAdapter(mAdapter = new ArrayObjectAdapter(selector)));
         mBinding.recycler.setVerticalSpacing(ResUtil.dp2px(16));
-        mBinding.typeRecycler.setHorizontalSpacing(ResUtil.dp2px(16));
+        mBinding.typeRecycler.setHorizontalSpacing(ResUtil.dp2px(10));
         mBinding.typeRecycler.setRowHeight(android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         mBinding.typeRecycler.setAdapter(mTypeAdapter = new TypeAdapter(this));
     }
@@ -429,7 +429,16 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mBinding.typeRecycler.setVisibility(View.GONE);
             return;
         }
-        mTypeAdapter.addAll(result.getTypes());
+        java.util.List<Class> types = new java.util.ArrayList<>();
+        if (!result.getList().isEmpty()) {
+            Class home = new Class();
+            home.setTypeName(getString(R.string.vod_home));
+            home.setTypeId("home");
+            home.setSelected(true);
+            types.add(home);
+        }
+        types.addAll(result.getTypes());
+        mTypeAdapter.addAll(types);
         mBinding.typeRecycler.setVisibility(View.VISIBLE);
     }
 
@@ -609,8 +618,14 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void onItemClick(Class item) {
+        if (item.isHome()) {
+            mBinding.recycler.scrollToPosition(0);
+            requestContentFocus();
+            return;
+        }
         Result result = mHomeResult == null || mHomeResult.getTypes().isEmpty() ? mResult : mHomeResult;
-        VodActivity.start(this, getHome().getKey(), result, mTypeAdapter.indexOf(item));
+        int index = result.getTypes().indexOf(item);
+        VodActivity.start(this, getHome().getKey(), result, Math.max(index, 0));
     }
 
     @Override

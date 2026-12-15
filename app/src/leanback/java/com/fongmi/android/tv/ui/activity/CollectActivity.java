@@ -24,8 +24,10 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.ActivityCollectBinding;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.SiteHealthStore;
+import com.fongmi.android.tv.ui.dialog.BlacklistDialog;
 import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.ui.adapter.CollectAdapter;
 import com.fongmi.android.tv.ui.adapter.SearchAdapter;
@@ -53,6 +55,7 @@ public class CollectActivity extends BaseActivity implements CollectAdapter.OnCl
     private int mPendingCollectPosition = RecyclerView.NO_POSITION;
     private boolean mScrolling;
     private boolean mLeavingForPlayback;
+    private BlacklistMultiSelect mMultiSelect;
 
     public static void start(Activity activity, String keyword) {
         start(activity, keyword, null);
@@ -333,6 +336,7 @@ public class CollectActivity extends BaseActivity implements CollectAdapter.OnCl
 
     @Override
     public void onItemClick(Vod item) {
+        if (BlacklistMultiSelect.isActive()) return;
         long start = System.currentTimeMillis();
         setResult(Activity.RESULT_OK);
         mLeavingForPlayback = true;
@@ -352,6 +356,25 @@ public class CollectActivity extends BaseActivity implements CollectAdapter.OnCl
             if (canLoadImage()) Glide.with(this).pauseRequests();
             SpiderDebug.log("collect-flow", "leave cleanup cost=%dms", System.currentTimeMillis() - cleanup);
         }, 200);
+    }
+
+    @Override
+    public boolean onLongClick(Vod item) {
+        if (item.isAction() || item.isFolder()) return false;
+        if (mMultiSelect == null) mMultiSelect = new BlacklistMultiSelect(this,
+                () -> mSearchAdapter.getAllItems(),
+                () -> mSearchAdapter.notifyDataSetChanged(),
+                this::purgeBlocked,
+                () -> mBinding.recycler.requestFocus());
+        BlacklistDialog.showMenu(this, item, this::purgeBlocked, () -> mMultiSelect.start(item));
+        return true;
+    }
+
+    private void purgeBlocked() {
+        mSearchAdapter.removeBlocked();
+        mCollectAdapter.removeBlocked();
+        mPendingItems.removeIf(Blacklist::isBlocked);
+        mBinding.recycler.requestFocus();
     }
 
     @Override
@@ -409,6 +432,7 @@ public class CollectActivity extends BaseActivity implements CollectAdapter.OnCl
             if (mImageScrollListener != null) mBinding.recycler.removeOnScrollListener(mImageScrollListener);
         }
         if (mViewModel != null) mViewModel.stopSearch();
+        if (mMultiSelect != null) mMultiSelect.destroy();
         removeApplyCollect();
         mPendingItems.clear();
         SiteHealthStore.flush();

@@ -1,8 +1,9 @@
 package com.fongmi.android.tv.ui.adapter;
 
 import android.text.TextUtils;
-import android.view.LayoutInflater;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -11,8 +12,12 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestBuilder;
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.AdapterSearchBinding;
+import com.fongmi.android.tv.setting.Blacklist;
+import com.fongmi.android.tv.ui.base.VodPress;
+import com.fongmi.android.tv.ui.dialog.BlacklistMultiSelect;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 
@@ -38,6 +43,8 @@ public class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.ViewHolder
     public interface OnClickListener {
 
         void onItemClick(Vod item);
+
+        boolean onLongClick(Vod item);
 
         boolean onItemKey(int position, int keyCode, KeyEvent event);
     }
@@ -86,6 +93,18 @@ public class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.ViewHolder
         notifyItemRangeInserted(start, target - start);
     }
 
+    /** 全部搜索结果（全选用，含还没懒加载显示出来的）。 */
+    public List<Vod> getAllItems() {
+        return new ArrayList<>(source);
+    }
+
+    /** 拉黑后移除已屏蔽影片，显示列表与源列表一起清，切换站点不会再冒出来。 */
+    public void removeBlocked() {
+        items.removeIf(Blacklist::isBlocked);
+        source.removeIf(Blacklist::isBlocked);
+        notifyDataSetChanged();
+    }
+
     public void clear() {
         this.items.clear();
         this.source.clear();
@@ -129,8 +148,12 @@ public class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.ViewHolder
         holder.binding.remark.setText(item.getRemarks());
         holder.binding.site.setVisibility(item.getSiteVisible());
         holder.binding.remark.setVisibility(item.getRemarkVisible());
-        holder.binding.getRoot().setOnClickListener(v -> listener.onItemClick(item));
-        holder.binding.getRoot().setOnKeyListener((v, keyCode, event) -> listener.onItemKey(holder.getBindingAdapterPosition(), keyCode, event));
+        holder.setCheck(item);
+        VodPress.bind(holder.binding.getRoot(), item, () -> {
+            if (BlacklistMultiSelect.toggle(item)) holder.setCheck(item);
+            else listener.onItemClick(item);
+        }, () -> BlacklistMultiSelect.showActions() || listener.onLongClick(item),
+                (v, keyCode, event) -> listener.onItemKey(holder.getBindingAdapterPosition(), keyCode, event));
         ImgUtil.load(item.getName(), item.getPic(), holder.binding.image, width, height);
     }
 
@@ -138,6 +161,7 @@ public class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.ViewHolder
     public void onViewRecycled(@NonNull ViewHolder holder) {
         Glide.with(holder.binding.image).clear(holder.binding.image);
         holder.setMarquee(false);
+        VodPress.clear(holder.binding.getRoot());
     }
 
     public static class ViewHolder extends RecyclerView.ViewHolder {
@@ -151,6 +175,15 @@ public class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.ViewHolder
             binding.name.setHorizontallyScrolling(true);
             binding.name.setMarqueeRepeatLimit(-1);
             binding.getRoot().setOnFocusChangeListener((view, hasFocus) -> setMarquee(hasFocus));
+        }
+
+        /** 多选勾选标记：选中紫底白勾，未选空心圆，非多选隐藏（与 VodHolder 一致）。 */
+        void setCheck(Vod item) {
+            boolean multi = BlacklistMultiSelect.isActive();
+            boolean checked = BlacklistMultiSelect.isChecked(item);
+            binding.check.setVisibility(multi ? View.VISIBLE : View.GONE);
+            binding.check.setText(checked ? "\u2713" : "");
+            binding.check.setBackgroundResource(checked ? R.drawable.shape_vod_check_on : R.drawable.shape_vod_check_off);
         }
 
         private void bindName(String name) {

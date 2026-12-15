@@ -194,7 +194,8 @@ public class JarLoader {
 
     public Spider getSpider(String key, String api, String ext, String jar) {
         String jaKey = Util.md5(jar);
-        String spKey = jaKey + key;
+        // 缓存 key 含 ext 摘要：ext 先是地址、后拉到内容时重新 init，不被旧实例占位。
+        String spKey = jaKey + key + Util.md5(ext == null ? "" : ext);
         return spiders.computeIfAbsent(spKey, k -> {
             long start = System.currentTimeMillis();
             try {

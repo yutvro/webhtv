@@ -55,10 +55,19 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
         Class item = mItems.get(position);
         holder.binding.text.setText(item.getTypeName());
         holder.binding.getRoot().setSelected(item.isSelected());
-        holder.binding.getRoot().setNextFocusUpId(R.id.title);
-        holder.binding.getRoot().setNextFocusDownId(R.id.recycler);
-        holder.binding.text.setCompoundDrawablePadding(ResUtil.dp2px(4));
-        holder.binding.text.setCompoundDrawablesWithIntrinsicBounds(0, 0, getIcon(item), 0);
+        holder.binding.text.setCompoundDrawablePadding(ResUtil.dp2px(3));
+        int icon = getIcon(item);
+        if (icon == 0) {
+            holder.binding.text.setCompoundDrawables(null, null, null, null);
+        } else {
+            android.graphics.drawable.Drawable drawable = androidx.core.content.ContextCompat.getDrawable(holder.binding.text.getContext(), icon);
+            if (drawable != null) {
+                drawable = drawable.mutate();
+                int size = ResUtil.dp2px(14);
+                drawable.setBounds(0, 0, size, size);
+            }
+            holder.binding.text.setCompoundDrawables(null, null, drawable, null);
+        }
         holder.binding.text.setListener(() -> mListener.onRefresh(item));
         holder.binding.getRoot().setOnClickListener(v -> mListener.onItemClick(item));
     }

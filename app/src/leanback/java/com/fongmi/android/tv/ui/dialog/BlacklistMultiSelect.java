@@ -39,6 +39,10 @@ public class BlacklistMultiSelect {
     private final Activity activity;
     private final Supplier<ArrayObjectAdapter> adapterSupplier;
     private final Runnable afterPurge;
+    // 搜索页是 RecyclerView + List<Vod>，不用 ArrayObjectAdapter，走这三个回调。
+    private final Supplier<List<Vod>> itemsSupplier;
+    private final Runnable refreshAction;
+    private final Runnable purgeAction;
     // Vod.equals 只比 id，跨站同 id 会串，用身份集合按对象勾选。
     private final Set<Vod> selected = Collections.newSetFromMap(new IdentityHashMap<>());
     private TextView banner;
@@ -47,6 +51,19 @@ public class BlacklistMultiSelect {
         this.activity = activity;
         this.adapterSupplier = adapterSupplier;
         this.afterPurge = afterPurge;
+        this.itemsSupplier = null;
+        this.refreshAction = null;
+        this.purgeAction = null;
+    }
+
+    /** 搜索页版：itemsSupplier 给全选用的全部影片，refreshAction 刷勾选标记，purgeAction 拉黑后移除已屏蔽项。 */
+    public BlacklistMultiSelect(Activity activity, Supplier<List<Vod>> itemsSupplier, Runnable refreshAction, Runnable purgeAction, Runnable afterPurge) {
+        this.activity = activity;
+        this.adapterSupplier = null;
+        this.afterPurge = afterPurge;
+        this.itemsSupplier = itemsSupplier;
+        this.refreshAction = refreshAction;
+        this.purgeAction = purgeAction;
     }
 
     public static boolean isActive() {
@@ -137,13 +154,19 @@ public class BlacklistMultiSelect {
         List<Vod> items = new ArrayList<>(selected);
         int added = Blacklist.addAll(items);
         exit();
-        BlacklistDialog.purgeBlocked(adapterSupplier.get());
+        if (purgeAction != null) purgeAction.run();
+        else BlacklistDialog.purgeBlocked(adapterSupplier.get());
         if (afterPurge != null) afterPurge.run();
         Notify.show("已加入黑名单 " + added + " 部");
     }
 
     private void selectAll() {
-        collectAll(adapterSupplier.get(), selected);
+        if (itemsSupplier != null) {
+            List<Vod> items = itemsSupplier.get();
+            if (items != null) for (Vod vod : items) if (!vod.isAction() && !vod.isFolder()) selected.add(vod);
+        } else {
+            collectAll(adapterSupplier.get(), selected);
+        }
         updateBanner();
         refresh();
     }
@@ -162,7 +185,8 @@ public class BlacklistMultiSelect {
     }
 
     private void refresh() {
-        refresh(adapterSupplier.get());
+        if (refreshAction != null) refreshAction.run();
+        else refresh(adapterSupplier.get());
     }
 
     private void refresh(ArrayObjectAdapter adapter) {

@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.bean;
 
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.text.TextUtils;
@@ -421,11 +422,23 @@ public class Site implements Parcelable {
         return getKey().isEmpty() && getName().isEmpty();
     }
 
-    public Site fetchExt() {
+    public synchronized Site fetchExt() {
         if (!getExt().startsWith("http")) return this;
-        String extend = OkHttp.string(getExt());
-        if (!extend.isEmpty()) setExt(extend);
+        try {
+            String extend = OkHttp.string(getExt());
+            if (!extend.isEmpty()) setExt(extend);
+        } catch (Throwable ignored) {
+            // 拉取失败保留原 ext，蜘蛛用默认值，不崩。
+        }
         return this;
+    }
+
+    /** ext 是 http 配置文件（.txt/.json）时，蜘蛛要的是文件内容不是地址，如豆瓣站 ext 里的分类/筛选定义。 */
+    private boolean isExtConfigUrl() {
+        String ext = getExt();
+        if (!ext.startsWith("http")) return false;
+        String path = ext.split("\\?", 2)[0].toLowerCase(java.util.Locale.US);
+        return path.endsWith(".txt") || path.endsWith(".json");
     }
 
     public Site trans() {
@@ -448,6 +461,10 @@ public class Site implements Parcelable {
     }
 
     public Spider spider() {
+        // type3 蜘蛛 init 前把 ext 配置文件内容拉回来再传，否则蜘蛛只给默认分类。
+        // 主线程不拉网络（CustomWebView 等路径）：先用原 ext，JarLoader 缓存 key 含 ext 摘要，
+        // 后台路径拉到内容后会重新 init，不会被主线程的旧实例占位。拉过一次后 ext 不再是 http，不重复拉。
+        if (isExtConfigUrl() && Looper.myLooper() != Looper.getMainLooper()) fetchExt();
         return BaseLoader.get().getSpider(getKey(), getApi(), getExt(), getJar());
     }
 

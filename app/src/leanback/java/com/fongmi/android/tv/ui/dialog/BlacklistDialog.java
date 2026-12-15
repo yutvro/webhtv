@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Leanback 黑名单 UI：影片长按菜单（加入黑名单 / 搜索同名）与设置里的黑名单管理。
+ * Leanback 黑名单 UI：影片长按菜单（加入黑名单 / 多选 / 搜索同名）与设置里的黑名单管理。
  * 核心存储在 {@link Blacklist}，这里只负责弹窗与列表刷新。
  */
 public class BlacklistDialog {
@@ -32,9 +32,8 @@ public class BlacklistDialog {
 
     public static void showMenu(Activity activity, Vod item, Runnable onBlocked, Runnable onMultiSelect) {
         if (activity == null || item == null) return;
-        String[] options = onMultiSelect == null
-                ? new String[]{"加入黑名单", "搜索同名"}
-                : new String[]{"加入黑名单", "多选", "搜索同名"};
+        // 永远三项：多选入口不能因为调用方没传回调就消失（真机出现过只有两项）。
+        String[] options = new String[]{"加入黑名单", "多选", "搜索同名"};
         new MaterialAlertDialogBuilder(activity)
                 .setTitle(item.getName())
                 .setItems(options, (dialog, which) -> {
@@ -42,8 +41,9 @@ public class BlacklistDialog {
                         boolean added = Blacklist.add(item);
                         Notify.show((added ? "已加入黑名单：" : "已在黑名单中：") + item.getName());
                         if (onBlocked != null) onBlocked.run();
-                    } else if (onMultiSelect != null && which == 1) {
-                        onMultiSelect.run();
+                    } else if (which == 1) {
+                        if (onMultiSelect != null) onMultiSelect.run();
+                        else Notify.show("当前页面不支持多选，请在首页、搜索或分类页长按影片多选");
                     } else {
                         CollectActivity.start(activity, item.getName());
                     }
