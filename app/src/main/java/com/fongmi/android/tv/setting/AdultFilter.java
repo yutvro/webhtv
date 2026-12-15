@@ -129,8 +129,10 @@ public class AdultFilter {
     }
 
     private static boolean matchesPinyin(Site site) {
+        // ext 不参与拼音匹配：ext 多为配置文件地址/内容，含 hot/se 等子串会误杀整站；
+        // ext 只在 isAdultSite 里走 isAdultUrl 查域名，成人域名仍拦。
         String text = String.join(" ", String.valueOf(site.getName()), String.valueOf(site.getKey()),
-                String.valueOf(site.getApi()), String.valueOf(site.getExt()))
+                String.valueOf(site.getApi()))
                 .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ");
         return PINYIN.matcher(text).find();
     }
@@ -171,7 +173,9 @@ public class AdultFilter {
     }
 
     public static boolean isAdultSite(Site site) {
-        return site != null && (matches(site.getName(), site.getKey(), site.getApi(), site.getExt())
+        // ext 只查域名（isAdultUrl），不做关键词子串匹配：ext 地址/配置内容含 hot 等
+        // 泛词子串会误杀整站；站名/key/api 关键词与 ext 成人域名仍照拦。
+        return site != null && (matches(site.getName(), site.getKey(), site.getApi())
                 || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
                 || (isScriptSite(site) && matchesPinyin(site)));
     }
@@ -188,7 +192,9 @@ public class AdultFilter {
         if (!isEnabled() || result == null) return result;
         List<Class> types = new ArrayList<>();
         for (Class type : result.getTypes()) {
-            if (type != null && !matches(type.getTypeName(), type.getTypeId())) types.add(type);
+            // 分类只匹配名称，不匹配 typeId：豆瓣等站 type_id 是 hot_gaia/tv_hot
+            // 这类含 hot 子串的英文标识，匹配 id 会误删正常分类；名称含成人词仍拦。
+            if (type != null && !matches(type.getTypeName())) types.add(type);
         }
         result.setTypes(types);
         List<Vod> list = new ArrayList<>();
