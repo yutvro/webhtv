@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.player;
 
+import android.os.Looper;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -38,10 +39,11 @@ import okhttp3.Response;
 public class ParseJob implements ParseCallback {
 
     private final AtomicBoolean done = new AtomicBoolean();
+    private final AtomicBoolean stopped = new AtomicBoolean();
     private final List<CustomWebView> webViews;
-    private ExecutorService executor;
-    private ExecutorService infinite;
-    private ParseCallback callback;
+    private volatile ExecutorService executor;
+    private volatile ExecutorService infinite;
+    private volatile ParseCallback callback;
     private Parse parse;
 
     private ParseJob(ParseCallback callback) {
@@ -83,7 +85,9 @@ public class ParseJob implements ParseCallback {
     }
 
     private void execute(Result result) {
-        Future<?> task = executor.submit(getTask(result));
+        ExecutorService service = executor;
+        if (service == null || stopped.get()) return;
+        Future<?> task = service.submit(getTask(result));
         Task.schedule(() -> {
             if (task.cancel(true)) onParseError();
         }, Constant.TIMEOUT_PARSE_DEF, TimeUnit.MILLISECONDS);
@@ -192,7 +196,12 @@ public class ParseJob implements ParseCallback {
         List<Parse> webs = VodConfig.get().getParses(0, flag);
         int count = json.size() + (webs.isEmpty() ? 0 : 1);
         CountDownLatch latch = new CountDownLatch(count);
-        for (Parse item : json) infinite.execute(() -> jsonParse(latch, item, webUrl));
+        ExecutorService service = infinite;
+        if (service == null) {
+            onParseError();
+            return;
+        }
+        for (Parse item : json) service.execute(() -> jsonParse(latch, item, webUrl));
         if (!webs.isEmpty()) startWeb(webs, webUrl);
         latch.await();
         onParseError();
@@ -238,7 +247,19 @@ public class ParseJob implements ParseCallback {
         if (!WebViewUtil.support()) {
             onParseError();
         } else {
-            App.post(() -> webViews.add(CustomWebView.create(App.get()).start(key, from, headers, url, click, this, !url.contains("player/?url="))));
+            App.post(() -> {
+                if (stopped.get()) return;
+                CustomWebView webView = CustomWebView.create(App.get()).start(key, from, headers, url, click, this, !url.contains("player/?url="));
+                synchronized (webViews) {
+                    if (!stopped.get()) {
+                        webViews.add(webView);
+                        return;
+                    }
+                }
+                // stop 已先跑完：刚创建的 WebView 没人收尾，就地销毁（这里是主线程）。
+                try { webView.stop(false); } catch (Throwable ignored) {}
+                try { webView.destroy(); } catch (Throwable ignored) {}
+            });
         }
     }
 
@@ -252,7 +273,8 @@ public class ParseJob implements ParseCallback {
     public void onParseSuccess(Map<String, String> headers, String url, String from) {
         if (!done.compareAndSet(false, true)) return;
         App.post(() -> {
-            if (callback != null) callback.onParseSuccess(headers, url, from);
+            ParseCallback cb = callback;
+            if (cb != null) cb.onParseSuccess(headers, url, from);
             stop();
         });
     }
@@ -261,24 +283,42 @@ public class ParseJob implements ParseCallback {
     public void onParseError() {
         if (!done.compareAndSet(false, true)) return;
         App.post(() -> {
-            if (callback != null) callback.onParseError();
+            ParseCallback cb = callback;
+            if (cb != null) cb.onParseError();
             stop();
         });
     }
 
+    /** WebView 只能在创建它的主线程操作：不在主线程就 post 回主线程，重复调用靠快照清空幂等。 */
     private void stopWeb() {
-        for (CustomWebView webView : webViews) webView.stop(false);
-        for (CustomWebView webView : webViews) webView.destroy();
-        if (!webViews.isEmpty()) webViews.clear();
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            App.post(this::stopWeb);
+            return;
+        }
+        List<CustomWebView> snapshot;
+        synchronized (webViews) {
+            snapshot = new ArrayList<>(webViews);
+            webViews.clear();
+        }
+        for (CustomWebView webView : snapshot) {
+            try { webView.stop(false); } catch (Throwable ignored) {}
+        }
+        for (CustomWebView webView : snapshot) {
+            try { webView.destroy(); } catch (Throwable ignored) {}
+        }
     }
 
+    /** 幂等且任意线程可调：批量下载/音乐在后台线程 finally 里 stop 也不会崩。 */
     public void stop() {
-        if (executor != null) executor.shutdownNow();
-        if (infinite != null) infinite.shutdownNow();
-        infinite = null;
-        executor = null;
-        callback = null;
+        if (!stopped.compareAndSet(false, true)) return;
         done.set(true);
+        ExecutorService service = executor;
+        ExecutorService pool = infinite;
+        executor = null;
+        infinite = null;
+        callback = null;
+        if (service != null) service.shutdownNow();
+        if (pool != null) pool.shutdownNow();
         stopWeb();
     }
 }

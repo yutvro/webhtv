@@ -102,6 +102,8 @@ public final class FileDownloadEngine {
     /** 入队（已在队列/下载中则忽略）。状态由调用方先置 QUEUED 写 Room。 */
     public static void enqueue(Download item) {
         if (item == null || TextUtils.isEmpty(item.getId())) return;
+        // 批量占位记录直链还没解析出来，不能进引擎（会把占位误判成下载失败）。
+        if (TextUtils.isEmpty(item.getResolvedUrl())) return;
         DownloadCenter.registerHeaders(item.getResolvedUrl(), DownloadCenter.parseHeaders(item.getHeadersJson()));
         synchronized (LOCK) {
             TaskState state = STATES.computeIfAbsent(item.getId(), id -> new TaskState());
@@ -170,6 +172,7 @@ public final class FileDownloadEngine {
     public static void restore() {
         for (Download item : Download.getAll()) {
             if (!item.isActive()) continue;
+            if (TextUtils.isEmpty(item.getResolvedUrl())) continue; // 批量占位，等解析队列入队
             if (DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType())) continue;
             updateRoom(item.getId(), row -> row.setStatus(Download.QUEUED));
             enqueue(item);
@@ -248,6 +251,7 @@ public final class FileDownloadEngine {
                 item = Download.find(downloadId);
             }
             if (item == null || item.isDone()) return;
+            if (TextUtils.isEmpty(item.getResolvedUrl())) return; // 占位记录，等解析出直链再入队
             if (state.cancelled) return;
             if (state.paused) {
                 updateRoom(downloadId, row -> row.setStatus(Download.PAUSED));

@@ -131,7 +131,9 @@ public final class DownloadCenter {
     public static boolean isDownloading(String historyKey, String episodeUrl) {
         Download item = find(historyKey, episodeUrl);
         if (item == null) return false;
-        if (item.isActive()) return true;
+        // 批量下载的占位记录（排队中但直链还没解析出来）不算真在下载，
+        // 否则解析成功入队时会被自己的占位记录拦下。
+        if (item.isActive() && !TextUtils.isEmpty(item.getResolvedUrl())) return true;
         if (FileDownloadEngine.isActive(item.getId())) return true;
         // Room 可能滞后（listener 还没同步），再以 Media3 索引为准兜底。
         androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
@@ -244,8 +246,9 @@ public final class DownloadCenter {
 
     /**
      * 批量下载入口：只做一次仅 WiFi 检查，解析队列由 {@link BatchDownloadResolver}
-     * 在后台串行跑，Activity 退出也不中断。返回 false 表示未启动（无集 / 仅 WiFi 下无 WiFi /
-     * 已有批量任务在跑），调用方据此决定要不要关对话框。
+     * 在后台串行跑，Activity 退出也不中断。上一批未跑完时本批排队等候自动接着跑，
+     * 占位记录先建好、下载页可见。返回 false 表示未受理（无集 / 仅 WiFi 下无 WiFi），
+     * 调用方据此决定要不要关对话框。
      */
     public static boolean enqueueBatch(Context context, History history, String siteKey, String flagName, List<Episode> episodes) {
         if (history == null || episodes == null || episodes.isEmpty()) return false;
@@ -258,7 +261,6 @@ public final class DownloadCenter {
             else if (added > 0) Notify.show(ResUtil.getString(R.string.download_batch_done, added));
         });
         if (started && episodes.size() > 1) Notify.show(ResUtil.getString(R.string.download_batch_start, episodes.size()));
-        if (!started) Notify.show(R.string.download_downloading);
         return started;
     }
 
@@ -414,11 +416,13 @@ public final class DownloadCenter {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
         if (item == null) return;
-        if (item.isFailed() || item.getStatus() == Download.CANCELLED) {
+        if (item.isDone()) return;
+        if (item.isFailed() || item.getStatus() == Download.CANCELLED
+                || TextUtils.isEmpty(item.getResolvedUrl())) {
+            // 直链为空的是批量占位（或解析中断留下的孤儿），没有地址可续传，重新解析。
             retryFailed(item);
             return;
         }
-        if (item.isDone()) return;
         if (isDash(item)) {
             OfflineDownloadManager.resume(downloadId);
             Task.executeSerial(() -> {
@@ -438,8 +442,8 @@ public final class DownloadCenter {
         if (history != null && !TextUtils.isEmpty(item.getEpisodeUrl())) {
             String flagName = !TextUtils.isEmpty(item.getFlagName()) ? item.getFlagName() : history.getVodFlag();
             Episode episode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
-            // 注意：解析完成前不要把状态改成 QUEUED，否则解析队列的 isDownloading 检查
-            // 会把这集当成“已在队中”跳过解析。状态保持 FAILED，入队成功后自动变排队中。
+            // 解析完成前状态保持 FAILED（下载页可见），入队成功后自动变排队中；
+            // 解析队列忙时本批排队等候，不再丢弃。
             boolean started = BatchDownloadResolver.start(App.get(), history, history.getSiteKey(), flagName, Collections.singletonList(episode), (added, failed) -> {
                 if (failed > 0) Notify.show(R.string.download_retry_fail);
             });
@@ -447,6 +451,14 @@ public final class DownloadCenter {
                 Notify.show(R.string.download_retry_resolving);
                 return;
             }
+        }
+        if (TextUtils.isEmpty(item.getResolvedUrl())) {
+            // 没有直链又没法重新解析（历史已删）：保持失败并写明原因，不要假装排队。
+            item.setStatus(Download.FAILED);
+            item.setFailureReason("解析失败");
+            item.save();
+            Notify.show(R.string.download_retry_fail);
+            return;
         }
         item.setStatus(Download.QUEUED);
         item.setFailureReason(null);
@@ -467,15 +479,14 @@ public final class DownloadCenter {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
         if (item != null) unregisterHeaders(item.getResolvedUrl());
+        // Room 行同步删（已 allowMainThreadQueries）：异步删时用户删完立刻重新下载，
+        // 会撞上还没删掉的旧记录被拦下，随后旧行被删、下载页什么都没有。
+        if (item != null) item.delete();
         // 两边都清（容错）：本地文件目录/单文件 + Media3 缓存记录（旧缓存下载/DASH）。
         // 删文件可能等工作线程退出，放后台线程避免卡 UI。
         String localPath = item != null ? item.getLocalPath() : null;
         Task.execute(() -> FileDownloadEngine.cancelAndDelete(downloadId, localPath));
         OfflineDownloadManager.remove(downloadId);
-        Task.executeSerial(() -> {
-            Download row = Download.find(downloadId);
-            if (row != null) row.delete();
-        });
     }
 
     public static void remove(Download item) {
@@ -627,10 +638,9 @@ public final class DownloadCenter {
 
         @Override
         public void onDownloadRemoved(DownloadManager manager, androidx.media3.exoplayer.offline.Download download) {
-            Task.executeSerial(() -> {
-                Download item = Download.find(download.request.id);
-                if (item != null) item.delete();
-            });
+            // Room 行由 DownloadCenter.remove() 同步删，这里不再异步删：
+            // 异步回调可能在用户删完立刻重新下载后才跑，把同 id 的新记录误删。
+            // enqueueInternal 清旧 Media3 记录时也会触发这里，同样不能删刚入队的行。
         }
 
         private void syncDownload(androidx.media3.exoplayer.offline.Download download, @Nullable Exception finalException) {
@@ -648,6 +658,9 @@ public final class DownloadCenter {
             Task.executeSerial(() -> {
                 Download item = Download.find(id);
                 if (item == null) return;
+                // 同 id 记录已被删后重建（直链不同）：旧 Media3 状态不要覆盖新记录。
+                if (download.request.uri != null
+                        && !download.request.uri.toString().equals(item.getResolvedUrl())) return;
                 // 本地文件引擎正在下的条目状态以引擎写 Room 为准，Media3 残留记录不要覆盖。
                 if (FileDownloadEngine.isActive(id)) return;
                 item.setDownloadedBytes(download.getBytesDownloaded());
