@@ -13,6 +13,7 @@ import android.widget.TextView;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.ListRow;
 
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.utils.KeyUtil;
@@ -135,7 +136,7 @@ public class BlacklistMultiSelect {
 
     private void showActionDialog() {
         String[] options = new String[]{"加入黑名单（已选 " + selected.size() + " 部）", "全选", "取消多选"};
-        new MaterialAlertDialogBuilder(activity)
+        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
                 .setTitle("多选操作")
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) confirmBlock();

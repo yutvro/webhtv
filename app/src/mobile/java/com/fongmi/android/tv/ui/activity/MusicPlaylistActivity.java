@@ -94,7 +94,7 @@ public class MusicPlaylistActivity extends BaseActivity {
         String platform = getIntent().getStringExtra(EXTRA_PLATFORM);
         String type = getIntent().getStringExtra(EXTRA_TYPE);
         String id = getIntent().getStringExtra(EXTRA_ID);
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             try {
                 com.fongmi.android.tv.music.api.MusicApi api = MusicPlatforms.api(platform);

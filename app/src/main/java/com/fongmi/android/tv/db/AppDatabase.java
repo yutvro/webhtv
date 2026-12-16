@@ -32,13 +32,11 @@ import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
 
 @Database(entities = {Keep.class, Site.class, Live.class, Track.class, Config.class, Device.class, History.class, PlaybackDeleteTombstone.class, Download.class}, version = AppDatabase.VERSION)
 public abstract class AppDatabase extends RoomDatabase {
 
-    public static final int VERSION = 40;
+    public static final int VERSION = 41;
     public static final String NAME = "tv";
     public static final String SYMBOL = "@@@";
 
@@ -49,10 +47,8 @@ public abstract class AppDatabase extends RoomDatabase {
         return instance;
     }
 
-    public static void backup() {
-        backup(new com.fongmi.android.tv.impl.Callback());
-    }
-
+    // 备份只手动：入口仅设置页手动点击（backup(callback[, progress])），无自动/定时触发；
+    // 已有备份文件不自动删除，由用户自行清理。
     public static void backup(com.fongmi.android.tv.impl.Callback callback) {
         backup(callback, null);
     }
@@ -66,7 +62,6 @@ public abstract class AppDatabase extends RoomDatabase {
                     callback.success();
                     if (result.hasWarning()) Notify.show(result.warning);
                 });
-                cleanOld();
             } catch (Exception e) {
                 SpiderDebug.log("backup", "local create failed error=%s", e.getMessage());
                 App.post(callback::error);
@@ -93,15 +88,6 @@ public abstract class AppDatabase extends RoomDatabase {
         });
     }
 
-    private static void cleanOld() {
-        List<File> items = new ArrayList<>();
-        File[] files = Path.tv().listFiles();
-        if (files == null) files = new File[0];
-        for (File file : files) if (AppBackup.isBackup(file)) items.add(file);
-        if (!items.isEmpty()) items.sort((f1, f2) -> Long.compare(f2.lastModified(), f1.lastModified()));
-        if (items.size() > 7) for (int i = 7; i < items.size(); i++) Path.clear(items.get(i));
-    }
-
     private static AppDatabase create(Context context) {
         return Room.databaseBuilder(context, AppDatabase.class, NAME)
                 .addMigrations(Migrations.MIGRATION_30_31)
@@ -114,6 +100,7 @@ public abstract class AppDatabase extends RoomDatabase {
                 .addMigrations(Migrations.MIGRATION_37_38)
                 .addMigrations(Migrations.MIGRATION_38_39)
                 .addMigrations(Migrations.MIGRATION_39_40)
+                .addMigrations(Migrations.MIGRATION_40_41)
                 .fallbackToDestructiveMigration(true)
                 .allowMainThreadQueries().build();
     }

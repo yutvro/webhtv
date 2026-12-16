@@ -144,7 +144,7 @@ public class MusicT4Activity extends BaseActivity {
     private void loadHome() {
         int token = ++generation;
         loading = true;
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             try {
                 Result result = SiteApi.homeContent(site);
@@ -213,7 +213,7 @@ public class MusicT4Activity extends BaseActivity {
         if (more) loadingMore = true;
         else {
             loading = true;
-            setStatus(getString(R.string.music_loading));
+            setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String tid = currentTid;
         String requestPage = String.valueOf(page);
@@ -255,7 +255,7 @@ public class MusicT4Activity extends BaseActivity {
         if (more) loadingMore = true;
         else {
             loading = true;
-            setStatus(getString(R.string.music_loading));
+            setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String keyword = searchKeyword;
         String requestPage = String.valueOf(page);
@@ -321,7 +321,7 @@ public class MusicT4Activity extends BaseActivity {
         binding.recycler.setLayoutManager(new LinearLayoutManager(this));
         binding.recycler.setAdapter(trackAdapter);
         trackAdapter.setItems(new ArrayList<>());
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         int token = ++generation;
         String id = target.getId();
         Vod fallback = target;

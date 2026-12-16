@@ -552,7 +552,7 @@ public class MusicFragment extends BaseFragment {
         loading = true;
         autoRetryCount = 0;
         retryAction = this::loadHome;
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             try {
                 Result result = SiteApi.homeContent(target);
@@ -606,7 +606,7 @@ public class MusicFragment extends BaseFragment {
         Site target = site;
         if (target == null) return;
         loading = true;
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             try {
                 Result result = SiteApi.homeContent(target);
@@ -720,7 +720,7 @@ public class MusicFragment extends BaseFragment {
         if (more) loadingMore = true;
         else {
             loading = true;
-            setStatus(getString(R.string.music_loading));
+            setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String tid = currentTid;
         String requestPage = String.valueOf(page);
@@ -817,7 +817,7 @@ public class MusicFragment extends BaseFragment {
         if (more) loadingMore = true;
         else {
             loading = true;
-            setStatus(getString(R.string.music_loading));
+            setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String keyword = searchKeyword;
         String requestPage = String.valueOf(page);
@@ -890,7 +890,7 @@ public class MusicFragment extends BaseFragment {
         Vod target = null;
         for (Vod vod : vods) if (vod.getId().equals(item.id)) target = vod;
         if (target == null || site == null) return;
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Site targetSite = site;
         int token = ++generation;
         String id = target.getId();
@@ -927,7 +927,7 @@ public class MusicFragment extends BaseFragment {
     private void playCategoryTracks(List<Vod> list, int token) {
         Site targetSite = site;
         if (targetSite == null || list.isEmpty()) return;
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             List<MusicTrack> all = new ArrayList<>();
             int limit = Math.min(list.size(), 30);

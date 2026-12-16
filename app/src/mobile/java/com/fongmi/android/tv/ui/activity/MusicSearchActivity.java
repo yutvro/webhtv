@@ -65,7 +65,7 @@ public class MusicSearchActivity extends BaseActivity {
         String keyword = binding.keyword.getText().toString().trim();
         if (TextUtils.isEmpty(keyword)) return;
         hideKeyboard();
-        setStatus(getString(R.string.music_loading));
+        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
             try {
                 List<MusicTrack> result = MusicPlatforms.currentApi().search(keyword);

@@ -5,6 +5,14 @@ public final class DiskCacheCapacityPolicy {
     static final int RESERVE_PERCENT = 10;
     static final long MIN_RESERVE_BYTES = 512L * 1024 * 1024;
 
+    /** 单个播放磁盘缓存目录（exo / mpv_hls / mpv-demuxer-cache）的硬上限：1 GiB，超限 LRU 清旧。 */
+    public static final long MAX_PLAYBACK_CACHE_BYTES = 1024L * 1024 * 1024;
+
+    /** 把用户/预设配置的播放缓存容量钳到硬上限内（<=0 表示未启用，原样返回）。 */
+    public static long clampPlaybackCacheBytes(long configuredBytes) {
+        return configuredBytes <= 0 ? configuredBytes : Math.min(configuredBytes, MAX_PLAYBACK_CACHE_BYTES);
+    }
+
     private DiskCacheCapacityPolicy() {
     }
 

@@ -39,7 +39,7 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         binding.getRoot().setVisibility(track == null ? View.GONE : View.VISIBLE);
         if (track == null) return;
         binding.title.setText(track.name);
-        binding.artist.setText(MusicPlayer.isLoading() ? "正在解析播放地址…" : track.subtitle());
+        binding.artist.setText(track.subtitle()); // 加载时不显示「正在解析…」文字
         binding.play.setIconResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
         ImgUtil.load(track.name, track.cover, binding.cover);
         long duration = MusicPlayer.durationMs();

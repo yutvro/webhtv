@@ -39,11 +39,74 @@ public class ImgUtil {
 
     private static final Set<String> failed = Collections.synchronizedSet(new HashSet<>());
 
+    /**
+     * 首页 logo 随源变：优先加载当前配置的 logo 字段（相对路径按配置地址拼绝对，
+     * 如 "./files/file_04.gif"），GIF 用 Glide 默认 Drawable 加载可动；
+     * 无 logo 或加载失败回退狗猫图标。手机 VodFragment 与电视 HomeActivity
+     * 都在配置加载完成（ConfigEvent.VOD）时调用本方法刷新。
+     */
     public static void logo(ImageView view) {
         try {
-            Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
+            String url = resolveLogoUrl();
+            if (TextUtils.isEmpty(url)) {
+                view.setScaleType(CENTER_CROP);
+                Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
+                return;
+            }
+            // 不加 circleCrop/centerCrop 等变换：变换会让 GIF 只剩首帧，logo 需可动。
+            view.setScaleType(FIT_CENTER);
+            Glide.with(view).load(getUrl(url))
+                    .placeholder(R.mipmap.ic_launcher_img)
+                    .error(R.mipmap.ic_launcher_img)
+                    .listener(new RequestListener<Drawable>() {
+                        @Override
+                        public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
+                            // 源 logo 加载失败：回退狗猫图标（与无 logo 时一致的圆形裁切）。
+                            view.post(() -> {
+                                try {
+                                    view.setScaleType(CENTER_CROP);
+                                    Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
+                                } catch (Throwable ignored) {
+                                }
+                            });
+                            return true;
+                        }
+
+                        @Override
+                        public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+                            return false;
+                        }
+                    })
+                    .into(view);
         } catch (Throwable e) {
             e.printStackTrace();
+            try {
+                view.setImageResource(R.mipmap.ic_launcher_img);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String resolveLogoUrl() {
+        try {
+            com.fongmi.android.tv.bean.Config config = VodConfig.get().getConfig();
+            if (config == null) return "";
+            String logo = config.getLogo() == null ? "" : config.getLogo().trim();
+            if (logo.isEmpty()) return "";
+            // 已是绝对地址（http/https/data/file/assets/proxy 等带 scheme）直接用，
+            // getUrl 会处理 assets/file/proxy 转换与 @Headers 等后缀。
+            if (logo.matches("^[a-zA-Z][a-zA-Z0-9+.-]*:.*")) return logo;
+            String base = config.getUrl() == null ? "" : config.getUrl().trim();
+            if (base.isEmpty()) return "";
+            if (logo.startsWith("//")) {
+                String scheme = UrlUtil.scheme(base);
+                return (scheme.isEmpty() ? "https" : scheme) + ":" + logo;
+            }
+            // "./files/x.gif"、"../x.gif"、"/x.gif"、"files/x.gif" 均按配置地址解析。
+            return UrlUtil.resolve(base, logo);
+        } catch (Throwable e) {
+            e.printStackTrace();
+            return "";
         }
     }
 

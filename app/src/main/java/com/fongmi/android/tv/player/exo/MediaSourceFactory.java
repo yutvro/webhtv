@@ -127,6 +127,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
         DiskCacheCapacityPolicy.Decision decision = resolveCapacity(dir, FileUtil.getDirectorySize(dir));
         long capacityBytes = initialCapacityBytes(decision);
         Cache created = new SimpleCache(dir, new LeastRecentlyUsedCacheEvictor(capacityBytes), getDatabaseProvider());
+        trimExcessLocked(created, capacityBytes);
         cache = created;
         CACHE_CAPACITY_STATE.recordCreated(capacityBytes);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("exo-cache", "created capacityBytes=%d policy=%s existingBytes=%d availableBytes=%d reserveBytes=%d", capacityBytes, decision.state(), decision.existingCacheBytes(), decision.availableStorageBytes(), decision.reserveBytes());
@@ -153,12 +154,40 @@ public class MediaSourceFactory implements MediaSource.Factory {
 
     private static DiskCacheCapacityPolicy.Decision resolveCapacity(File dir, long existingCacheBytes) {
         FileUtil.StorageSpace storage = FileUtil.getStorageSpace(dir);
-        return DiskCacheCapacityPolicy.resolve(storage.available(), PreloadSetting.getPreloadSizeBytes(PlayerSetting.EXO), existingCacheBytes, storage.availableBytes(), storage.totalBytes());
+        return DiskCacheCapacityPolicy.resolve(storage.available(), DiskCacheCapacityPolicy.clampPlaybackCacheBytes(PreloadSetting.getPreloadSizeBytes(PlayerSetting.EXO)), existingCacheBytes, storage.availableBytes(), storage.totalBytes());
     }
 
     private static long initialCapacityBytes(DiskCacheCapacityPolicy.Decision decision) {
-        if (!isReliable(decision)) return decision.existingCacheBytes();
+        // 存储探测不可用时也不能把已有超限缓存当容量（否则永远不缩）：钳到配置上限。
+        if (!isReliable(decision)) {
+            long configured = decision.configuredCapacityBytes();
+            return configured > 0 ? Math.min(decision.existingCacheBytes(), configured) : decision.existingCacheBytes();
+        }
         return decision.effectiveCapacityBytes();
+    }
+
+    /**
+     * 缓存实例创建时（本进程尚无读者/写者）把已有超限部分按最后访问时间 LRU 清掉。
+     * 只靠 evictor 要等下次写入才驱逐，而预载在 reclaim 状态下会暂停写入，超限会一直留着。
+     */
+    private static void trimExcessLocked(Cache created, long capacityBytes) {
+        try {
+            long excess = created.getCacheSpace() - capacityBytes;
+            if (excess <= 0) return;
+            java.util.List<androidx.media3.datasource.cache.CacheSpan> spans = new java.util.ArrayList<>();
+            for (String key : created.getKeys()) spans.addAll(created.getCachedSpans(key));
+            spans.sort(java.util.Comparator.comparingLong(span -> span.lastAccessTimestamp));
+            long removed = 0;
+            for (androidx.media3.datasource.cache.CacheSpan span : spans) {
+                if (removed >= excess) break;
+                long length = Math.max(0, span.length);
+                created.removeSpan(span);
+                removed += length;
+            }
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("exo-cache", "trim excessBytes=%d removedBytes=%d capacityBytes=%d", excess, removed, capacityBytes);
+        } catch (Throwable e) {
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("exo-cache", "trim-failed error=%s", e.getClass().getSimpleName());
+        }
     }
 
     static synchronized long getCacheCapacityBytes() {

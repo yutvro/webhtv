@@ -6,33 +6,21 @@
     android:focusable="true"
     android:orientation="vertical">
 
-    <com.google.android.material.textview.MaterialTextView
-        android:id="@+id/groupHeader"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#33FFFFFF"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:paddingStart="14dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="6dp"
-        android:textColor="#FFD54F"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
+    <!-- 卡片行：折叠卡与单集共用；整行背景按进度填充（1DM+ 式） -->
     <androidx.appcompat.widget.LinearLayoutCompat
         android:id="@+id/rowContent"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="12dp"
         android:background="@drawable/shape_download_row"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="12dp"
+        android:paddingStart="12dp"
+        android:paddingTop="10dp"
         android:paddingEnd="6dp"
-        android:paddingBottom="12dp">
+        android:paddingBottom="10dp">
 
         <com.google.android.material.checkbox.MaterialCheckBox
             android:id="@+id/check"
@@ -43,12 +31,13 @@
             android:focusable="false"
             android:visibility="gone" />
 
+        <!-- 封面缩略图（无封面时文字占位，不再用胶片卷图标） -->
         <androidx.appcompat.widget.AppCompatImageView
             android:id="@+id/icon"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="54dp"
+            android:layout_height="72dp"
             android:contentDescription="@null"
-            android:src="@drawable/ic_download_video" />
+            android:scaleType="centerCrop" />
 
         <androidx.appcompat.widget.LinearLayoutCompat
             android:layout_width="0dp"
@@ -77,6 +66,7 @@
                     android:id="@+id/metaLeft"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
                     android:maxLines="1"
                     android:textColor="#E3DEF2"
                     android:textSize="13sp" />
@@ -96,6 +86,17 @@
             </androidx.appcompat.widget.LinearLayoutCompat>
 
         </androidx.appcompat.widget.LinearLayoutCompat>
+
+        <!-- 折叠卡展开箭头 -->
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/chevron"
+            android:layout_width="36dp"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="›"
+            android:textColor="#FFFFFF"
+            android:textSize="26sp"
+            android:visibility="gone" />
 
         <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/pauseResume"

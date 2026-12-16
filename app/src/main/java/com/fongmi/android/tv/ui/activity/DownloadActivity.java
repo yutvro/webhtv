@@ -27,6 +27,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -36,11 +37,13 @@ import java.util.Set;
 /**
  * “我的下载”列表（移动端 / Leanback 共用，布局按 flavor 分放，id 一致）。
  *
- * <p>列表每 2 秒刷新一次（进度在变，不等用户手动下拉）；切到后台即停。
- * 点击已下载项直接离线播放这一集，不绕详情页在线加载，断网也能播；
- * 未下载完成时点击只提示状态。暂停/继续/删除直接调 DownloadCenter。
- * 长按条目或点「批量管理」进入多选模式（TV 遥控器长按不方便，按钮兜底），
- * 可全选、批量删除；顶部显示条数与已下载占用空间。</p>
+ * <p>哔哩式分组：全部/已完成页签一个剧折叠成一张卡（封面缩略图+剧名+共N集·大小·状态），
+ * 点开进展开页按集数 1、2、3…升序逐集显示；下载中/错误页签逐集显示（同样按剧+集数升序，
+ * 不再按创建时间倒序平铺）。四页签带数量一排全看见，全部开始/全部暂停在标题栏右上
+ * （共N集·大小下面）。列表每 2 秒刷新一次（进度在变）；切到后台即停。
+ * 点击已下载集直接离线播放，不绕详情页在线加载，断网也能播；下载中点行暂停、暂停/失败点行继续。
+ * 长按条目/折叠卡或点「批量管理」进入多选（折叠卡勾选=整剧），可全选、批量删除。
+ * 展开页返回键先收起回折叠列表，再按才退出页面（电视遥控同理）。</p>
  */
 public class DownloadActivity extends BaseActivity implements DownloadAdapter.OnClickListener {
 
@@ -48,6 +51,11 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
 
     private ActivityDownloadBinding mBinding;
     private DownloadAdapter mAdapter;
+    private Toolbar mToolbar;
+    private android.widget.TextView mPageTitle;
+    /** 当前展开的剧（seriesKey），null 为折叠列表。 */
+    private String mExpandedKey;
+    private String mExpandedName;
     private List<Download> mItems = new ArrayList<>();
     private static final int TAB_ALL = 0;
     private static final int TAB_ACTIVE = 1;
@@ -80,11 +88,13 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
 
     @Override
     protected void initView(Bundle savedInstanceState) {
-        Toolbar toolbar = findViewById(R.id.toolbar);
-        if (toolbar != null) {
-            setSupportActionBar(toolbar);
+        mToolbar = findViewById(R.id.toolbar);
+        if (mToolbar != null) {
+            setSupportActionBar(mToolbar);
             if (getSupportActionBar() != null) getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         }
+        // 电视端标题是普通 TextView（手机端为 Toolbar 标题），展开时换成剧名。
+        mPageTitle = findViewById(R.id.pageTitle);
         mBinding.recycler.setHasFixedSize(true);
         mBinding.recycler.setLayoutManager(new LinearLayoutManager(this));
         mBinding.recycler.setAdapter(mAdapter = new DownloadAdapter(this));
@@ -118,10 +128,28 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     }
 
     private void switchTab(int tab) {
-        if (mTab == tab) return;
+        if (mTab == tab && mExpandedKey == null) return;
         mTab = tab;
+        mExpandedKey = null;
+        mExpandedName = null;
         if (mAdapter.isSelectMode()) exitSelectMode();
         refresh();
+    }
+
+    private void collapseExpanded() {
+        mExpandedKey = null;
+        mExpandedName = null;
+        if (mAdapter.isSelectMode()) exitSelectMode();
+        refresh();
+        focusFirstRow();
+    }
+
+    /** 展开/收起后把遥控焦点落到第一行，电视端不用再方向键找焦点。 */
+    private void focusFirstRow() {
+        mBinding.recycler.post(() -> {
+            View child = mBinding.recycler.getChildAt(0);
+            if (child != null) child.requestFocus();
+        });
     }
 
     /** 页签过滤：全部=所有，下载中=排队+下载中+暂停，已完成=完成，错误=失败。 */
@@ -143,27 +171,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
     private List<Download> tabItems() {
         List<Download> list = new ArrayList<>();
         for (Download item : mItems) if (inTab(item, mTab)) list.add(item);
-        if (mTab == TAB_DONE) sortDoneBySeries(list);
         return list;
-    }
-
-    /**
-     * 已完成列表按剧集分类排列：同一剧名一组，组内按集序号升序
-     * （无序号的排组尾按集名），组间按该剧最近下载时间倒序、剧名兜底。
-     */
-    private void sortDoneBySeries(List<Download> list) {
-        Map<String, Long> latest = new HashMap<>();
-        for (Download item : list) {
-            String key = seriesKey(item);
-            latest.merge(key, item.getCreateTime(), Math::max);
-        }
-        list.sort(Comparator
-                .comparingLong((Download item) -> latest.getOrDefault(seriesKey(item), 0L)).reversed()
-                .thenComparing(DownloadActivity::seriesKey)
-                .thenComparingInt(item -> episodeNumber(item.getEpisodeName()) < 0 ? 1 : 0)
-                .thenComparingInt(item -> episodeNumber(item.getEpisodeName()))
-                .thenComparing(item -> item.getEpisodeName() == null ? "" : item.getEpisodeName())
-                .thenComparingLong(Download::getCreateTime));
     }
 
     private static String seriesKey(Download item) {
@@ -171,48 +179,74 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         return name == null || name.trim().isEmpty() ? "未知剧集" : name.trim();
     }
 
-    /** 从集名提取集序号：第12集/EP12/12/第十二集；提不出返回 -1。 */
-    static int episodeNumber(String name) {
-        if (name == null) return -1;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("第\\s*(\\d+)\\s*[集话期回]").matcher(name);
-        if (m.find()) return parseIntSafe(m.group(1));
-        m = java.util.regex.Pattern.compile("(?i)(?:EP|E)\\s*(\\d+)").matcher(name);
-        if (m.find()) return parseIntSafe(m.group(1));
-        m = java.util.regex.Pattern.compile("第\\s*([零一二三四五六七八九十百]+)\\s*[集话期回]").matcher(name);
-        if (m.find()) return chineseNumber(m.group(1));
-        m = java.util.regex.Pattern.compile("\\d+").matcher(name);
-        if (m.find()) return parseIntSafe(m.group());
-        return -1;
+    /** 组内按集数升序（1、2、3…），无集号的排组尾按集名/创建时间。 */
+    private static void sortEpisodes(List<Download> list) {
+        list.sort(Comparator
+                .comparingInt((Download item) -> DownloadCenter.episodeNumber(item.getEpisodeName()) < 0 ? 1 : 0)
+                .thenComparingInt(item -> DownloadCenter.episodeNumber(item.getEpisodeName()))
+                .thenComparing(item -> item.getEpisodeName() == null ? "" : item.getEpisodeName())
+                .thenComparingLong(Download::getCreateTime));
     }
 
-    private static int parseIntSafe(String text) {
-        try {
-            long value = Long.parseLong(text);
-            return value > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
-        } catch (NumberFormatException e) {
-            return -1;
+    /**
+     * 当前页签按剧分组：组间按该剧最近下载时间倒序（最近的剧在前）、剧名兜底，
+     * 组内集数升序。全部/已完成折叠成卡、下载中/错误逐集、展开页逐集都用这份分组。
+     */
+    private LinkedHashMap<String, List<Download>> seriesGroups(List<Download> items) {
+        Map<String, List<Download>> groups = new HashMap<>();
+        Map<String, Long> latest = new HashMap<>();
+        for (Download item : items) {
+            String key = seriesKey(item);
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(item);
+            latest.merge(key, item.getCreateTime(), Math::max);
         }
+        List<String> keys = new ArrayList<>(groups.keySet());
+        keys.sort(Comparator
+                .comparingLong((String key) -> latest.getOrDefault(key, 0L)).reversed()
+                .thenComparing(key -> key));
+        LinkedHashMap<String, List<Download>> ordered = new LinkedHashMap<>();
+        for (String key : keys) {
+            List<Download> group = groups.get(key);
+            sortEpisodes(group);
+            ordered.put(key, group);
+        }
+        return ordered;
     }
 
-    /** 中文数字（一~九百九十九）转整数，解析不了返回 -1。 */
-    private static int chineseNumber(String text) {
-        int result = 0, digit = 0;
-        for (char c : text.toCharArray()) {
-            int value = "零一二三四五六七八九".indexOf(c);
-            if (value >= 0) {
-                digit = value;
-            } else if (c == '十') {
-                result += (digit == 0 ? 1 : digit) * 10;
-                digit = 0;
-            } else if (c == '百') {
-                result += (digit == 0 ? 1 : digit) * 100;
-                digit = 0;
+    /** 整剧封面：任一集存了封面就用它（旧记录可能只有后下的集有封面），都没有回退占位。 */
+    private static String coverOf(List<Download> group) {
+        for (Download item : group) if (!item.getVodPic().isEmpty()) return item.getVodPic();
+        return "";
+    }
+
+    /** 构建当前要显示的行：展开页逐集；全部/已完成折叠卡（单集剧直接逐集行）；下载中/错误逐集。 */
+    private List<DownloadAdapter.Row> buildRows(LinkedHashMap<String, List<Download>> groups) {
+        List<DownloadAdapter.Row> rows = new ArrayList<>();
+        if (mExpandedKey != null) {
+            List<Download> group = groups.get(mExpandedKey);
+            if (group != null) {
+                String cover = coverOf(group);
+                for (Download item : group) {
+                    rows.add(DownloadAdapter.Row.episode(item,
+                            item.getVodPic().isEmpty() ? cover : item.getVodPic(), true));
+                }
+            }
+            return rows;
+        }
+        boolean folded = mTab == TAB_ALL || mTab == TAB_DONE;
+        for (Map.Entry<String, List<Download>> entry : groups.entrySet()) {
+            List<Download> group = entry.getValue();
+            String cover = coverOf(group);
+            if (folded && group.size() > 1) {
+                rows.add(DownloadAdapter.Row.series(entry.getKey(), entry.getKey(), cover, group));
             } else {
-                return -1;
+                for (Download item : group) {
+                    rows.add(DownloadAdapter.Row.episode(item,
+                            item.getVodPic().isEmpty() ? cover : item.getVodPic(), false));
+                }
             }
         }
-        return result + digit;
+        return rows;
     }
 
     private void updateTabs() {
@@ -229,14 +263,17 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         tabs[TAB_ERROR].setText(getString(R.string.download_tab_error_count, error));
         for (int i = 0; i < tabs.length; i++) {
             boolean selected = mTab == i;
-            tabs[i].setBackgroundResource(selected ? R.drawable.shape_download_tab_selected : R.drawable.shape_download_tab_unselected);
+            // 背景走 selector（选中黄下划线、遥控焦点高亮），这里只切 selected 态与字色。
+            tabs[i].setSelected(selected);
             tabs[i].setTextColor(selected ? 0xFFFFFFFF : 0xFFB8B0D0);
         }
     }
 
-    /** 全部开始：暂停/失败/排队任务逐个重新入队（失败走 DownloadCenter.resume 重试逻辑）。 */
+    /** 全部开始：暂停/失败/排队任务按剧+集数升序逐个重新入队（失败走 DownloadCenter.resume 重试逻辑）。 */
     private void startAll() {
-        for (Download item : new ArrayList<>(mItems)) {
+        List<Download> ordered = new ArrayList<>();
+        for (List<Download> group : seriesGroups(mItems).values()) ordered.addAll(group);
+        for (Download item : ordered) {
             int status = item.getStatus();
             if (status == Download.PAUSED || status == Download.FAILED || status == Download.QUEUED) {
                 DownloadCenter.resume(item.getId());
@@ -263,15 +300,21 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         // 保留勾选状态：只剔除已被删掉的 id，定时刷新不打扰多选。
         mAdapter.retainSelection(mItems);
         List<Download> shown = tabItems();
-        mAdapter.setGrouped(mTab == TAB_DONE);
-        mAdapter.setItems(shown, () -> mBinding.progressLayout.showContent());
-        mBinding.emptyText.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        LinkedHashMap<String, List<Download>> groups = seriesGroups(shown);
+        // 展开的剧已被删完/不在当前页签：自动收起回折叠列表。
+        if (mExpandedKey != null && !groups.containsKey(mExpandedKey)) {
+            mExpandedKey = null;
+            mExpandedName = null;
+        }
+        List<DownloadAdapter.Row> rows = buildRows(groups);
+        mAdapter.setRows(rows);
+        mBinding.emptyText.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
         mBinding.emptyText.setText(mTab == TAB_DONE ? R.string.download_empty_done
                 : mTab == TAB_ACTIVE ? R.string.download_empty_active
                 : mTab == TAB_ERROR ? R.string.download_empty_error
                 : R.string.download_empty);
         updateTabs();
-        updateStorageInfo();
+        updateHeader(groups);
         updateSelectionBar();
     }
 
@@ -329,7 +372,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
             item.setTotalBytes(total);
             item.setLivePercent((int) media3.getPercentDownloaded());
             if (status == Download.DOWNLOADING || status == Download.DONE) item.setFailureReason(null);
-            if (changed) {
+            if (changed && !DownloadRecovery.isDeleting(item.getId())) {
                 try {
                     item.save();
                 } catch (Exception ignored) {
@@ -362,16 +405,32 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         last[1] = now;
     }
 
-    /** 顶部存储占用：条数 + 已下载（DONE）总大小。 */
-    private void updateStorageInfo() {
-        long bytes = 0;
-        for (Download item : mItems) {
-            if (!item.isDone()) continue;
-            bytes += item.getDownloadedBytes() > 0 ? item.getDownloadedBytes() : item.getTotalBytes();
+    /**
+     * 标题栏（效果图）：左标题（展开时为剧名），右上「共N集 · 大小」，
+     * 其下全部开始/全部暂停（展开/多选时隐藏，见 updateSelectionBar）。
+     * 展开页另有一行「共N集 · 按1、2、3…顺序」。
+     */
+    private void updateHeader(LinkedHashMap<String, List<Download>> groups) {
+        String title;
+        if (mExpandedKey != null) {
+            List<Download> group = groups.getOrDefault(mExpandedKey, new ArrayList<>());
+            long size = 0;
+            for (Download item : group) size += DownloadAdapter.itemSize(item);
+            title = mExpandedName == null ? mExpandedKey : mExpandedName;
+            mBinding.storageInfo.setText(size > 0
+                    ? getString(R.string.download_series_count_size, group.size(), DownloadAdapter.formatSize(size))
+                    : getString(R.string.download_series_count, group.size()));
+            mBinding.expandedInfo.setText(getString(R.string.download_expanded_info, group.size()));
+        } else {
+            long bytes = 0;
+            for (Download item : mItems) bytes += Math.max(0, item.getDownloadedBytes());
+            title = getString(R.string.download);
+            mBinding.storageInfo.setText(bytes > 0
+                    ? getString(R.string.download_series_count_size, mItems.size(), DownloadAdapter.formatSize(bytes))
+                    : getString(R.string.download_series_count, mItems.size()));
         }
-        mBinding.storageInfo.setText(bytes > 0
-                ? getString(R.string.download_storage_info, mItems.size(), DownloadAdapter.formatSize(bytes))
-                : getString(R.string.download_storage_count, mItems.size()));
+        if (mToolbar != null) mToolbar.setTitle(title);
+        if (mPageTitle != null) mPageTitle.setText(title);
     }
 
     private void enterSelectMode(Download preselect) {
@@ -384,6 +443,17 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         updateSelectionBar();
     }
 
+    /** 长按折叠卡进多选并整剧勾选。 */
+    private void enterSelectModeSeries(DownloadAdapter.Row row) {
+        if (tabItems().isEmpty()) {
+            Notify.show(R.string.download_empty);
+            return;
+        }
+        if (!mAdapter.isSelectMode()) mAdapter.setSelectMode(true);
+        mAdapter.toggleSeriesSelected(row);
+        updateSelectionBar();
+    }
+
     private void exitSelectMode() {
         mAdapter.setSelectMode(false);
         updateSelectionBar();
@@ -391,8 +461,15 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
 
     private void updateSelectionBar() {
         boolean selecting = mAdapter != null && mAdapter.isSelectMode();
-        mBinding.headerBar.setVisibility(selecting ? View.GONE : View.VISIBLE);
+        boolean expanded = mExpandedKey != null;
+        mBinding.headerBar.setVisibility(!selecting && !expanded ? View.VISIBLE : View.GONE);
+        mBinding.expandedInfo.setVisibility(!selecting && expanded ? View.VISIBLE : View.GONE);
         mBinding.selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        // 全部开始/全部暂停在标题栏右上；展开页（效果图）与多选时不显示。
+        int actionVisibility = !selecting && !expanded ? View.VISIBLE : View.GONE;
+        mBinding.startAll.setVisibility(actionVisibility);
+        mBinding.pauseAll.setVisibility(actionVisibility);
+        mBinding.batchManage.setVisibility(selecting ? View.GONE : View.VISIBLE);
         if (selecting) {
             int count = mAdapter.getSelectedCount();
             mBinding.selectedCount.setText(getString(R.string.download_selected_count, count));
@@ -414,6 +491,20 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
                     refresh();
                 })
                 .show();
+    }
+
+    @Override
+    public void onSeriesClick(DownloadAdapter.Row row) {
+        // 单集剧不折叠（buildRows 已逐集行），这里只处理多集折叠卡：点开进展开页。
+        mExpandedKey = row.key;
+        mExpandedName = row.name;
+        refresh();
+        focusFirstRow();
+    }
+
+    @Override
+    public void onSeriesLongClick(DownloadAdapter.Row row) {
+        enterSelectModeSeries(row);
     }
 
     @Override
@@ -451,35 +542,17 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
 
     @Override
     public void onDelete(Download item) {
-        new MaterialAlertDialogBuilder(this).setTitle(R.string.download_delete).setMessage(item.getVodName()).setNegativeButton(R.string.dialog_negative, null).setPositiveButton(R.string.dialog_positive, (dialog, which) -> {
+        new MaterialAlertDialogBuilder(this).setTitle(R.string.download_delete).setMessage(item.getEpisodeName() == null || item.getEpisodeName().isEmpty() ? item.getVodName() : item.getVodName() + "-" + item.getEpisodeName()).setNegativeButton(R.string.dialog_negative, null).setPositiveButton(R.string.dialog_positive, (dialog, which) -> {
             DownloadCenter.remove(item);
             refresh();
         }).show();
     }
 
-    private int statusString(Download item) {
-        switch (item.getStatus()) {
-            case Download.QUEUED:
-                return R.string.download_queued;
-            case Download.DOWNLOADING:
-                return R.string.download_downloading;
-            case Download.PAUSED:
-                return R.string.download_paused;
-            case Download.DONE:
-                return R.string.download_done;
-            case Download.FAILED:
-                return R.string.download_failed;
-            case Download.CANCELLED:
-                return R.string.download_cancelled;
-            default:
-                return R.string.download_queued;
-        }
-    }
-
     @Override
     protected void onBackInvoked() {
-        // 多选模式下返回键先退出多选，不退出页面。
+        // 返回键：多选先退出多选，展开页先收起回折叠列表，都不是才退出页面。
         if (mAdapter != null && mAdapter.isSelectMode()) exitSelectMode();
+        else if (mExpandedKey != null) collapseExpanded();
         else super.onBackInvoked();
     }
 

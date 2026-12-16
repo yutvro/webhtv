@@ -23,6 +23,7 @@ import com.fongmi.android.tv.remote.RemoteAgent;
 import com.fongmi.android.tv.setting.ProxySetting;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.utils.DanmakuSearchListFocusFixer;
+import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.NsdDeviceDiscovery;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PreviousProcessExitLogger;
@@ -133,6 +134,8 @@ public class App extends Application implements Application.ActivityLifecycleCal
         OfflineDownloadService.startService(this);
         // 恢复未完成的本地文件下载（HLS 分片/MP4 断点续传）。
         FileDownloadEngine.restore();
+        // 启动时清孤儿临时文件并把无上限缓存目录 LRU 压回上限（不碰下载文件）。
+        FileUtil.trimCacheAsync();
         PlaybackRemoteSyncer.start();
         RemoteAgent.get().start();
         NsdDeviceDiscovery.register();

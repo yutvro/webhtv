@@ -59,6 +59,43 @@ public class FileUtilSafeCacheTest {
         assertTrue("login cookie must still be preserved even on deep clean", quarkCookie.exists());
     }
 
+    @Test
+    public void trimCacheDeletesOrphanTempsAndTrimsUnboundedDirsButKeepsDownloads() throws IOException {
+        File cache = temp.newFolder("cache3");
+        long now = System.currentTimeMillis();
+        File orphan = write(new File(cache, "webhtv-sync-123.zip"), "zip");
+        orphan.setLastModified(now - 10 * 60_000L);
+        File freshTemp = write(new File(cache, "webhtv-sync-456.zip"), "zip");
+        File download = write(new File(cache, "exo-download/seg1.exo"), "video");
+        download.setLastModified(now - 10 * 60_000L);
+        File pluginJar = write(new File(cache, "jar/spider.jar"), "dex");
+
+        FileUtil.trimCache(cache, now);
+
+        assertFalse("orphan sync temp should be deleted", orphan.exists());
+        assertTrue("fresh temp (possible in-progress backup) must be kept", freshTemp.exists());
+        assertTrue("download cache must never be trimmed", download.exists());
+        assertTrue("plugin jar must be kept", pluginJar.exists());
+    }
+
+    @Test
+    public void trimDirLruDeletesOldestFirstUntilWithinLimit() throws IOException {
+        File dir = temp.newFolder("thunder");
+        long now = System.currentTimeMillis();
+        File old = write(new File(dir, "a.bin"), "0123456789");
+        old.setLastModified(now - 3_000L);
+        File mid = write(new File(dir, "b.bin"), "0123456789");
+        mid.setLastModified(now - 2_000L);
+        File recent = write(new File(dir, "c.bin"), "0123456789");
+        recent.setLastModified(now - 1_000L);
+
+        FileUtil.trimDirLru(dir, 15, now, 0);
+
+        assertFalse(old.exists());
+        assertFalse(mid.exists());
+        assertTrue(recent.exists());
+    }
+
     private File write(File target, String content) throws IOException {
         File parent = target.getParentFile();
         if (parent != null) parent.mkdirs();

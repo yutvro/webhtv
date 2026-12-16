@@ -42,12 +42,12 @@ public final class KernelPerformanceSetting {
 
     public static int getPlayCacheOption(int kernel) {
         ensureMigrated();
-        return clamp(Prefers.getInt(key(kernel, "play_cache"), 0), 0, 4);
+        return clamp(Prefers.getInt(key(kernel, "play_cache"), 0), 0, 3);
     }
 
     public static void putPlayCacheOption(int kernel, int value) {
         ensureMigrated();
-        Prefers.put(key(kernel, "play_cache"), clamp(value, 0, 4));
+        Prefers.put(key(kernel, "play_cache"), clamp(value, 0, 3));
     }
 
     public static boolean isPreload(int kernel) {
@@ -287,7 +287,7 @@ public final class KernelPerformanceSetting {
         int buffer = clamp(Prefers.getInt("buffer"), 1, 10);
         int bufferBytes = clamp(Prefers.getInt("buffer_bytes"), 0, 3);
         int backBuffer = clamp(Prefers.getInt("back_buffer"), 0, 3);
-        int playCache = clamp(Prefers.getInt("play_cache"), 0, 4);
+        int playCache = clamp(Prefers.getInt("play_cache"), 0, 3);
         boolean preload = Prefers.getBoolean("preload");
         int preloadThreads = clamp(Prefers.getInt("preload_threads", PreloadSetting.DEFAULT_THREADS), PreloadSetting.MIN_THREADS, PreloadSetting.MAX_THREADS);
         int preloadSize = closestPreloadSize(Prefers.getInt("preload_size", PreloadSetting.MIN_SIZE_MB));
@@ -336,7 +336,7 @@ public final class KernelPerformanceSetting {
     }
 
     private static int closestPreloadSize(int value) {
-        int[] options = {128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768};
+        int[] options = {128, 256, 512, 1024};
         int closest = options[0];
         int distance = Math.abs(value - closest);
         for (int option : options) {

@@ -212,6 +212,8 @@ public final class DownloadCenter {
         item.setId(downloadId(historyKey, episodeUrl));
         item.setHistoryKey(historyKey);
         item.setVodName(history.getVodName());
+        // 封面随记录存（下载页缩略图）：新封面非空才覆盖，旧记录已有封面不被空值冲掉。
+        if (!TextUtils.isEmpty(history.getVodPic())) item.setVodPic(history.getVodPic());
         item.setEpisodeName(episode.getName());
         item.setEpisodeUrl(episodeUrl);
         item.setResolvedUrl(resolvedUrl);
@@ -256,6 +258,13 @@ public final class DownloadCenter {
             Notify.show(R.string.download_wifi_only);
             return false;
         }
+        // 批量按集数 1、2、3…升序入队下载：详情页选集可能是倒序展示，
+        // 不能按展示顺序下（旧行为下出 40→32 倒序）。无集号的保持原相对顺序排在后面。
+        List<Episode> ordered = new ArrayList<>(episodes);
+        ordered.sort(Comparator
+                .comparingInt((Episode episode) -> episode == null || episodeNumber(episode.getName()) < 0 ? 1 : 0)
+                .thenComparingInt(episode -> episode == null ? 0 : episodeNumber(episode.getName())));
+        episodes = ordered;
         // 用户手动重新批量：自动重新解析计数清零，重新给足自动恢复机会。
         for (Episode episode : episodes) {
             if (episode == null) continue;
@@ -524,6 +533,9 @@ public final class DownloadCenter {
      */
     public static void remove(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
+        // 先打删除墓碑再删 Room 行：文件删除是异步的，期间恢复扫描看到残留文件
+        // 不能把已删记录复活，meta 补写也不能把目录/旁车文件再建出来。
+        DownloadRecovery.markDeleting(downloadId);
         FileDownloadEngine.clearAutoRetry(downloadId);
         Download item = Download.find(downloadId);
         if (item != null) unregisterHeaders(item.getResolvedUrl());
@@ -628,6 +640,53 @@ public final class DownloadCenter {
         } catch (Exception e) {
             return new java.util.HashMap<>();
         }
+    }
+
+    /**
+     * 从集名提取集序号：第12集/EP12/12/第十二集；提不出返回 -1。
+     * 批量入队排序、下载页分组内升序、重启恢复入队顺序共用这一份。
+     */
+    public static int episodeNumber(String name) {
+        if (name == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("第\\s*(\\d+)\\s*[集话期回]").matcher(name);
+        if (m.find()) return parseIntSafe(m.group(1));
+        m = java.util.regex.Pattern.compile("(?i)(?:EP|E)\\s*(\\d+)").matcher(name);
+        if (m.find()) return parseIntSafe(m.group(1));
+        m = java.util.regex.Pattern.compile("第\\s*([零一二三四五六七八九十百]+)\\s*[集话期回]").matcher(name);
+        if (m.find()) return chineseNumber(m.group(1));
+        m = java.util.regex.Pattern.compile("\\d+").matcher(name);
+        if (m.find()) return parseIntSafe(m.group());
+        return -1;
+    }
+
+    private static int parseIntSafe(String text) {
+        try {
+            long value = Long.parseLong(text);
+            return value > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 中文数字（一~九百九十九）转整数，解析不了返回 -1。 */
+    private static int chineseNumber(String text) {
+        int result = 0, digit = 0;
+        for (char c : text.toCharArray()) {
+            int value = "零一二三四五六七八九".indexOf(c);
+            if (value >= 0) {
+                digit = value;
+            } else if (c == '十') {
+                result += (digit == 0 ? 1 : digit) * 10;
+                digit = 0;
+            } else if (c == '百') {
+                result += (digit == 0 ? 1 : digit) * 100;
+                digit = 0;
+            } else {
+                return -1;
+            }
+        }
+        return result + digit;
     }
 
     // ------------------------- 内部 -------------------------

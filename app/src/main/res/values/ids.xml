@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 下载页电视端标题 TextView；手机端用 Toolbar 标题，此 id 仅保证 main 代码两端可编译 -->
+    <item name="pageTitle" type="id" />
+</resources>

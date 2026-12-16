@@ -153,11 +153,7 @@
                         android:scaleType="centerCrop"
                         app:shapeAppearanceOverlay="@style/Vod.Circle" />
 
-                    <View
-                        android:layout_width="16dp"
-                        android:layout_height="16dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/shape_music_vinyl_hole" />
+                    <!-- 唱片中心圆点已去掉（黑胶/唱机共用此 disc） -->
                 </FrameLayout>
 
                 <!-- 封面占位字：独立层不随唱片旋转，封面加载成功后隐藏 -->

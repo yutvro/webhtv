@@ -27,8 +27,8 @@ public class PreloadDefaultsPolicyTest {
 
     @Test
     public void deepPreloadOptionsRemainBoundedAndIncludeWholeMedia() {
-        assertEquals(9, PreloadSetting.getPreloadSizeOptionCount());
-        assertEquals(32_768, PreloadSetting.getPreloadSizeMbAt(8));
+        assertEquals(4, PreloadSetting.getPreloadSizeOptionCount());
+        assertEquals(1_024, PreloadSetting.getPreloadSizeMbAt(3));
         assertEquals(7, PreloadSetting.getPreloadAheadOptionCount());
         assertEquals(PreloadSetting.WHOLE_MEDIA_AHEAD_SECONDS,
                 PreloadSetting.getPreloadAheadSecondsAt(6));

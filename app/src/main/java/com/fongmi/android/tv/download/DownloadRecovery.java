@@ -1,17 +1,27 @@
 package com.fongmi.android.tv.download;
 
+import android.content.ContentResolver;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.provider.MediaStore;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.bean.Download;
+import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.utils.Task;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -25,20 +35,112 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class DownloadRecovery {
 
     private static final AtomicBoolean SCANNING = new AtomicBoolean(false);
+    /** 正在删除的 downloadId 墓碑（引用计数，连删两次不提前摘）：文件异步删完前，恢复扫描/meta 补写都不能把记录复活。 */
+    private static final Map<String, Integer> DELETING = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long lastNoMediaMs;
     private static final String[] MEDIA_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".ts", ".flv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".rmvb"};
 
     private DownloadRecovery() {
+    }
+
+    // ------------------------- 删除墓碑 / 不进相册 -------------------------
+
+    /** 删除开始时打墓碑（DownloadCenter.remove 在删 Room 行之前调用，每次删除记一次）。 */
+    public static void markDeleting(String downloadId) {
+        if (!TextUtils.isEmpty(downloadId)) DELETING.merge(downloadId, 1, Integer::sum);
+    }
+
+    public static boolean isDeleting(String downloadId) {
+        return downloadId != null && DELETING.containsKey(downloadId);
+    }
+
+    /** 文件真删完后摘墓碑（FileDownloadEngine.cancelAndDelete 收尾调用，与 markDeleting 一一对应）。 */
+    public static void unmarkDeleting(String downloadId) {
+        if (downloadId == null) return;
+        DELETING.computeIfPresent(downloadId, (id, count) -> count <= 1 ? null : count - 1);
+    }
+
+    /**
+     * 下载目录加 .nomedia，系统相册/媒体扫描不再收录下载的视频与分片。
+     * 已有文件光加 .nomedia 不会清掉旧索引，另由 {@link #purgeMediaIndexUnderRoot()} 清。
+     */
+    public static void ensureNoMedia(File root) {
+        try {
+            if (root == null) return;
+            if (!root.exists()) root.mkdirs();
+            File noMedia = new File(root, ".nomedia");
+            if (!noMedia.exists()) noMedia.createNewFile();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 启动/打开下载页时异步补 .nomedia 并清已有相册索引（30 秒内只跑一次，防反复扫）。 */
+    public static void ensureNoMediaAsync() {
+        long now = System.currentTimeMillis();
+        if (now - lastNoMediaMs < 30_000) return;
+        lastNoMediaMs = now;
+        Task.execute(() -> {
+            ensureNoMedia(FileDownloadEngine.downloadRoot());
+            purgeMediaIndexUnderRoot();
+        });
+    }
+
+    /** 清掉 MediaStore 里下载目录下的全部索引（已有下载文件不进系统相册）。 */
+    public static void purgeMediaIndexUnderRoot() {
+        try {
+            String rootPath = FileDownloadEngine.downloadRoot().getAbsolutePath();
+            String pattern = rootPath.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%";
+            ContentResolver resolver = App.get().getContentResolver();
+            for (Uri uri : mediaUris()) {
+                try {
+                    resolver.delete(uri, MediaStore.MediaColumns.DATA + " LIKE ? ESCAPE '\\'", new String[]{pattern});
+                } catch (Exception ignored) {
+                    // 无权限/系统限制时靠 .nomedia 挡后续收录，旧索引等系统重扫自然失效。
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 删除单个下载后清它在相册里的索引，并触发重扫让残留条目消失。 */
+    public static void purgeMediaIndex(Collection<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        try {
+            ContentResolver resolver = App.get().getContentResolver();
+            for (String path : paths) {
+                if (TextUtils.isEmpty(path)) continue;
+                for (Uri uri : mediaUris()) {
+                    try {
+                        resolver.delete(uri, MediaStore.MediaColumns.DATA + " = ?", new String[]{path});
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            MediaScannerConnection.scanFile(App.get(), paths.toArray(new String[0]), null, null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static List<Uri> mediaUris() {
+        List<Uri> uris = new ArrayList<>();
+        uris.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI);
+        try {
+            uris.add(MediaStore.Files.getContentUri("external"));
+        } catch (Exception ignored) {
+        }
+        return uris;
     }
 
     // ------------------------- meta 写入 -------------------------
 
     /** 把当前 Room 记录写成 meta 文件（后台线程调用；记录不存在则不写）。 */
     public static void writeMeta(String downloadId) {
-        if (TextUtils.isEmpty(downloadId)) return;
+        if (TextUtils.isEmpty(downloadId) || isDeleting(downloadId)) return;
         try {
             Download item = Download.find(downloadId);
             if (item == null) return;
             File root = FileDownloadEngine.downloadRoot();
+            ensureNoMedia(root);
             File dir = new File(root, downloadId);
             File meta;
             if (dir.isDirectory() || DownloadEligibility.isHls(item.getResolvedUrl(), item.getMimeType())) {
@@ -48,12 +150,16 @@ public final class DownloadRecovery {
                 if (!root.exists() && !root.mkdirs()) return;
                 meta = new File(root, downloadId + ".meta.json");
             }
+            // 写之前再核一遍：期间被删就不要把 meta 建出来（扫描会靠它复活记录）。
+            if (isDeleting(downloadId) || Download.find(downloadId) == null) return;
             File tmp = new File(meta.getParentFile(), meta.getName() + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(App.gson().toJson(item).getBytes(StandardCharsets.UTF_8));
             }
             if (meta.exists()) meta.delete();
             tmp.renameTo(meta);
+            // 写完瞬间被删且删除线程已先删过文件：把刚写的 meta 清掉，不留复活种子。
+            if (isDeleting(downloadId) || Download.find(downloadId) == null) meta.delete();
         } catch (Exception ignored) {
             // meta 写失败不影响下载本身，重装时退回占位标题恢复。
         }
@@ -82,17 +188,24 @@ public final class DownloadRecovery {
 
     private static void scan() {
         File root = FileDownloadEngine.downloadRoot();
+        // 打开下载页时补 .nomedia 并清已有相册索引（含旧版本已收录的下载视频）。
+        ensureNoMedia(root);
+        purgeMediaIndexUnderRoot();
         File[] children = root.listFiles();
         if (children == null) return;
-        Set<String> known = new HashSet<>();
-        for (Download item : Download.getAll()) known.add(item.getId());
+        Map<String, Download> knownItems = new HashMap<>();
+        for (Download item : Download.getAll()) knownItems.put(item.getId(), item);
+        Set<String> known = knownItems.keySet();
         Set<String> handled = new HashSet<>();
         for (File child : children) {
             try {
                 if (child.isDirectory()) {
                     String id = child.getName();
+                    // 正在删除的目录残留不能复活成记录。
+                    if (isDeleting(id)) continue;
                     if (!handled.add(id)) continue;
                     if (known.contains(id)) {
+                        backfillCover(knownItems.get(id));
                         if (!new File(child, "meta.json").exists()) writeMeta(id);
                         continue;
                     }
@@ -103,6 +216,22 @@ public final class DownloadRecovery {
             } catch (Exception ignored) {
                 // 单个条目恢复失败不挡其他条目。
             }
+        }
+        // 单文件记录不在目录分支里，同样补封面。
+        for (Download item : knownItems.values()) backfillCover(item);
+    }
+
+    /** 旧记录没存封面：按 historyKey 从 History 补 vodPic 并落库/meta，补不到保持占位。 */
+    private static void backfillCover(Download item) {
+        if (item == null || !TextUtils.isEmpty(item.getVodPic()) || TextUtils.isEmpty(item.getHistoryKey())) return;
+        if (isDeleting(item.getId())) return;
+        try {
+            History history = History.find(item.getHistoryKey());
+            if (history == null || TextUtils.isEmpty(history.getVodPic())) return;
+            item.setVodPic(history.getVodPic());
+            item.save();
+            writeMeta(item.getId());
+        } catch (Exception ignored) {
         }
     }
 
@@ -147,7 +276,7 @@ public final class DownloadRecovery {
         String ext = mediaExt(base);
         if (ext == null && !lower.endsWith(".meta.json")) return;
         String id = ext != null ? base.substring(0, base.length() - ext.length()) : name.substring(0, name.length() - ".meta.json".length());
-        if (TextUtils.isEmpty(id) || !handled.add(id)) return;
+        if (TextUtils.isEmpty(id) || isDeleting(id) || !handled.add(id)) return;
         if (known.contains(id)) {
             if (!new File(root, id + ".meta.json").exists() && !new File(root, id).isDirectory()) writeMeta(id);
             return;
@@ -192,6 +321,10 @@ public final class DownloadRecovery {
                 Download item = App.gson().fromJson(text, Download.class);
                 if (item != null) {
                     item.setId(id);
+                    if (TextUtils.isEmpty(item.getVodPic()) && !TextUtils.isEmpty(item.getHistoryKey())) {
+                        History history = History.find(item.getHistoryKey());
+                        if (history != null && !TextUtils.isEmpty(history.getVodPic())) item.setVodPic(history.getVodPic());
+                    }
                     if (TextUtils.isEmpty(item.getVodName())) item.setVodName("已恢复的下载");
                     if (TextUtils.isEmpty(item.getEpisodeName())) item.setEpisodeName(shortId(id));
                     return item;
@@ -213,6 +346,8 @@ public final class DownloadRecovery {
     }
 
     private static void insertIfAbsent(Download item, long fallbackTime) {
+        // 扫描途中用户删了这一集：墓碑在就不复活（删除竞态的主防线）。
+        if (isDeleting(item.getId())) return;
         if (Download.find(item.getId()) != null) return;
         if (item.getCreateTime() <= 0) item.setCreateTime(fallbackTime > 0 ? fallbackTime : System.currentTimeMillis());
         item.save();

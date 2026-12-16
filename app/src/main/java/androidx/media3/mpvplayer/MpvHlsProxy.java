@@ -1211,12 +1211,14 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
     private long configuredCacheLimitBytes() {
         long playCache = Math.max(0, PlayerSetting.getPlayCacheSize(kernel));
-        return Math.max(playCache, configuredPreloadLimitBytes());
+        return com.fongmi.android.tv.player.cache.DiskCacheCapacityPolicy.clampPlaybackCacheBytes(
+                Math.max(playCache, configuredPreloadLimitBytes()));
     }
 
     private long configuredPreloadLimitBytes() {
         return PreloadSetting.isPreload(kernel)
-                ? Math.max(0, PreloadSetting.getPreloadSizeBytes(kernel)) : 0;
+                ? com.fongmi.android.tv.player.cache.DiskCacheCapacityPolicy.clampPlaybackCacheBytes(
+                        Math.max(0, PreloadSetting.getPreloadSizeBytes(kernel))) : 0;
     }
 
     private double preloadAheadWindowSeconds() {

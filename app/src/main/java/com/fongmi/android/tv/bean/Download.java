@@ -52,6 +52,9 @@ public class Download implements Diffable<Download> {
     private String historyKey;
     @SerializedName("vodName")
     private String vodName;
+    /** 剧集封面（入队时从 History.vodPic 拿，下载页缩略图用）；旧记录为空，界面回退文字占位。 */
+    @SerializedName("vodPic")
+    private String vodPic;
     @SerializedName("episodeName")
     private String episodeName;
     /** 未解析的原始集链接（用于定位是哪个集） */
@@ -222,6 +225,14 @@ public class Download implements Diffable<Download> {
         this.vodName = vodName;
     }
 
+    public String getVodPic() {
+        return vodPic == null ? "" : vodPic;
+    }
+
+    public void setVodPic(String vodPic) {
+        this.vodPic = vodPic;
+    }
+
     public String getEpisodeName() {
         return episodeName;
     }
@@ -351,6 +362,6 @@ public class Download implements Diffable<Download> {
 
     @Override
     public boolean isSameContent(Download other) {
-        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes() && getPercent() == other.getPercent() && Objects.equals(getFailureReason(), other.getFailureReason()) && Objects.equals(getLocalPath(), other.getLocalPath());
+        return getStatus() == other.getStatus() && getDownloadedBytes() == other.getDownloadedBytes() && getTotalBytes() == other.getTotalBytes() && getPercent() == other.getPercent() && Objects.equals(getFailureReason(), other.getFailureReason()) && Objects.equals(getLocalPath(), other.getLocalPath()) && Objects.equals(getVodPic(), other.getVodPic()) && Objects.equals(getVodName(), other.getVodName()) && Objects.equals(getEpisodeName(), other.getEpisodeName());
     }
 }

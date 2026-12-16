@@ -1271,7 +1271,6 @@
         <item>256MB</item>
         <item>512MB</item>
         <item>1GB</item>
-        <item>2GB</item>
     </string-array>
 
     <string-array name="select_size">

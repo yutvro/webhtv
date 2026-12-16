@@ -23,7 +23,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.URLConnection;
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -87,11 +90,36 @@ public class FileUtil {
         }
     }
 
+    // 设置页“缓存”数字的统计口径 = 这里的可安全清理缓存 + 缓存根目录临时文件，
+    // 与点“清理缓存”实际删掉的范围一致。不含下载文件（TV/Download 与 DASH 下载缓存
+    // exo-download）、爬虫插件（jar/js/py，深度清理才删）和登录态/蜘蛛状态文件。
     private static final Set<String> SAFE_CACHE_DIRS = new LinkedHashSet<>(Arrays.asList(
             "exo", "mpv_hls", "mpv-demuxer-cache", "mpv_lut_shaders", "fontconfig",
             "image_manager_disk_cache", "epg", "lyrics", "karaoke_tracks",
-            "webhome_ext", "webhome_raw", "jpa", "thunder", "login-state-learning"
+            "webhome_ext", "webhome_raw", "jpa", "thunder", "login-state-learning",
+            "exo-ass", "data-hls"
     ));
+    // 无自身上限的缓存目录：启动时按最后修改时间 LRU 压回上限（字节）。
+    // exo/mpv_hls 有各自的 LRU 上限（见 DiskCacheCapacityPolicy），不在这里按文件删，
+    // 以免破坏 SimpleCache 索引/协调器状态；image_manager_disk_cache/webhome_raw
+    // 分别由 Glide/OkHttp 的 DiskLruCache 自行限容。
+    private static final String[] TRIM_DIRS = {
+            "thunder", "jpa", "mpv-demuxer-cache", "webhome_ext", "karaoke_tracks",
+            "login-state-learning", "epg", "lyrics", "fontconfig", "mpv_lut_shaders",
+            "exo-ass", "data-hls"
+    };
+    private static final long[] TRIM_LIMITS = {
+            512L * 1024 * 1024, 256L * 1024 * 1024, 512L * 1024 * 1024, 64L * 1024 * 1024,
+            64L * 1024 * 1024, 64L * 1024 * 1024, 32L * 1024 * 1024, 32L * 1024 * 1024,
+            32L * 1024 * 1024, 32L * 1024 * 1024, 32L * 1024 * 1024, 32L * 1024 * 1024
+    };
+    // 备份/同步过程在缓存根目录生成的中间临时包；进程被杀时会残留（单个可达 GB 级）。
+    private static final String[] ORPHAN_TEMP_PREFIXES = {
+            "webhtv-sync-", "webhtv-login-state-", "webhtv-mpv-sync-",
+            "webhtv-git-restore-", "bak-"
+    };
+    private static final long ORPHAN_TEMP_MIN_AGE_MS = 5 * 60_000L;
+    private static final long DEMUXER_MIN_AGE_MS = 60 * 60_000L;
     private static final Set<String> PLAYBACK_CACHE_DIRS = Set.of("exo", "mpv_hls", "mpv-demuxer-cache");
     private static final Set<String> PLUGIN_CACHE_DIRS = Set.of("jar", "js", "py");
     private static final Set<String> SAFE_TEMP_SUFFIXES = Set.of(".apk", ".zip", ".tmp", ".log");
@@ -136,6 +164,66 @@ public class FileUtil {
         for (File child : children) {
             if (child == null || !child.isFile()) continue;
             if (isSafeTempFile(child.getName())) Path.clear(child);
+        }
+    }
+
+    /** 启动时后台修剪缓存：清孤儿临时包 + 无上限目录 LRU 压回上限。不碰下载文件。 */
+    public static void trimCacheAsync() {
+        Task.execute(() -> {
+            try {
+                trimCache(Path.cache(), System.currentTimeMillis());
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    public static void trimCache(File cacheRoot, long nowMillis) {
+        if (cacheRoot == null || !cacheRoot.exists()) return;
+        File[] children = cacheRoot.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child == null || !child.isFile()) continue;
+                if (nowMillis - child.lastModified() < ORPHAN_TEMP_MIN_AGE_MS) continue;
+                if (isOrphanTemp(child.getName()) || "restore-legacy".equals(child.getName())) Path.clear(child);
+            }
+        }
+        for (int i = 0; i < TRIM_DIRS.length; i++) {
+            long minAge = "mpv-demuxer-cache".equals(TRIM_DIRS[i]) ? DEMUXER_MIN_AGE_MS : 0;
+            trimDirLru(new File(cacheRoot, TRIM_DIRS[i]), TRIM_LIMITS[i], nowMillis, minAge);
+        }
+    }
+
+    private static boolean isOrphanTemp(String name) {
+        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) return false;
+        for (String prefix : ORPHAN_TEMP_PREFIXES) if (name.startsWith(prefix)) return true;
+        return false;
+    }
+
+    /** 把目录压到 limit 以内：按最后修改时间从旧到新删文件（只删 minAgeMs 之前的文件）。 */
+    static void trimDirLru(File dir, long limitBytes, long nowMillis, long minAgeMs) {
+        if (dir == null || !dir.isDirectory() || limitBytes < 0) return;
+        List<File> files = new ArrayList<>();
+        collectFiles(dir, files);
+        long total = 0;
+        for (File file : files) total += Math.max(0, file.length());
+        if (total <= limitBytes) return;
+        files.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
+        for (File file : files) {
+            if (total <= limitBytes) break;
+            if (nowMillis - file.lastModified() < minAgeMs) continue;
+            long length = Math.max(0, file.length());
+            Path.clear(file);
+            if (!file.exists()) total -= length;
+        }
+    }
+
+    private static void collectFiles(File dir, List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child == null) continue;
+            if (child.isDirectory()) collectFiles(child, out);
+            else if (child.isFile()) out.add(child);
         }
     }
 

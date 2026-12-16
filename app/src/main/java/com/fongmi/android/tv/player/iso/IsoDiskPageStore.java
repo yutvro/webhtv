@@ -25,9 +25,9 @@ final class IsoDiskPageStore implements AutoCloseable {
 
     IsoDiskPageStore(File directory, long capacity, MpvHlsCacheCoordinator coordinator) {
         this.directory = directory;
-        this.capacity = capacity;
+        this.capacity = com.fongmi.android.tv.player.cache.DiskCacheCapacityPolicy.clampPlaybackCacheBytes(capacity);
         this.coordinator = coordinator;
-        this.lease = coordinator.registerClient(capacity, null);
+        this.lease = coordinator.registerClient(this.capacity, null);
     }
 
     synchronized byte[] read(long index, int expected) {

@@ -6,6 +6,7 @@ import android.text.TextUtils;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.ListRow;
 
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.ui.activity.CollectActivity;
@@ -34,7 +35,7 @@ public class BlacklistDialog {
         if (activity == null || item == null) return;
         // 永远三项：多选入口不能因为调用方没传回调就消失（真机出现过只有两项）。
         String[] options = new String[]{"加入黑名单", "多选", "搜索同名"};
-        new MaterialAlertDialogBuilder(activity)
+        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
                 .setTitle(item.getName())
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
@@ -84,7 +85,7 @@ public class BlacklistDialog {
     public static void showManage(Activity activity, Runnable onChanged) {
         if (activity == null) return;
         List<Blacklist.Entry> entries = Blacklist.all();
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity)
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
                 .setTitle("黑名单管理（共 " + entries.size() + " 条）")
                 .setNegativeButton("关闭", null);
         if (entries.isEmpty()) {
@@ -99,7 +100,7 @@ public class BlacklistDialog {
     }
 
     private static void confirmRemove(Activity activity, Blacklist.Entry entry, Runnable onChanged) {
-        new MaterialAlertDialogBuilder(activity)
+        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
                 .setTitle(entry.getName())
                 .setMessage("确定将这部影片移出黑名单吗？移出后它会重新出现在列表中。")
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> showManage(activity, onChanged))
@@ -113,7 +114,7 @@ public class BlacklistDialog {
     }
 
     private static void confirmClear(Activity activity, Runnable onChanged) {
-        new MaterialAlertDialogBuilder(activity)
+        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
                 .setTitle("清空黑名单")
                 .setMessage("确定清空全部黑名单吗？被屏蔽的影片会重新出现在列表中。")
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> showManage(activity, onChanged))

@@ -149,7 +149,24 @@ public final class FileDownloadEngine {
 
     /** 入队（已在队列/下载中则忽略）。状态由调用方先置 QUEUED 写 Room。 */
     public static void enqueue(Download item) {
+        enqueue(item, 0);
+    }
+
+    private static void enqueue(Download item, int attempt) {
         if (item == null || TextUtils.isEmpty(item.getId())) return;
+        // 同一集正在删除（文件异步删）时用户立刻重新下载：不能现在入队，
+        // 否则删除线程会把新任务取消并删掉新文件。等墓碑摘掉再入队（最多等约 20 秒）。
+        if (DownloadRecovery.isDeleting(item.getId())) {
+            if (attempt >= 40) return;
+            String id = item.getId();
+            SCHEDULER.schedule(() -> {
+                Download row = Download.find(id);
+                if (row != null && row.isActive() && !TextUtils.isEmpty(row.getResolvedUrl()) && !isPaused(id)) {
+                    enqueue(row, attempt + 1);
+                }
+            }, 500, TimeUnit.MILLISECONDS);
+            return;
+        }
         // 批量占位记录直链还没解析出来，不能进引擎（会把占位误判成下载失败）。
         if (TextUtils.isEmpty(item.getResolvedUrl())) return;
         DownloadCenter.registerHeaders(item.getResolvedUrl(), DownloadCenter.parseHeaders(item.getHeadersJson()));
@@ -196,9 +213,11 @@ public final class FileDownloadEngine {
     public static void cancelAndDelete(String downloadId, String localPath) {
         if (downloadId != null) SEGMENT_INFO.remove(downloadId);
         if (TextUtils.isEmpty(downloadId)) return;
+        // 墓碑由 DownloadCenter.remove 在删 Room 行前打好，这里删完摘掉（引用计数一一对应）。
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         state.cancelled = true;
-        state.paused = false;
+        // 删除期间已重新下载且用户点了暂停：保留暂停标记，别被删除流程冲掉后自动开下。
+        if (Download.find(downloadId) == null) state.paused = false;
         Call call = state.call;
         if (call != null) call.cancel();
         synchronized (LOCK) {
@@ -214,15 +233,43 @@ public final class FileDownloadEngine {
                 break;
             }
         }
-        deleteFiles(downloadId, localPath);
-        STATES.remove(downloadId);
+        // 真删文件：收集路径清相册索引；删不掉（工作线程刚退出/文件被占用）短暂重试。
+        java.util.List<String> deletedPaths = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            deletedPaths = deleteFiles(downloadId, localPath);
+            if (!new File(downloadRoot(), downloadId).exists()
+                    && !hasDownloadFiles(downloadId)) break;
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        DownloadRecovery.purgeMediaIndex(deletedPaths);
+        // 删除期间用户已重新下载同一集：保留暂停标记状态对象，别把他的暂停弄丢；
+        // 记录不存在才清状态。墓碑最后摘，延后入队的重试随后接手。
+        Download recreated = Download.find(downloadId);
+        TaskState current = STATES.get(downloadId);
+        if (recreated == null || current == null || !current.paused) STATES.remove(downloadId);
         AUTO_RERESOLVE_COUNTS.remove(downloadId);
+        DownloadRecovery.unmarkDeleting(downloadId);
+        if (recreated != null) DownloadRecovery.writeMetaAsync(downloadId);
         FileDownloadService.refresh(App.get());
     }
 
     /** App 启动恢复：Room 里未完成（排队/下载中）的非 DASH 记录重新入队续传。 */
     public static void restore() {
-        for (Download item : Download.getAll()) {
+        // 启动时补 .nomedia 并清已有相册索引（下载目录不进系统相册）。
+        DownloadRecovery.ensureNoMediaAsync();
+        java.util.List<Download> items = new ArrayList<>(Download.getAll());
+        // 恢复入队也按剧名+集数升序，重启后仍按 1、2、3…下，不按创建时间倒序。
+        items.sort(java.util.Comparator
+                .comparing((Download item) -> item.getVodName() == null ? "" : item.getVodName())
+                .thenComparingInt(item -> DownloadCenter.episodeNumber(item.getEpisodeName()) < 0 ? 1 : 0)
+                .thenComparingInt(item -> DownloadCenter.episodeNumber(item.getEpisodeName()))
+                .thenComparingLong(Download::getCreateTime));
+        for (Download item : items) {
             if (!item.isActive()) continue;
             if (TextUtils.isEmpty(item.getResolvedUrl())) continue; // 批量占位，等解析队列入队
             if (DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType())) continue;
@@ -478,6 +525,7 @@ public final class FileDownloadEngine {
     // ------------------------- HLS -------------------------
 
     private static void downloadHls(Download item, TaskState state) throws IOException {
+        DownloadRecovery.ensureNoMedia(downloadRoot());
         File dir = new File(downloadRoot(), item.getId());
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建下载目录");
         String playlistUrl = item.getResolvedUrl();
@@ -628,6 +676,7 @@ public final class FileDownloadEngine {
             }
         }
         if (!hasEndList) out.append("#EXT-X-ENDLIST\n");
+        checkStopped(state);
         writeTextAtomic(new File(dir, localName), out.toString());
         progress.finish();
     }
@@ -704,6 +753,7 @@ public final class FileDownloadEngine {
 
     private static void downloadProgressive(Download item, TaskState state) throws IOException {
         File root = downloadRoot();
+        DownloadRecovery.ensureNoMedia(root);
         if (!root.exists() && !root.mkdirs()) throw new IOException("无法创建下载目录");
         String ext = extensionOf(item.getResolvedUrl(), null);
         if (ext == null) ext = extensionOfMime(item.getMimeType());
@@ -796,6 +846,8 @@ public final class FileDownloadEngine {
             long total = totalFromResponse(response, append ? existing : 0);
             File outFile = directToTarget ? target : part;
             long written = append ? existing : 0;
+            // 删除已发生就不要再把文件建出来（删后残留/复活的来源之一）。
+            checkStopped(state);
             try (InputStream in = body.byteStream();
                  FileOutputStream out = new FileOutputStream(outFile, append)) {
                 byte[] buffer = new byte[64 * 1024];
@@ -813,6 +865,7 @@ public final class FileDownloadEngine {
             }
             if (written == 0) throw new IOException("服务器没有返回内容");
             if (total > 0 && written < total) throw new IOException("下载中断，请重试");
+            checkStopped(state);
             if (!directToTarget) {
                 if (target.exists()) target.delete();
                 if (!part.renameTo(target)) throw new IOException("无法保存下载文件");
@@ -1083,20 +1136,47 @@ public final class FileDownloadEngine {
         return new File(Path.tv(), "Download");
     }
 
-    private static void deleteFiles(String downloadId, String localPath) {
-        deleteRecursively(new File(downloadRoot(), downloadId));
+    /** 删这一集的全部本地文件（HLS 目录、单文件、meta 旁车、.part），返回删前收集的路径供清相册索引。 */
+    private static java.util.List<String> deleteFiles(String downloadId, String localPath) {
+        java.util.List<String> paths = new ArrayList<>();
         File root = downloadRoot();
+        collectPaths(new File(root, downloadId), paths);
         File[] files = root.listFiles((dir, name) -> name.startsWith(downloadId + "."));
-        if (files != null) for (File file : files) deleteRecursively(file);
+        if (files != null) for (File file : files) collectPaths(file, paths);
         if (!TextUtils.isEmpty(localPath)) {
             File local = new File(localPath);
             // 只删 Download 目录内的文件，防误删。
+            if (local.getAbsolutePath().startsWith(root.getAbsolutePath())) {
+                collectPaths(local, paths);
+                File parent = local.getParentFile();
+                if (parent != null && !parent.equals(root)) collectPaths(parent, paths);
+            }
+        }
+        deleteRecursively(new File(root, downloadId));
+        if (files != null) for (File file : files) deleteRecursively(file);
+        if (!TextUtils.isEmpty(localPath)) {
+            File local = new File(localPath);
             if (local.getAbsolutePath().startsWith(root.getAbsolutePath())) {
                 deleteRecursively(local);
                 File parent = local.getParentFile();
                 if (parent != null && !parent.equals(root)) deleteRecursively(parent);
             }
         }
+        return paths;
+    }
+
+    private static void collectPaths(File file, java.util.List<String> paths) {
+        if (file == null || !file.exists()) return;
+        paths.add(file.getAbsolutePath());
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) collectPaths(child, paths);
+        }
+    }
+
+    private static boolean hasDownloadFiles(String downloadId) {
+        File[] files = downloadRoot().listFiles((dir, name) -> name.startsWith(downloadId + "."));
+        return files != null && files.length > 0;
     }
 
     private static void deleteRecursively(File file) {
@@ -1238,6 +1318,8 @@ public final class FileDownloadEngine {
 
     /** 读最新行再改再存，避免覆盖其它字段；Room 允许主线程查询，这里在工作线程直接写。 */
     private static void updateRoom(String downloadId, RowUpdater updater) {
+        // 删除中旧任务的进度/状态不要写到同 id 的新记录上。
+        if (DownloadRecovery.isDeleting(downloadId)) return;
         try {
             Download row = Download.find(downloadId);
             if (row == null) return;

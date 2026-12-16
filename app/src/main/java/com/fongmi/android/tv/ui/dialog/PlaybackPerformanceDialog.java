@@ -876,7 +876,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
     }
 
     private void cyclePlayCache() {
-        PlayerSetting.putPlayCacheOption((PlayerSetting.getPlayCacheOption() + 1) % 5);
+        PlayerSetting.putPlayCacheOption((PlayerSetting.getPlayCacheOption() + 1) % 4);
         PlaybackPerformanceSetting.markOverride(PlaybackPerformanceCatalog.PLAY_CACHE);
         refresh();
     }

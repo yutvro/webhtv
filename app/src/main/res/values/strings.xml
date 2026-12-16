@@ -1295,7 +1295,6 @@
         <item>256MB</item>
         <item>512MB</item>
         <item>1GB</item>
-        <item>2GB</item>
     </string-array>
 
     <string-array name="select_size">
@@ -1587,14 +1586,14 @@
     <string name="download_storage_count">共 %1$d 集</string>
     <string name="download_tab_done">已完成</string>
     <string name="download_tab_active">下载中</string>
-    <string name="download_tab_done_count">已完成（%1$d）</string>
-    <string name="download_tab_active_count">下载中（%1$d）</string>
+    <string name="download_tab_done_count">已完成 %1$d</string>
+    <string name="download_tab_active_count">下载中 %1$d</string>
     <string name="download_empty_done">暂无已完成的视频</string>
     <string name="download_empty_active">暂无下载中的任务</string>
     <string name="download_tab_all">全部</string>
     <string name="download_tab_error">错误</string>
-    <string name="download_tab_all_count">全部（%1$d）</string>
-    <string name="download_tab_error_count">错误（%1$d）</string>
+    <string name="download_tab_all_count">全部 %1$d</string>
+    <string name="download_tab_error_count">错误 %1$d</string>
     <string name="download_empty_error">暂无失败的任务</string>
     <string name="download_start_all">全部开始</string>
     <string name="download_pause_all">全部暂停</string>
@@ -1603,5 +1602,8 @@
     <string name="download_play">播放</string>
     <string name="download_completed">完成</string>
     <string name="download_more">更多操作</string>
+    <string name="download_series_count">共 %1$d 集</string>
+    <string name="download_series_count_size">共 %1$d 集 · %2$s</string>
+    <string name="download_expanded_info">共 %1$d 集 · 按 1、2、3…顺序</string>
     <string name="adult_blocked">Adult content blocked</string>
 </resources>

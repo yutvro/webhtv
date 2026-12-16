@@ -509,7 +509,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         refreshDownloadButton(track);
         String error = MusicPlayer.error();
         maybeRetry(track, error, loading);
-        String status = loading ? "正在解析播放地址…" : error;
+        // 加载/播放时不显示文字提示，只转圈（playLoading）；仅失败时显示错误。
+        String status = loading ? "" : error;
         binding.status.setText(status);
         binding.status.setVisibility(TextUtils.isEmpty(status) ? View.GONE : View.VISIBLE);
         refreshMode();

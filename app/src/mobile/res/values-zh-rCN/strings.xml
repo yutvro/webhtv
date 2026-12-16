@@ -48,7 +48,7 @@
     <string name="push_play_failed_reason">播放推送失败：%1$s</string>
 
     <!-- Vod -->
-    <string name="vod_home">首页</string>
+    <string name="vod_home">推荐</string>
 
     <!-- Detail -->
     <string name="detail_flag">线路</string>

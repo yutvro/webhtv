@@ -1034,11 +1034,10 @@ public class PlaybackPerformanceSetting {
     }
 
     static String playbackDiskCacheText(int option) {
-        return switch (Math.clamp(option, 0, 4)) {
+        return switch (Math.clamp(option, 0, 3)) {
             case 1 -> "256MB";
             case 2 -> "512MB";
             case 3 -> "1GB";
-            case 4 -> "2GB";
             default -> "128MB";
         };
     }

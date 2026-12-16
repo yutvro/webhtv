@@ -89,4 +89,12 @@ public class Migrations {
             database.execSQL("ALTER TABLE `Download` ADD COLUMN `percent` INTEGER NOT NULL DEFAULT -1");
         }
     };
+
+    public static final Migration MIGRATION_40_41 = new Migration(40, 41) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            // vodPic：下载页封面缩略图，入队时从 History 拿；旧记录为空回退占位，不丢已有下载记录。
+            database.execSQL("ALTER TABLE `Download` ADD COLUMN `vodPic` TEXT");
+        }
+    };
 }

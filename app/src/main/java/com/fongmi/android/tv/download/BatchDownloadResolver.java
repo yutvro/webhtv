@@ -160,6 +160,11 @@ public final class BatchDownloadResolver {
                 PENDING.add(downloadId);
                 return new Item(episode, downloadId, true, false, false);
             }
+            // 已有记录（旧版本无封面）顺手补封面，下载页立刻有缩略图。
+            if (existing != null && TextUtils.isEmpty(existing.getVodPic()) && !TextUtils.isEmpty(history.getVodPic())) {
+                existing.setVodPic(history.getVodPic());
+                existing.save();
+            }
             boolean wasFailed = existing != null && (existing.isFailed() || existing.getStatus() == Download.CANCELLED);
             boolean wasPaused = existing != null && existing.isPaused();
             if (existing == null) {
@@ -167,6 +172,8 @@ public final class BatchDownloadResolver {
                 placeholder.setId(downloadId);
                 placeholder.setHistoryKey(history.getKey());
                 placeholder.setVodName(history.getVodName());
+                // 占位记录也存封面，解析还没轮到时下载页就能显示缩略图。
+                if (!TextUtils.isEmpty(history.getVodPic())) placeholder.setVodPic(history.getVodPic());
                 placeholder.setEpisodeName(episode.getName());
                 placeholder.setEpisodeUrl(episode.getUrl());
                 placeholder.setResolvedUrl("");

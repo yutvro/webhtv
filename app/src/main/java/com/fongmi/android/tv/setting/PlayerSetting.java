@@ -238,7 +238,6 @@ public class PlayerSetting {
             case 1 -> 256L * 1024 * 1024;
             case 2 -> 512L * 1024 * 1024;
             case 3 -> 1024L * 1024 * 1024;
-            case 4 -> 2L * 1024 * 1024 * 1024;
             default -> 128L * 1024 * 1024;
         };
     }

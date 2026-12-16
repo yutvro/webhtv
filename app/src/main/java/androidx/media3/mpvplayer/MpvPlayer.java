@@ -4277,7 +4277,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             DiskCacheCapacityPolicy.Decision decision =
                     DiskCacheCapacityPolicy.resolve(
                             storage.available(),
-                            PreloadSetting.getPreloadSizeBytes(PlayerSetting.MPV),
+                            DiskCacheCapacityPolicy.clampPlaybackCacheBytes(PreloadSetting.getPreloadSizeBytes(PlayerSetting.MPV)),
                             existingBytes,
                             storage.availableBytes(),
                             storage.totalBytes());
