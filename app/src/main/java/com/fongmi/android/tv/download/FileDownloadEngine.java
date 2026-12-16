@@ -1307,10 +1307,11 @@ public final class FileDownloadEngine {
                 bytes = completedBytes;
                 for (long partial : partialByFile.values()) bytes += partial;
             }
+            long snapshotBytes = bytes;
             updateRoom(downloadId, row -> {
                 if (row.isDone()) return;
                 row.setStatus(Download.DOWNLOADING);
-                row.setDownloadedBytes(bytes);
+                row.setDownloadedBytes(snapshotBytes);
                 if (total > 0) row.setTotalBytes(total);
                 if (percent >= 0) row.setPercent(percent);
             });
