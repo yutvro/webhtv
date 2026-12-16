@@ -5,9 +5,11 @@ import static android.widget.ImageView.ScaleType.FIT_CENTER;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
@@ -44,24 +46,29 @@ public class ImgUtil {
      * 如 "./files/file_04.gif"），GIF 用 Glide 默认 Drawable 加载可动；
      * 无 logo 或加载失败回退狗猫图标。手机 VodFragment 与电视 HomeActivity
      * 都在配置加载完成（ConfigEvent.VOD）时调用本方法刷新。
+     *
+     * 显示一律圆形裁切：裁切在 View 层用 outline 完成（见 applyCircleClip），
+     * 不走 Glide 的 circleCrop 变换——变换会让 GIF 只剩首帧变静态，
+     * outline 裁切只裁绘制区域，GIF 动画保留。CENTER_CROP 让图片填满圆。
      */
     public static void logo(ImageView view) {
         try {
+            applyCircleClip(view);
+            view.setScaleType(CENTER_CROP);
             String url = resolveLogoUrl();
             if (TextUtils.isEmpty(url)) {
-                view.setScaleType(CENTER_CROP);
                 Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
                 return;
             }
-            // 不加 circleCrop/centerCrop 等变换：变换会让 GIF 只剩首帧，logo 需可动。
-            view.setScaleType(FIT_CENTER);
+            // 不加 circleCrop/centerCrop 等 Glide 变换：变换会让 GIF 只剩首帧，logo 需可动；
+            // 圆形由 outline 裁切，填充由 ImageView 的 CENTER_CROP 完成。
             Glide.with(view).load(getUrl(url))
                     .placeholder(R.mipmap.ic_launcher_img)
                     .error(R.mipmap.ic_launcher_img)
                     .listener(new RequestListener<Drawable>() {
                         @Override
                         public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                            // 源 logo 加载失败：回退狗猫图标（与无 logo 时一致的圆形裁切）。
+                            // 源 logo 加载失败：回退狗猫图标（outline 圆形裁切仍在）。
                             view.post(() -> {
                                 try {
                                     view.setScaleType(CENTER_CROP);
@@ -85,6 +92,29 @@ public class ImgUtil {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    /**
+     * 给 logo 的 ImageView 装圆形 outline 并开启裁切：以宽高较小边为直径居中取圆，
+     * 源 logo（GIF/静态图）、占位图、回退狗猫图标都显示为圆形，GIF 动画不受影响。
+     * 手机 36dp、电视 48dp 均为正方形，圆即内切圆。minSdk 24，outline API 可用。
+     */
+    private static void applyCircleClip(ImageView view) {
+        view.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                int size = Math.min(v.getWidth(), v.getHeight());
+                if (size <= 0) {
+                    outline.setEmpty();
+                    return;
+                }
+                int left = (v.getWidth() - size) / 2;
+                int top = (v.getHeight() - size) / 2;
+                outline.setOval(left, top, left + size, top + size);
+            }
+        });
+        view.setClipToOutline(true);
+        view.invalidateOutline();
     }
 
     private static String resolveLogoUrl() {

@@ -43,7 +43,7 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.utils.MobileWindow;
 import com.fongmi.android.tv.utils.Notify;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.fongmi.android.tv.ui.dialog.DarkDialog;
 import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.ArrayList;
@@ -299,14 +299,12 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
             toggleSelect(item);
             return true;
         }
-        new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle(item.getName())
-                .setItems(new CharSequence[]{"加入黑名单", "多选", "搜索同名"}, (dialog, which) -> {
-                    if (which == 0) addBlacklist(item);
-                    else if (which == 1) enterMultiSelect(item);
-                    else SearchActivity.start(requireActivity(), item.getName());
-                })
-                .show();
+        // 深底白字自绘弹窗（DarkDialog）：浅色主题覆盖在真机上深底深字看不清。
+        DarkDialog.showItems(requireActivity(), item.getName(), new CharSequence[]{"加入黑名单", "多选", "搜索同名"}, (dialog, which) -> {
+            if (which == 0) addBlacklist(item);
+            else if (which == 1) enterMultiSelect(item);
+            else SearchActivity.start(requireActivity(), item.getName());
+        });
         return true;
     }
 

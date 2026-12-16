@@ -42,7 +42,7 @@ import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.github.catvod.bean.Doh;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.fongmi.android.tv.ui.dialog.DarkDialog;
 import com.github.catvod.net.OkHttp;
 
 import org.greenrobot.eventbus.EventBus;
@@ -313,11 +313,9 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
 
     private void showBlacklist() {
         List<Blacklist.Entry> entries = Blacklist.all();
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(requireActivity(), R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle("黑名单管理")
-                .setNegativeButton("关闭", null);
+        // 深底白字自绘弹窗（DarkDialog），与长按菜单一致。
         if (entries.isEmpty()) {
-            builder.setMessage("黑名单为空");
+            DarkDialog.showMessage(requireActivity(), "黑名单管理", "黑名单为空", "关闭", null, null, null);
         } else {
             CharSequence[] items = new CharSequence[entries.size()];
             for (int i = 0; i < entries.size(); i++) {
@@ -325,19 +323,17 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
                 String site = entry.getSiteName();
                 items[i] = site == null || site.isEmpty() ? entry.getName() : entry.getName() + " · " + site;
             }
-            builder.setItems(items, (dialog, which) -> {
+            DarkDialog.showItems(requireActivity(), "黑名单管理", items, (dialog, which) -> {
                 Blacklist.remove(entries.get(which));
                 setBlacklistText();
                 Notify.show("已移出黑名单");
                 showBlacklist();
-            });
-            builder.setPositiveButton("清空全部", (dialog, which) -> {
+            }, "关闭", null, "清空全部", (dialog, which) -> {
                 Blacklist.clear();
                 setBlacklistText();
                 Notify.show("黑名单已清空");
             });
         }
-        builder.show();
     }
 
     private void setDoh(View view) {

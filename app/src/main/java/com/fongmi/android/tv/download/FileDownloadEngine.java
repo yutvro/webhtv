@@ -236,7 +236,17 @@ public final class FileDownloadEngine {
     /** 取消并删除本地文件（目录/单文件），Room 记录由调用方删。容错：文件不存在不报错。 */
     public static void cancelAndDelete(String downloadId, String localPath) {
         if (downloadId != null) SEGMENT_INFO.remove(downloadId);
-        if (TextUtils.isEmpty(downloadId)) return;
+        if (!isSafeDownloadId(downloadId)) {
+            // id 不合法（空/含路径分隔符/..）时绝不碰文件系统，只摘删除墓碑防泄漏。
+            DownloadRecovery.unmarkDeleting(downloadId);
+            return;
+        }
+        // 删除后立刻重新下载同一集：记录已重建，这次删除作废，不取消新下载、不删它的文件。
+        if (Download.find(downloadId) != null) {
+            DownloadRecovery.unmarkDeleting(downloadId);
+            DownloadRecovery.writeMetaAsync(downloadId);
+            return;
+        }
         // 墓碑由 DownloadCenter.remove 在删 Room 行前打好，这里删完摘掉（引用计数一一对应）。
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         state.cancelled = true;
@@ -259,6 +269,7 @@ public final class FileDownloadEngine {
         // 真删文件：收集路径清相册索引；删不掉（工作线程刚退出/文件被占用）短暂重试。
         java.util.List<String> deletedPaths = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
+            if (Download.find(downloadId) != null) break; // 中途已重新下载，不再删它的文件
             deletedPaths = deleteFiles(downloadId, localPath);
             if (!new File(downloadRoot(), downloadId).exists()
                     && !hasDownloadFiles(downloadId)) break;
@@ -1325,31 +1336,54 @@ public final class FileDownloadEngine {
         return new File(Path.tv(), "Download");
     }
 
-    /** 删这一集的全部本地文件（HLS 目录、单文件、meta 旁车、.part），返回删前收集的路径供清相册索引。 */
+    /**
+     * downloadId 是否可安全拼进文件路径：必须是单个路径段（非空、不含 / \、
+     * 不是 . 或 ..）。正常 id 是 md5；恢复记录 id 来自文件名也满足。
+     * 不合法时删除/定位一律不碰文件系统，防空 id/前缀匹配把整个 Download 目录删掉。
+     */
+    static boolean isSafeDownloadId(String downloadId) {
+        return !TextUtils.isEmpty(downloadId)
+                && !downloadId.contains("/") && !downloadId.contains("\\")
+                && !downloadId.equals(".") && !downloadId.equals("..")
+                && downloadId.indexOf('\0') < 0;
+    }
+
+    /**
+     * 删这一集的全部本地文件（HLS 目录、单文件、meta 旁车、.part），返回删前收集的
+     * 路径供清相册索引。只删目标集自己的：{@code <root>/<id>} 目录与
+     * {@code <root>/<id>.<ext>} 文件，全部按 canonical 路径核对父目录，
+     * 绝不删 localPath 的父目录（旧逻辑 localPath 指向根目录下文件时父目录
+     * 一旦与 root 非 canonical 相等，就会把整个 Download 目录递归删掉，
+     * 其他剧记录还在、文件全没），也不按裸前缀匹配（必须带 {@code id + "."} 边界）。
+     */
     private static java.util.List<String> deleteFiles(String downloadId, String localPath) {
         java.util.List<String> paths = new ArrayList<>();
-        File root = downloadRoot();
-        collectPaths(new File(root, downloadId), paths);
-        File[] files = root.listFiles((dir, name) -> name.startsWith(downloadId + "."));
-        if (files != null) for (File file : files) collectPaths(file, paths);
-        if (!TextUtils.isEmpty(localPath)) {
-            File local = new File(localPath);
-            // 只删 Download 目录内的文件，防误删。
-            if (local.getAbsolutePath().startsWith(root.getAbsolutePath())) {
-                collectPaths(local, paths);
-                File parent = local.getParentFile();
-                if (parent != null && !parent.equals(root)) collectPaths(parent, paths);
+        if (!isSafeDownloadId(downloadId)) return paths;
+        try {
+            File root = downloadRoot().getCanonicalFile();
+            java.util.Set<File> targets = new java.util.LinkedHashSet<>();
+            File dir = new File(root, downloadId).getCanonicalFile();
+            if (root.equals(dir.getParentFile())) targets.add(dir);
+            File[] files = root.listFiles((parent, name) -> name.startsWith(downloadId + "."));
+            if (files != null) {
+                for (File file : files) {
+                    File canonical = file.getCanonicalFile();
+                    if (root.equals(canonical.getParentFile())) targets.add(canonical);
+                }
             }
-        }
-        deleteRecursively(new File(root, downloadId));
-        if (files != null) for (File file : files) deleteRecursively(file);
-        if (!TextUtils.isEmpty(localPath)) {
-            File local = new File(localPath);
-            if (local.getAbsolutePath().startsWith(root.getAbsolutePath())) {
-                deleteRecursively(local);
-                File parent = local.getParentFile();
-                if (parent != null && !parent.equals(root)) deleteRecursively(parent);
+            if (!TextUtils.isEmpty(localPath)) {
+                String path = localPath.startsWith("file://") ? localPath.substring("file://".length()) : localPath;
+                File local = new File(path).getCanonicalFile();
+                // localPath 只认两种归属：自己 id 目录里的文件，或根目录下 id.<ext> 文件。
+                // 指向别的集/别的目录/根目录本身时一律不删，防记录脏数据误删他人文件。
+                boolean ownDirFile = dir.equals(local.getParentFile());
+                boolean ownRootFile = root.equals(local.getParentFile()) && local.getName().startsWith(downloadId + ".");
+                if (ownDirFile || ownRootFile) targets.add(local);
             }
+            for (File target : targets) collectPaths(target, paths);
+            for (File target : targets) deleteRecursively(root, target);
+        } catch (Exception ignored) {
+            // canonical 化失败时宁可不删文件，也不能冒险误删；残留由恢复扫描/下次删除处理。
         }
         return paths;
     }
@@ -1368,13 +1402,21 @@ public final class FileDownloadEngine {
         return files != null && files.length > 0;
     }
 
-    private static void deleteRecursively(File file) {
+    /** 递归删除，但每层都核对 canonical 路径仍在下载根目录内且不是根目录本身。 */
+    private static void deleteRecursively(File root, File file) {
         if (file == null || !file.exists()) return;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) for (File child : children) deleteRecursively(child);
+        try {
+            File canonical = file.getCanonicalFile();
+            String rootPath = root.getCanonicalPath();
+            if (canonical.getPath().equals(rootPath)) return;
+            if (!canonical.getPath().startsWith(rootPath + File.separator)) return;
+            if (canonical.isDirectory()) {
+                File[] children = canonical.listFiles();
+                if (children != null) for (File child : children) deleteRecursively(root, child);
+            }
+            canonical.delete();
+        } catch (Exception ignored) {
         }
-        file.delete();
     }
 
     private static long dirSize(File dir) {

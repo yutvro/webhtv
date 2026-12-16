@@ -840,13 +840,15 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     /**
      * 本地已下载歌曲不再重复下载：localPath 非空立即置灰；在线歌曲异步查已下载记录，
-     * 命中同样置灰。切回未下载的在线歌曲恢复可点。下载进行中保留进度标签状态。
+     * 命中同样置灰。切回未下载的在线歌曲恢复可点。下载进行中保留按钮外进度环（不显示文字）。
      */
     private void refreshDownloadButton(MusicTrack track) {
         if (binding == null) return;
         if (downloading) {
             binding.download.setEnabled(false);
             binding.download.setAlpha(1f);
+            binding.download.setText("");
+            if (binding.downloadRing.getVisibility() != View.VISIBLE) binding.downloadRing.showProgress(-1);
             return;
         }
         if (track == null) {
@@ -881,6 +883,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         boolean disabled = downloading || currentDownloaded;
         binding.download.setEnabled(!disabled);
         binding.download.setAlpha(currentDownloaded && !downloading ? 0.35f : 1f);
+        binding.download.setText("");
+        // 非下载中一律无环：完成置灰、失败恢复可点重试时环都消失。
+        if (!downloading) binding.downloadRing.hide();
     }
 
     private static String downloadTrackKey(MusicTrack track) {
@@ -928,7 +933,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             return;
         }
         downloading = true;
-        setDownloadLabel("解析中");
+        // 解析阶段先转圈（不确定进度），拿到总字节后按百分比画环，全程不显示文字。
+        setDownloadProgress(-1);
         Task.execute(() -> {
             File part = null;
             try {
@@ -979,7 +985,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                                 int percent = (int) Math.min(100, done * 100 / total);
                                 if (percent != lastPercent) {
                                     lastPercent = percent;
-                                    setDownloadLabel(percent + "%");
+                                    setDownloadProgress(percent);
                                 }
                             }
                         }
@@ -999,12 +1005,18 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         });
     }
 
-    private void setDownloadLabel(String text) {
+    /**
+     * 下载进度只画按钮外一圈进度环，不显示文字/百分比字符：
+     * percent 0~100（已下字节/总字节），-1 为解析中或总大小未知时转圈。
+     * 后台下载线程调用，内部切回主线程更新。
+     */
+    private void setDownloadProgress(int percent) {
         App.post(() -> {
-            if (binding == null) return;
+            if (binding == null || !downloading) return;
             binding.download.setEnabled(false);
             binding.download.setAlpha(1f);
-            binding.download.setText(text);
+            binding.download.setText("");
+            binding.downloadRing.showProgress(percent);
         });
     }
 
@@ -1013,6 +1025,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             downloading = false;
             if (binding != null) {
                 binding.download.setText("");
+                binding.downloadRing.hide();
                 MusicTrack track = MusicPlayer.current();
                 if (success && track != null
                         && downloadTrackKey(track).equals(downloadTrackKey(downloadedTrack))) {

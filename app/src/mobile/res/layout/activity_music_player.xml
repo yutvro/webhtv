@@ -332,7 +332,7 @@
 
                 <FrameLayout
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
                     android:layout_weight="1">
 
                     <com.google.android.material.button.MaterialButton
@@ -359,6 +359,16 @@
                         app:iconSize="18dp"
                         app:iconTint="#3A3D45"
                         app:strokeWidth="0dp" />
+
+                    <!-- 下载进度环：套在下载按钮外一圈，只画环不显示文字，下载中才显示 -->
+                    <com.fongmi.android.tv.ui.custom.MusicDownloadRingView
+                        android:id="@+id/downloadRing"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:layout_gravity="center"
+                        android:clickable="false"
+                        android:focusable="false"
+                        android:visibility="gone" />
                 </FrameLayout>
 
                 <ImageButton

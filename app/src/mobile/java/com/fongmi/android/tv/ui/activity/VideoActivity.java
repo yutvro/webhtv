@@ -93,6 +93,7 @@ import com.fongmi.android.tv.event.CastEvent;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.DownloadPositions;
 import com.fongmi.android.tv.download.DownloadEligibility;
 import com.fongmi.android.tv.download.ResumePolicy;
 import com.fongmi.android.tv.impl.CustomTarget;
@@ -294,6 +295,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     private History mHistory;
     /** 从下载列表点开的那条已下载记录，离线播放最稳的一层匹配（不依赖 historyKey/cid）。 */
     private Download mOfflineDownload;
+    /** 本页已真正开始离线播放的 downloadId；只有它才保存位置，防播放器残留位置串进刚打开的集。 */
+    private String mOfflineStartedId;
     private boolean fullscreen;
     private boolean initAuto;
     private boolean autoMode;
@@ -1264,13 +1267,15 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
      */
     private void playOfflineDownload(String downloadId) {
         Download download = Download.find(downloadId);
-        if (download == null || !download.isDone() || TextUtils.isEmpty(download.getResolvedUrl())) {
+        // 本地文件在就能离线播（恢复记录 resolvedUrl 可能为空）；文件已丢失退回详情页在线/重下。
+        if (!DownloadCenter.isOfflinePlayable(download)) {
             getDetail();
             return;
         }
         mOfflineDownload = download;
-        String[] parts = download.getHistoryKey() == null ? new String[0] : download.getHistoryKey().split(AppDatabase.SYMBOL);
-        if (parts.length >= 2) getIntent().putExtra("key", parts[0]).putExtra("id", parts[1]);
+        // historyKey 为空/残缺时用 download 专属身份，绝不用空 key 共用同一条 History 串位置。
+        String[] identity = DownloadCenter.offlineHistoryIdentity(download);
+        getIntent().putExtra("key", identity[0]).putExtra("id", identity[1]);
         mHistory = History.find(getHistoryKey());
         if (mHistory == null) {
             mHistory = new History();
@@ -1282,7 +1287,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.progressLayout.showContent();
         Flag flag = new Flag(download.getFlagName() == null ? "" : download.getFlagName());
         Episode episode = null;
-        for (Download item : DownloadCenter.findDoneByHistoryKey(download.getHistoryKey())) {
+        for (Download item : DownloadCenter.findDoneSiblings(download)) {
             Episode itemEpisode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
             flag.getEpisodes().add(itemEpisode);
             if (item.getId().equals(download.getId())) episode = itemEpisode;
@@ -1451,21 +1456,30 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
      */
     private boolean tryPlayOffline(Flag flag, Episode episode) {
         if (flag == null || episode == null) return false;
-        // 三层匹配，任一命中即离线播：1) 从下载列表点开的那条记录（集链接相同直接用，
-        // 不依赖任何 key）；2) historyKey + 集链接；3) 只按集链接（historyKey 含 cid，
-        // 下载时与播放时 cid 不一致时第 2 层会 miss）。切集时第 1 层不匹配自然落到 2/3 层。
-        Download download = null;
-        if (mOfflineDownload != null && mOfflineDownload.isDone()
-                && episode.getUrl() != null && episode.getUrl().equals(mOfflineDownload.getEpisodeUrl())) {
-            download = mOfflineDownload;
+        // 跨线路/换源/集名写法不同（第01集/第1集/01）也匹配已下载集，防误匹配见
+        // DownloadCenter.findDoneForEpisode。切集前先把上一集位置存回它自己的记录。
+        String vodName = mHistory != null && !TextUtils.isEmpty(mHistory.getVodName()) ? mHistory.getVodName() : getName();
+        Download download = DownloadCenter.findDoneForEpisode(mHistory == null ? null : mHistory.getKey(),
+                vodName, episode.getName(), episode.getUrl(),
+                mOfflineDownload == null ? null : mOfflineDownload.getId());
+        saveOfflinePosition();
+        mOfflineDownload = download;
+        if (download == null) {
+            mOfflineStartedId = null;
+            return false;
         }
-        if (download == null && mHistory != null) download = DownloadCenter.findDone(mHistory.getKey(), episode.getUrl());
-        if (download == null) download = DownloadCenter.findDoneByEpisodeUrl(episode.getUrl());
-        if (download == null) return false;
-        boolean hasLocal = !TextUtils.isEmpty(download.getLocalPath()) && new java.io.File(download.getLocalPath()).exists();
-        if (!hasLocal && TextUtils.isEmpty(download.getResolvedUrl())) return false;
         setPlayer(offlineResult(download, flag));
+        mOfflineStartedId = download.getId();
         return true;
+    }
+
+    /** 把当前播放位置存回正在播的已下载集（每集独立记忆，不共用 History 单槽）。 */
+    private void saveOfflinePosition() {
+        if (mOfflineDownload == null || service() == null) return;
+        if (!mOfflineDownload.getId().equals(mOfflineStartedId)) return;
+        // remarks 还不是这一集时（如刚切集、updateHistory 未跑）不存，防把上一集位置存进新集。
+        if (mHistory != null && !DownloadCenter.sameEpisodeName(mHistory.getVodRemarks(), mOfflineDownload.getEpisodeName())) return;
+        DownloadPositions.save(mOfflineDownload.getId(), player().getPosition(), player().getDuration());
     }
 
     /**
@@ -1475,10 +1489,11 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
      */
     private Result offlineResult(Download download, Flag flag) {
         Result result = Result.empty();
-        String localPath = download.getLocalPath();
-        if (!TextUtils.isEmpty(localPath) && new java.io.File(localPath).exists()) {
+        java.io.File localFile = DownloadCenter.localFile(download);
+        if (localFile != null) {
             // 本地文件下载：直接播本地文件（local.m3u8 / mp4），不走网络地址。
-            result.setUrl(localPath.startsWith("file://") ? localPath : "file://" + localPath);
+            String localPath = localFile.getAbsolutePath();
+            result.setUrl("file://" + localPath);
             result.setFormat(localPath.toLowerCase().endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : null);
             result.setHeader(new java.util.HashMap<>());
         } else {
@@ -1501,7 +1516,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         if (episode == null) episode = mHistory.getEpisode();
         if (episode == null) return;
         String historyKey = getHistoryKey();
-        if (DownloadCenter.isDownloaded(historyKey, episode.getUrl())) {
+        if (DownloadCenter.isDownloadedForEpisode(historyKey, mHistory.getVodName(), episode.getName(), episode.getUrl())) {
             Notify.show(R.string.download_exists);
             return;
         }
@@ -4638,6 +4653,11 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     private void saveHistory(boolean exit) {
         if (mHistory == null || Setting.isIncognito()) return;
+        // download 专属身份（恢复记录）不落 History 表，位置只存每集独立记忆，防历史列表出现假条目。
+        if (mHistory.getKey() != null && mHistory.getKey().startsWith("download" + AppDatabase.SYMBOL)) {
+            updatePlaybackHistoryPosition();
+            return;
+        }
         if (service() != null && isOwner()) {
             updatePlaybackHistoryPosition();
             mHistory.setCreateTime(System.currentTimeMillis());
@@ -4654,6 +4674,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     private void syncHistory() {
         if (mHistory == null || Setting.isIncognito()) return;
+        if (mHistory.getKey() != null && mHistory.getKey().startsWith("download" + AppDatabase.SYMBOL)) return;
         History history = mHistory.copy();
         Task.execute(history::save);
     }
@@ -4661,7 +4682,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     private void updateHistory(Episode item) {
         Flag flag = getFlag();
         String vodFlag = flag == null ? "" : flag.getFlag();
-        boolean sameEpisode = item.matchesName(mHistory.getEpisode());
+        // 集名写法不同（第01集/第1集/01）也算同一集，跨线路切集不丢续播位置。
+        boolean sameEpisode = DownloadCenter.sameEpisodeName(item.getName(), mHistory.getVodRemarks());
         boolean sameFlag = TextUtils.equals(mHistory.getVodFlag(), vodFlag);
         if ((!sameEpisode || !sameFlag) && service() != null) {
             updatePlaybackHistoryPosition();
@@ -4669,6 +4691,22 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         }
         mHistory.setPosition(sameEpisode ? mHistory.getPosition() : C.TIME_UNSET);
         if (!sameEpisode) mHistory.setDuration(C.TIME_UNSET);
+        if (mOfflineDownload != null) {
+            // 已下载集用每集独立记忆：有记录续到该集上次位置，没有就从 0，
+            // 不继承 History 里上一集/别的剧的位置（旧单槽记忆串位的根源）。
+            // 仅当 History 记的确实是这一集（集链接相同或集号相同）时才沿用旧位置迁移。
+            long saved = DownloadPositions.getPosition(mOfflineDownload.getId());
+            boolean historyIsThisEpisode = item.getUrl().equals(mHistory.getEpisodeUrl())
+                    || (DownloadCenter.episodeNumber(item.getName()) >= 0 && sameEpisode);
+            if (saved != C.TIME_UNSET) {
+                mHistory.setPosition(saved);
+                long savedDuration = DownloadPositions.getDuration(mOfflineDownload.getId());
+                if (savedDuration > 0) mHistory.setDuration(savedDuration);
+            } else if (!historyIsThisEpisode) {
+                mHistory.setPosition(C.TIME_UNSET);
+                mHistory.setDuration(C.TIME_UNSET);
+            }
+        }
         mHistory.setVodFlag(vodFlag);
         mHistory.setVodRemarks(item.getName());
         mHistory.setEpisodeUrl(item.getUrl());
@@ -6100,6 +6138,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         if (position > 0) mHistory.setPosition(position);
         if (duration > 0) mHistory.setDuration(duration);
         else if (mHistory.getDuration() < 0) mHistory.setDuration(0);
+        saveOfflinePosition();
         PlaybackEventCollector.get().updateHistory(mHistory);
     }
 

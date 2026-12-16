@@ -22,16 +22,13 @@ import java.util.Objects;
 /**
  * 离线下载记录（Room 实体）。
  *
- * <p>一条记录对应一个剧集（historyKey + episodeUrl）。下载本身由 Media3
- * {@code DownloadManager} 执行并保存在 Exo 的 SimpleCache 里（见
- * {@code com.fongmi.android.tv.download.OfflineDownloadManager}），所以这里不
- * 存一个可直接播放的普通文件路径：{@code localPath} 在 v1 留空，离线播放时仍用
- * {@code resolvedUrl}，Exo 的 CacheDataSource 会直接命中下载缓存。不要把
- * {@code localPath} 当作播放地址用。</p>
+ * <p>一条记录对应一个剧集（historyKey + episodeUrl）。HLS/MP4 由本地文件引擎
+ * 落盘，{@code localPath} 指向本地 local.m3u8/单文件，离线播放直接播它；
+ * DASH 走 Media3 缓存，{@code localPath} 为空、靠 {@code resolvedUrl} 命中缓存。</p>
  *
- * <p>播放记忆与在线共用同一个 {@link History}：{@code historyKey} 就是
- * History 的 key（格式 {@code site@@@vodId@@@cid}），不要用文件路径另建 key，
- * 否则缓存和在线的进度会各记各的。</p>
+ * <p>{@code historyKey} 是 History 的 key（格式 {@code site@@@vodId@@@cid}），
+ * 恢复记录可能为空。播放记忆每集独立存（DownloadPositions，按 downloadId），
+ * 不再只靠 History 的单槽 position，否则不同集/不同剧会串位置。</p>
  */
 @Entity(indices = {@Index("historyKey")})
 public class Download implements Diffable<Download> {
@@ -131,8 +128,8 @@ public class Download implements Diffable<Download> {
     }
 
     /**
-     * 按集链接单独查已完成记录。historyKey 含 cid，下载时与播放时 cid 不一致
-     * （换配置 / 换源）时按 historyKey+episodeUrl 的 md5 id 会 miss，这里兜底。
+     * 按集链接单独查已完成记录。注意 episodeUrl 可能跨剧复用，单独用会误匹配；
+     * 离线播放请走 DownloadCenter.findDoneForEpisode 的分层匹配，不要直接用这个。
      */
     public static Download findDoneByEpisodeUrl(String episodeUrl) {
         if (episodeUrl == null || episodeUrl.isEmpty()) return null;

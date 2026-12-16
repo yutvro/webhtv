@@ -27,6 +27,7 @@ import com.github.catvod.net.OkHttp;
 import com.fongmi.android.tv.utils.Task;
 import com.google.gson.reflect.TypeToken;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLDecoder;
@@ -34,9 +35,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -109,6 +113,253 @@ public final class DownloadCenter {
                 .thenComparingLong(Download::getCreateTime)
                 .thenComparing(item -> item.getEpisodeName() == null ? "" : item.getEpisodeName()));
         return sorted;
+    }
+
+    // ------------------------- 离线匹配（详情页播放走本地） -------------------------
+
+    /**
+     * 这一集的本地文件（local.m3u8 / 单文件），不存在返回 null。记录里的 localPath
+     * 可能已失效（存储路径变化 /sdcard 与 /storage/emulated/0 互换、文件被删），
+     * 按 downloadId 在下载目录里重定位：{@code <id>/local.m3u8} 或 {@code <id>.<ext>}。
+     */
+    @Nullable
+    public static File localFile(Download download) {
+        if (download == null) return null;
+        String localPath = download.getLocalPath();
+        if (!TextUtils.isEmpty(localPath)) {
+            File recorded = new File(localPath.startsWith("file://") ? localPath.substring("file://".length()) : localPath);
+            if (recorded.isFile()) return recorded;
+        }
+        if (!FileDownloadEngine.isSafeDownloadId(download.getId())) return null;
+        File root = FileDownloadEngine.downloadRoot();
+        File playlist = new File(new File(root, download.getId()), "local.m3u8");
+        if (playlist.isFile()) return playlist;
+        File[] files = root.listFiles((dir, name) -> name.startsWith(download.getId() + ".")
+                && !name.endsWith(".part") && !name.endsWith(".meta.json") && !name.endsWith(".tmp"));
+        if (files != null) for (File file : files) if (file.isFile() && file.length() > 0) return file;
+        return null;
+    }
+
+    /**
+     * 记录是否真能离线播：已完成且本地文件在；DASH/旧缓存没有 localPath，
+     * 靠 resolvedUrl 命中下载缓存，也算可播。localPath 有值但文件已不在
+     * （被误删/存储变化）不算——这种记录播下去只会走在线直链或报错，
+     * 应让调用方走正常在线解析/重新下载，而不是假装离线。
+     */
+    public static boolean isOfflinePlayable(Download download) {
+        if (download == null || !download.isDone()) return false;
+        if (localFile(download) != null) return true;
+        return TextUtils.isEmpty(download.getLocalPath()) && !TextUtils.isEmpty(download.getResolvedUrl());
+    }
+
+    /**
+     * 详情页当前集对应的已下载记录（跨线路/换源/集名写法不同也要命中，但不能误匹配）。
+     *
+     * <p>旧逻辑只有 historyKey+episodeUrl 精确匹配和 episodeUrl 单独匹配：换线路后
+     * episodeUrl 变了、cid 变了、集名「第01集/第1集/01」写法不同，都会 miss，
+     * 已下载集在详情页就走在线了。这里按可信度分层打分，只认能离线播的记录：</p>
+     * <ul>
+     *   <li>100：episodeUrl 相同且同剧（site@@@vodId 相同或剧名相同）；</li>
+     *   <li>90：同剧（site@@@vodId 相同，忽略 cid）且集号相同（跨线路主路径）；</li>
+     *   <li>80：episodeUrl 相同且剧名/剧 id 不冲突；</li>
+     *   <li>70：同站 + 剧名相同 + 集号相同（vodId 变了）；</li>
+     *   <li>60：剧名相同 + 集号相同（换源），但同名多剧并列最高分时视为歧义不匹配。</li>
+     * </ul>
+     * 集号两边都能提取且不同的一律排除（防 episodeUrl 复用串集）；无集号的电影
+     * 要求集名相同或两边都是「正片/HD」类通用名。同剧同集重复下载（多线路各下一份）
+     * 并列时取本地文件在的最新一份。preferredId 是从下载列表点开的那条，
+     * 与当前集对得上（集链接相同，或同剧同集号）时直接用它。
+     */
+    @Nullable
+    public static Download findDoneForEpisode(String historyKey, String vodName, String episodeName, String episodeUrl, @Nullable String preferredId) {
+        List<Download> candidates = new ArrayList<>();
+        for (Download item : Download.getAll()) if (isOfflinePlayable(item)) candidates.add(item);
+        if (candidates.isEmpty()) return null;
+        int episodeNumber = episodeNumber(episodeName);
+        if (!TextUtils.isEmpty(preferredId)) {
+            for (Download item : candidates) {
+                if (!preferredId.equals(item.getId())) continue;
+                boolean urlSame = !TextUtils.isEmpty(episodeUrl) && episodeUrl.equals(item.getEpisodeUrl());
+                boolean sameEpisode = episodeNumber >= 0 && episodeNumber == episodeNumber(item.getEpisodeName());
+                boolean sameSeries = sameSiteVod(historyKey, item.getHistoryKey()) || sameVodName(vodName, item.getVodName());
+                if (urlSame || (sameEpisode && sameSeries)) return item;
+                break;
+            }
+        }
+        Download best = null;
+        int bestScore = 0;
+        List<Download> tied = new ArrayList<>();
+        for (Download item : candidates) {
+            int score = matchScore(historyKey, vodName, episodeName, episodeNumber, episodeUrl, item);
+            if (score <= 0) continue;
+            if (score > bestScore) {
+                bestScore = score;
+                best = item;
+                tied.clear();
+                tied.add(item);
+            } else if (score == bestScore) {
+                tied.add(item);
+            }
+        }
+        if (best == null) return null;
+        if (tied.size() > 1 && bestScore < 90) {
+            // 换源层并列：可能是同名不同剧（翻拍/同名），宁可走在线也不误播别的剧。
+            Set<String> series = new HashSet<>();
+            for (Download item : tied) series.add(siteVod(item.getHistoryKey()) + "|" + normalizeName(item.getVodName()));
+            if (series.size() > 1) return null;
+        }
+        // 同剧同集多份（多线路重复下载）：取本地文件在的最新一份。
+        Download chosen = best;
+        for (Download item : tied) {
+            boolean itemLocal = localFile(item) != null;
+            boolean chosenLocal = localFile(chosen) != null;
+            if (itemLocal != chosenLocal ? itemLocal : item.getCreateTime() > chosen.getCreateTime()) chosen = item;
+        }
+        return chosen;
+    }
+
+    private static int matchScore(String historyKey, String vodName, String episodeName, int episodeNumber, String episodeUrl, Download item) {
+        int itemNumber = episodeNumber(item.getEpisodeName());
+        // 集号明确冲突：不是同一集，episodeUrl 相同也不认（链接复用/占位链接串集）。
+        if (episodeNumber >= 0 && itemNumber >= 0 && episodeNumber != itemNumber) return 0;
+        boolean urlSame = !TextUtils.isEmpty(episodeUrl) && episodeUrl.equals(item.getEpisodeUrl());
+        boolean sameSeries = sameSiteVod(historyKey, item.getHistoryKey());
+        boolean nameSame = sameVodName(vodName, item.getVodName());
+        boolean episodeSame = (episodeNumber >= 0 && episodeNumber == itemNumber)
+                || sameEpisodeName(episodeName, item.getEpisodeName());
+        if (urlSame && (sameSeries || nameSame)) return 100;
+        if (sameSeries && episodeSame) return 90;
+        if (urlSame && !nameConflict(vodName, item.getVodName()) && !seriesConflict(historyKey, item.getHistoryKey())) return 80;
+        if (!episodeSame || !nameSame) return 0;
+        String site = historyPart(historyKey, 0);
+        if (!site.isEmpty() && site.equals(historyPart(item.getHistoryKey(), 0))) return 70;
+        return 60;
+    }
+
+    /** 当前集是否已下载完成（跨线路也算），下载按钮/批量入队防重复下载用。 */
+    public static boolean isDownloadedForEpisode(String historyKey, String vodName, String episodeName, String episodeUrl) {
+        return findDoneForEpisode(historyKey, vodName, episodeName, episodeUrl, null) != null;
+    }
+
+    /**
+     * 同剧全部可离线播的已下载集（离线直达播放拼选集列表用），按集号升序。
+     * historyKey 有效时按 site@@@vodId 归组（忽略 cid）；恢复记录 historyKey 为空时
+     * 按剧名归组，剧名是占位标题（已恢复的下载）则只给它自己，防把所有恢复记录拼成一剧。
+     * 同集多份（多线路重复下载）只留本地文件在的最新一份。
+     */
+    public static List<Download> findDoneSiblings(Download download) {
+        List<Download> result = new ArrayList<>();
+        if (download == null) return result;
+        boolean placeholderName = isPlaceholderVodName(download.getVodName());
+        Map<String, Download> byEpisode = new LinkedHashMap<>();
+        for (Download item : Download.getAll()) {
+            if (!isOfflinePlayable(item)) continue;
+            boolean sibling = item.getId().equals(download.getId())
+                    || sameSiteVod(download.getHistoryKey(), item.getHistoryKey())
+                    || (!placeholderName && sameVodName(download.getVodName(), item.getVodName())
+                    && (TextUtils.isEmpty(siteVod(download.getHistoryKey())) || TextUtils.isEmpty(siteVod(item.getHistoryKey()))
+                    || historyPart(download.getHistoryKey(), 0).equals(historyPart(item.getHistoryKey(), 0))));
+            if (!sibling) continue;
+            int number = episodeNumber(item.getEpisodeName());
+            String key = number >= 0 ? "n" + number : "id" + item.getId();
+            Download existing = byEpisode.get(key);
+            if (existing == null || item.getId().equals(download.getId())
+                    || (!existing.getId().equals(download.getId())
+                    && ((localFile(item) != null && localFile(existing) == null)
+                    || item.getCreateTime() > existing.getCreateTime()))) {
+                byEpisode.put(key, item);
+            }
+        }
+        result.addAll(byEpisode.values());
+        result.sort(Comparator
+                .comparingInt((Download item) -> episodeNumber(item.getEpisodeName()) < 0 ? 1 : 0)
+                .thenComparingInt(item -> episodeNumber(item.getEpisodeName()))
+                .thenComparingLong(Download::getCreateTime));
+        return result;
+    }
+
+    /**
+     * 离线直达播放用的 History 身份：historyKey 有效时用它的 site/vodId；
+     * 为空/残缺（恢复记录）时绝不能用空 key——所有这种下载会共用同一条
+     * {@code @@@ @@@cid} History，播放位置互相串。改用 download 专属身份：
+     * 有真实剧名按剧名归组（同剧各集一条），占位剧名按 downloadId 一集一条。
+     * 返回 {siteKey, vodId}。
+     */
+    public static String[] offlineHistoryIdentity(Download download) {
+        String site = historyPart(download == null ? null : download.getHistoryKey(), 0);
+        String vodId = historyPart(download == null ? null : download.getHistoryKey(), 1);
+        if (!site.isEmpty() && !vodId.isEmpty()) return new String[]{site, vodId};
+        if (download != null && !isPlaceholderVodName(download.getVodName())) {
+            return new String[]{"download", "dl-" + com.github.catvod.utils.Util.md5(normalizeName(download.getVodName()))};
+        }
+        return new String[]{"download", download == null ? "unknown" : download.getId()};
+    }
+
+    /** 集名是否同一集：第01集/第1集/01/EP01 集号相同即同一集；无集号时集名归一化相同或都是通用名。 */
+    public static boolean sameEpisodeName(String a, String b) {
+        int numberA = episodeNumber(a);
+        int numberB = episodeNumber(b);
+        if (numberA >= 0 && numberB >= 0) return numberA == numberB;
+        String nameA = normalizeName(a);
+        String nameB = normalizeName(b);
+        if (!nameA.isEmpty() && nameA.equals(nameB)) return true;
+        return isGenericEpisodeName(nameA) && isGenericEpisodeName(nameB);
+    }
+
+    private static boolean isGenericEpisodeName(String normalized) {
+        return normalized.isEmpty() || normalized.equals("正片") || normalized.equals("hd")
+                || normalized.equals("高清") || normalized.equals("超清") || normalized.equals("完整版")
+                || normalized.equals("播放") || normalized.equals("tc") || normalized.equals("ts");
+    }
+
+    private static boolean isPlaceholderVodName(String vodName) {
+        String name = normalizeName(vodName);
+        return name.isEmpty() || name.equals(normalizeName("已恢复的下载")) || name.equals(normalizeName("未知剧集"));
+    }
+
+    private static boolean sameVodName(String a, String b) {
+        if (isPlaceholderVodName(a) || isPlaceholderVodName(b)) return false;
+        return normalizeName(a).equals(normalizeName(b));
+    }
+
+    private static boolean nameConflict(String a, String b) {
+        return !isPlaceholderVodName(a) && !isPlaceholderVodName(b) && !normalizeName(a).equals(normalizeName(b));
+    }
+
+    private static boolean seriesConflict(String historyKeyA, String historyKeyB) {
+        String a = siteVod(historyKeyA);
+        String b = siteVod(historyKeyB);
+        return !a.isEmpty() && !b.isEmpty() && !a.equals(b);
+    }
+
+    private static boolean sameSiteVod(String historyKeyA, String historyKeyB) {
+        String a = siteVod(historyKeyA);
+        return !a.isEmpty() && a.equals(siteVod(historyKeyB));
+    }
+
+    /** historyKey 的 site@@@vodId 部分（忽略 cid），任一段为空返回空串。 */
+    private static String siteVod(String historyKey) {
+        String site = historyPart(historyKey, 0);
+        String vodId = historyPart(historyKey, 1);
+        return site.isEmpty() || vodId.isEmpty() ? "" : site + AppDatabase.SYMBOL + vodId;
+    }
+
+    private static String historyPart(String historyKey, int index) {
+        if (TextUtils.isEmpty(historyKey)) return "";
+        String[] parts = historyKey.split(AppDatabase.SYMBOL, -1);
+        return index < parts.length && parts[index] != null ? parts[index].trim() : "";
+    }
+
+    /** 剧名/集名归一化：全角转半角、去空白与常见标点、小写，让写法差异不挡匹配。 */
+    static String normalizeName(String name) {
+        if (name == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (char c : name.toCharArray()) {
+            if (c >= '！' && c <= '～') c = (char) (c - '！' + '!');
+            if (Character.isWhitespace(c) || "·・-_—:：,，.。!！?？《》〈〉【】[]()（）「」『』\"'“”‘’|/\\".indexOf(c) >= 0) continue;
+            out.append(Character.toLowerCase(c));
+        }
+        return out.toString().toLowerCase(Locale.US);
     }
 
     /**
@@ -196,7 +447,9 @@ public final class DownloadCenter {
         String historyKey = history.getKey();
         String episodeUrl = episode.getUrl();
         Download existing = find(historyKey, episodeUrl);
-        if (existing != null && existing.isDone()) {
+        // 已下载判定跨线路：别的线路下过同一集（episodeUrl 不同）也算已下载，不重复下；
+        // 已完成但本地文件已丢失的记录不算，允许重新下载把它补回来。
+        if (isDownloadedForEpisode(historyKey, history.getVodName(), episode.getName(), episodeUrl)) {
             if (notify) Notify.show(R.string.download_exists);
             return false;
         }
@@ -432,7 +685,8 @@ public final class DownloadCenter {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
         if (item == null) return;
-        if (item.isDone()) return;
+        // 已完成但本地文件已丢失：当失败重试重新下载，不假装已下载。
+        if (item.isDone() && isOfflinePlayable(item)) return;
         FileDownloadEngine.clearAutoRetry(downloadId);
         FileDownloadEngine.clearPaused(downloadId);
         if (item.isFailed() || item.getStatus() == Download.CANCELLED
@@ -536,6 +790,7 @@ public final class DownloadCenter {
         // 先打删除墓碑再删 Room 行：文件删除是异步的，期间恢复扫描看到残留文件
         // 不能把已删记录复活，meta 补写也不能把目录/旁车文件再建出来。
         DownloadRecovery.markDeleting(downloadId);
+        DownloadPositions.remove(downloadId);
         FileDownloadEngine.clearAutoRetry(downloadId);
         Download item = Download.find(downloadId);
         if (item != null) unregisterHeaders(item.getResolvedUrl());
@@ -655,9 +910,20 @@ public final class DownloadCenter {
         if (m.find()) return parseIntSafe(m.group(1));
         m = java.util.regex.Pattern.compile("第\\s*([零一二三四五六七八九十百]+)\\s*[集话期回]").matcher(name);
         if (m.find()) return chineseNumber(m.group(1));
+        // 纯数字集名（01 / 1）：整名就是集号。
+        m = java.util.regex.Pattern.compile("^\\s*0*(\\d+)\\s*$").matcher(name);
+        if (m.find()) return parseIntSafe(m.group(1));
+        // 兜底取第一个数字，但跳过年份样的四位数（2024-01 取 1 不取 2024，
+        // 否则不同年份同集/同年份不同集都会串）。只有一个四位数时仍用它排序。
         m = java.util.regex.Pattern.compile("\\d+").matcher(name);
-        if (m.find()) return parseIntSafe(m.group());
-        return -1;
+        int first = -1;
+        while (m.find()) {
+            int value = parseIntSafe(m.group());
+            if (first < 0) first = value;
+            if (m.group().length() == 4 && value >= 1900 && value <= 2099) continue;
+            return value;
+        }
+        return first;
     }
 
     private static int parseIntSafe(String text) {

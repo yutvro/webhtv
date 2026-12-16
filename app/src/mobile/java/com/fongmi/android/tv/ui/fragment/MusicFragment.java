@@ -108,7 +108,9 @@ public class MusicFragment extends BaseFragment {
         downloadAdapter = new MusicDownloadAdapter(new MusicDownloadAdapter.Listener() {
             @Override
             public void onTrackClick(List<MusicTrack> list, int position) {
-                MusicPlayer.play(list, position);
+                // 已下载点播：队列为已下载列表、定位到点击的那首，本地文件播放并跳播放页
+                // （播放页见 localPath 非空会把下载按钮置灰）。
+                playAndOpen(list, position);
             }
 
             @Override
@@ -442,7 +444,7 @@ public class MusicFragment extends BaseFragment {
         setStatus(list.isEmpty() ? getString(R.string.music_recent_empty) : "");
     }
 
-    /** 已下载页：本地文件列表，点播离线，长按多选批量删除。 */
+    /** 已下载页：本地文件列表，点击跳播放页离线播放（队列为已下载列表），长按多选批量删除。 */
     private void showDownloaded() {
         generation++;
         mode = Mode.DOWNLOADED;
@@ -958,9 +960,15 @@ public class MusicFragment extends BaseFragment {
 
     /** 播第一首并打开播放页（MusicPlayer.play 本身只起服务不跳页）。 */
     private void playAndOpen(List<MusicTrack> list) {
+        playAndOpen(list, 0);
+    }
+
+    /** 以 list 为队列从 position 首开始播并打开播放页（已下载点播定位到点击的那首）。 */
+    private void playAndOpen(List<MusicTrack> list, int position) {
         if (list == null || list.isEmpty() || binding == null) return;
+        if (position < 0 || position >= list.size()) return;
         tracks = list;
-        MusicPlayer.play(list, 0);
+        MusicPlayer.play(list, position);
         startActivity(new Intent(requireContext(), MusicPlayerActivity.class));
     }
 

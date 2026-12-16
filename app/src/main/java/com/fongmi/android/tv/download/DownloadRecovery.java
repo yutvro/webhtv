@@ -85,38 +85,56 @@ public final class DownloadRecovery {
         });
     }
 
-    /** 清掉 MediaStore 里下载目录下的全部索引（已有下载文件不进系统相册）。 */
+    /**
+     * 清掉 MediaStore 里下载目录下的旧索引（已有下载文件不进系统相册）。
+     *
+     * <p>绝不能用 ContentResolver.delete 删 MediaStore 行：Android 上删媒体行会
+     * 连带删掉底层文件，旧逻辑按 {@code DATA LIKE root/%} 批量删，等于把全部
+     * 已下载视频文件物理删除（记录还在、离线播不了）。这里只查询被索引的路径，
+     * 再触发 MediaScanner 重扫：下载目录已有 .nomedia，重扫只移除索引行、
+     * 不动文件本身。</p>
+     */
     public static void purgeMediaIndexUnderRoot() {
         try {
             String rootPath = FileDownloadEngine.downloadRoot().getAbsolutePath();
             String pattern = rootPath.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%";
             ContentResolver resolver = App.get().getContentResolver();
+            Set<String> indexed = new HashSet<>();
             for (Uri uri : mediaUris()) {
-                try {
-                    resolver.delete(uri, MediaStore.MediaColumns.DATA + " LIKE ? ESCAPE '\\'", new String[]{pattern});
+                try (android.database.Cursor cursor = resolver.query(uri,
+                        new String[]{MediaStore.MediaColumns.DATA},
+                        MediaStore.MediaColumns.DATA + " LIKE ? ESCAPE '\\'",
+                        new String[]{pattern}, null)) {
+                    if (cursor == null) continue;
+                    while (cursor.moveToNext() && indexed.size() < 5000) {
+                        String path = cursor.getString(0);
+                        if (!TextUtils.isEmpty(path)) indexed.add(path);
+                    }
                 } catch (Exception ignored) {
                     // 无权限/系统限制时靠 .nomedia 挡后续收录，旧索引等系统重扫自然失效。
                 }
             }
+            scanPaths(new ArrayList<>(indexed));
         } catch (Exception ignored) {
         }
     }
 
-    /** 删除单个下载后清它在相册里的索引，并触发重扫让残留条目消失。 */
+    /** 删除单个下载后清它在相册里的索引：文件已删，只触发重扫让残留条目消失，不删 MediaStore 行。 */
     public static void purgeMediaIndex(Collection<String> paths) {
         if (paths == null || paths.isEmpty()) return;
+        List<String> list = new ArrayList<>();
+        for (String path : paths) if (!TextUtils.isEmpty(path)) list.add(path);
+        scanPaths(list);
+    }
+
+    /** 分批触发媒体重扫（.nomedia 目录内文件重扫后索引行被移除，文件保留）。 */
+    private static void scanPaths(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
         try {
-            ContentResolver resolver = App.get().getContentResolver();
-            for (String path : paths) {
-                if (TextUtils.isEmpty(path)) continue;
-                for (Uri uri : mediaUris()) {
-                    try {
-                        resolver.delete(uri, MediaStore.MediaColumns.DATA + " = ?", new String[]{path});
-                    } catch (Exception ignored) {
-                    }
-                }
+            for (int i = 0; i < paths.size(); i += 500) {
+                List<String> chunk = paths.subList(i, Math.min(paths.size(), i + 500));
+                MediaScannerConnection.scanFile(App.get(), chunk.toArray(new String[0]), null, null);
             }
-            MediaScannerConnection.scanFile(App.get(), paths.toArray(new String[0]), null, null);
         } catch (Exception ignored) {
         }
     }
@@ -135,7 +153,7 @@ public final class DownloadRecovery {
 
     /** 把当前 Room 记录写成 meta 文件（后台线程调用；记录不存在则不写）。 */
     public static void writeMeta(String downloadId) {
-        if (TextUtils.isEmpty(downloadId) || isDeleting(downloadId)) return;
+        if (!FileDownloadEngine.isSafeDownloadId(downloadId) || isDeleting(downloadId)) return;
         try {
             Download item = Download.find(downloadId);
             if (item == null) return;
@@ -219,6 +237,17 @@ public final class DownloadRecovery {
         }
         // 单文件记录不在目录分支里，同样补封面。
         for (Download item : knownItems.values()) backfillCover(item);
+        // 已完成但本地文件已不在（曾被误删/存储变化）：标失败让用户能点继续重新下载，
+        // 不再假装已下载、点开却播不了。DASH 无 localPath 不在此列；正在删除的不碰。
+        for (Download item : knownItems.values()) {
+            if (!item.isDone() || TextUtils.isEmpty(item.getLocalPath())) continue;
+            if (isDeleting(item.getId()) || FileDownloadEngine.isActive(item.getId())) continue;
+            if (DownloadCenter.localFile(item) != null) continue;
+            item.setStatus(Download.FAILED);
+            item.setFailureReason("本地文件已丢失，可重新下载");
+            if (item.getPercent() >= 100) item.setPercent(-1);
+            item.save();
+        }
     }
 
     /** 旧记录没存封面：按 historyKey 从 History 补 vodPic 并落库/meta，补不到保持占位。 */

@@ -6,12 +6,10 @@ import android.text.TextUtils;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.ListRow;
 
-import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.ui.activity.CollectActivity;
 import com.fongmi.android.tv.utils.Notify;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -35,22 +33,19 @@ public class BlacklistDialog {
         if (activity == null || item == null) return;
         // 永远三项：多选入口不能因为调用方没传回调就消失（真机出现过只有两项）。
         String[] options = new String[]{"加入黑名单", "多选", "搜索同名"};
-        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle(item.getName())
-                .setItems(options, (dialog, which) -> {
-                    if (which == 0) {
-                        boolean added = Blacklist.add(item);
-                        Notify.show((added ? "已加入黑名单：" : "已在黑名单中：") + item.getName());
-                        if (onBlocked != null) onBlocked.run();
-                    } else if (which == 1) {
-                        if (onMultiSelect != null) onMultiSelect.run();
-                        else Notify.show("当前页面不支持多选，请在首页、搜索或分类页长按影片多选");
-                    } else {
-                        CollectActivity.start(activity, item.getName());
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+        // 深底白字自绘弹窗（DarkDialog）：浅色主题覆盖在真机上深底深字看不清。
+        DarkDialog.showItems(activity, item.getName(), options, (dialog, which) -> {
+            if (which == 0) {
+                boolean added = Blacklist.add(item);
+                Notify.show((added ? "已加入黑名单：" : "已在黑名单中：") + item.getName());
+                if (onBlocked != null) onBlocked.run();
+            } else if (which == 1) {
+                if (onMultiSelect != null) onMultiSelect.run();
+                else Notify.show("当前页面不支持多选，请在首页、搜索或分类页长按影片多选");
+            } else {
+                CollectActivity.start(activity, item.getName());
+            }
+        }, activity.getString(android.R.string.cancel), null, null, null);
     }
 
     /**
@@ -85,46 +80,39 @@ public class BlacklistDialog {
     public static void showManage(Activity activity, Runnable onChanged) {
         if (activity == null) return;
         List<Blacklist.Entry> entries = Blacklist.all();
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle("黑名单管理（共 " + entries.size() + " 条）")
-                .setNegativeButton("关闭", null);
+        String title = "黑名单管理（共 " + entries.size() + " 条）";
         if (entries.isEmpty()) {
-            builder.setMessage("黑名单为空，长按影片可加入黑名单。");
+            DarkDialog.showMessage(activity, title, "黑名单为空，长按影片可加入黑名单。", "关闭", null, null, null);
         } else {
             String[] labels = new String[entries.size()];
             for (int i = 0; i < entries.size(); i++) labels[i] = label(entries.get(i));
-            builder.setItems(labels, (dialog, which) -> confirmRemove(activity, entries.get(which), onChanged));
-            builder.setPositiveButton("清空全部", (dialog, which) -> confirmClear(activity, onChanged));
+            DarkDialog.showItems(activity, title, labels,
+                    (dialog, which) -> confirmRemove(activity, entries.get(which), onChanged),
+                    "关闭", null,
+                    "清空全部", (dialog, which) -> confirmClear(activity, onChanged));
         }
-        builder.show();
     }
 
     private static void confirmRemove(Activity activity, Blacklist.Entry entry, Runnable onChanged) {
-        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle(entry.getName())
-                .setMessage("确定将这部影片移出黑名单吗？移出后它会重新出现在列表中。")
-                .setNegativeButton(android.R.string.cancel, (dialog, which) -> showManage(activity, onChanged))
-                .setPositiveButton("移出", (dialog, which) -> {
+        DarkDialog.showMessage(activity, entry.getName(), "确定将这部影片移出黑名单吗？移出后它会重新出现在列表中。",
+                activity.getString(android.R.string.cancel), (dialog, which) -> showManage(activity, onChanged),
+                "移出", (dialog, which) -> {
                     Blacklist.remove(entry);
                     Notify.show("已移出黑名单：" + entry.getName());
                     if (onChanged != null) onChanged.run();
                     showManage(activity, onChanged);
-                })
-                .show();
+                });
     }
 
     private static void confirmClear(Activity activity, Runnable onChanged) {
-        new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
-                .setTitle("清空黑名单")
-                .setMessage("确定清空全部黑名单吗？被屏蔽的影片会重新出现在列表中。")
-                .setNegativeButton(android.R.string.cancel, (dialog, which) -> showManage(activity, onChanged))
-                .setPositiveButton("清空", (dialog, which) -> {
+        DarkDialog.showMessage(activity, "清空黑名单", "确定清空全部黑名单吗？被屏蔽的影片会重新出现在列表中。",
+                activity.getString(android.R.string.cancel), (dialog, which) -> showManage(activity, onChanged),
+                "清空", (dialog, which) -> {
                     Blacklist.clear();
                     Notify.show("黑名单已清空");
                     if (onChanged != null) onChanged.run();
                     showManage(activity, onChanged);
-                })
-                .show();
+                });
     }
 
     private static String label(Blacklist.Entry entry) {

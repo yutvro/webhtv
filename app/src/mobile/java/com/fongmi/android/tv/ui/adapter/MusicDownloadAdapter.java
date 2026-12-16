@@ -100,19 +100,25 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
         holder.binding.check.setBackground(circle);
         holder.itemView.setOnClickListener(view -> {
+            // 用点击时的实时位置，列表刷新/删除后不定位到错的那首。
+            int current = holder.getBindingAdapterPosition();
+            if (current == RecyclerView.NO_POSITION || current >= items.size()) return;
+            MusicTrack clicked = items.get(current);
             if (selecting) {
-                if (checked) selected.remove(item.localPath);
-                else selected.add(item.localPath);
-                notifyItemChanged(position);
+                if (selected.contains(clicked.localPath)) selected.remove(clicked.localPath);
+                else selected.add(clicked.localPath);
+                notifyItemChanged(current);
                 listener.onSelectionChanged(selected.size());
             } else {
-                listener.onTrackClick(getItems(), position);
+                listener.onTrackClick(getItems(), current);
             }
         });
         holder.itemView.setOnLongClickListener(view -> {
+            int current = holder.getBindingAdapterPosition();
+            if (current == RecyclerView.NO_POSITION || current >= items.size()) return true;
             if (!selecting) {
                 selecting = true;
-                selected.add(item.localPath);
+                selected.add(items.get(current).localPath);
                 notifyDataSetChanged();
                 listener.onSelectionChanged(selected.size());
             }

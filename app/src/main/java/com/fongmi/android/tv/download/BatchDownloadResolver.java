@@ -151,7 +151,10 @@ public final class BatchDownloadResolver {
         synchronized (LOCK) {
             if (PENDING.contains(downloadId)) return new Item(episode, downloadId, false, false, true);
             Download existing = DownloadCenter.find(history.getKey(), episode.getUrl());
-            if (existing != null && existing.isDone()) return new Item(episode, downloadId, false, false, true);
+            // 跨线路已下载同一集也跳过，不重复下；已完成但文件丢失的走重试补回。
+            if (DownloadCenter.isDownloadedForEpisode(history.getKey(), history.getVodName(), episode.getName(), episode.getUrl())) {
+                return new Item(episode, downloadId, false, false, true);
+            }
             if (existing != null && existing.isActive() && !TextUtils.isEmpty(existing.getResolvedUrl())) {
                 return new Item(episode, downloadId, false, false, true);
             }
@@ -165,7 +168,8 @@ public final class BatchDownloadResolver {
                 existing.setVodPic(history.getVodPic());
                 existing.save();
             }
-            boolean wasFailed = existing != null && (existing.isFailed() || existing.getStatus() == Download.CANCELLED);
+            boolean wasFailed = existing != null && (existing.isFailed() || existing.getStatus() == Download.CANCELLED
+                    || (existing.isDone() && !DownloadCenter.isOfflinePlayable(existing)));
             boolean wasPaused = existing != null && existing.isPaused();
             if (existing == null) {
                 Download placeholder = new Download();
@@ -266,7 +270,7 @@ public final class BatchDownloadResolver {
         Episode episode = item.episode;
         String historyKey = history.getKey();
         // 占位记录本身是 QUEUED，isDownloading 已对空直链占位放行，不会被自己拦。
-        if (DownloadCenter.isDownloaded(historyKey, episode.getUrl())
+        if (DownloadCenter.isDownloadedForEpisode(historyKey, history.getVodName(), episode.getName(), episode.getUrl())
                 || DownloadCenter.isDownloading(historyKey, episode.getUrl())) return Outcome.SUCCESS;
         Result result;
         try {
@@ -325,7 +329,7 @@ public final class BatchDownloadResolver {
     private static void markFailed(Item item, String reason) {
         if (!item.ownPlaceholder && !item.wasFailed) return;
         Download row = Download.find(item.downloadId);
-        if (row == null || row.isDone()) return;
+        if (row == null || (row.isDone() && DownloadCenter.isOfflinePlayable(row))) return;
         if (!item.wasPaused && (row.isPaused() || FileDownloadEngine.isPaused(item.downloadId))) return;
         if (row.isActive() && !TextUtils.isEmpty(row.getResolvedUrl())) return;
         row.setStatus(Download.FAILED);
