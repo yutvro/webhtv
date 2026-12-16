@@ -118,7 +118,8 @@ public class SyncFiles {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 String path = normalize(entry.getName());
-                if (path.isEmpty()) continue;
+                // 恢复不碰已有下载：旧备份里即使带了下载视频也跳过，不覆盖不删除。
+                if (path.isEmpty() || isDownloadPath(path)) continue;
                 File out = new File(root, path);
                 if (!inside(root, out)) continue;
                 if (entry.isDirectory()) {
@@ -164,7 +165,8 @@ public class SyncFiles {
         File canonical = file.getCanonicalFile();
         if (!inside(root, canonical) || !canonical.exists()) return 0;
         String name = root.toPath().relativize(canonical.toPath()).toString().replace(File.separatorChar, '/');
-        if (canonical.isFile()) return skip(name) ? 0 : 1;
+        if (skip(name)) return 0;
+        if (canonical.isFile()) return 1;
         int count = 0;
         File[] files = canonical.listFiles();
         if (files != null) for (File child : files) count += countFiles(root, child);
@@ -176,6 +178,7 @@ public class SyncFiles {
         File canonical = file.getCanonicalFile();
         if (!inside(root, canonical)) return new Stats();
         String name = root.toPath().relativize(canonical.toPath()).toString().replace(File.separatorChar, '/');
+        if (skip(name)) return new Stats();
         if (canonical.isDirectory()) {
             Stats stats = new Stats();
             ZipEntry entry = new ZipEntry(name.endsWith("/") ? name : name + "/");
@@ -232,7 +235,13 @@ public class SyncFiles {
         return value;
     }
 
+    /** 已下载视频目录（Path.tv()/Download）：手动备份/同步打包不带，恢复也不碰。 */
+    private static boolean isDownloadPath(String path) {
+        return "TV/Download".equals(path) || path.startsWith("TV/Download/");
+    }
+
     private static boolean skip(String path) {
+        if (isDownloadPath(path)) return true;
         if ("WebHTV/RemoteTrust".equals(path) || path.startsWith("WebHTV/RemoteTrust/")) return true;
         if (path.startsWith("TV/lib/") || path.startsWith("TV/log/") || path.startsWith("TV/LogVar/")) return true;
         if (path.startsWith("TV/cache_") || path.startsWith("TV/.subtitle_proxy_cache/") || path.startsWith("TV/.ai_subtitle_cache/") || path.startsWith("TV/.online_subtitle_cache/")) return true;

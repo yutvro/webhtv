@@ -13,6 +13,7 @@ import com.fongmi.android.tv.setting.DownloadSetting;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -28,9 +29,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,7 +48,8 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * OK影视式本地文件下载引擎：HLS 分片逐个落盘 + 生成本地 m3u8，MP4/渐进式 Range 断点续传落盘。
+ * OK影视式本地文件下载引擎：HLS 分片并行落盘（完成顺序不定，本地清单仍按原清单顺序）+ 生成本地 m3u8，
+ * MP4/渐进式 Range 断点续传落盘。
  * 下载完成后 {@link Download#localPath} 指向本地文件，离线播放直接播本地文件，不再走网络地址/缓存。
  *
  * <p>目录布局（Path.tv() = /sdcard/TV）：</p>
@@ -88,6 +93,10 @@ public final class FileDownloadEngine {
     private static final long STALL_TIMEOUT_MS = 50_000;
     private static final long WATCHDOG_INTERVAL_MS = 10_000;
     private static final long MEANINGFUL_BYTES = 64 * 1024;
+    /** 读写缓冲：256KB 流式落盘，多连接合计也只有几 MB，不整段进内存。 */
+    private static final int IO_BUFFER_BYTES = 256 * 1024;
+    /** 单集 HLS 分片并发上限；实际值随集并发下调，见 {@link #segmentParallelism()}。 */
+    private static final int MAX_SEGMENT_PARALLELISM = 6;
     /** 看门狗独立线程，不与 WiFi/重新解析共用 SCHEDULER，免得被别的调度任务堵住。 */
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "file-download-watchdog");
@@ -101,13 +110,31 @@ public final class FileDownloadEngine {
     private static final class TaskState {
         volatile boolean paused;
         volatile boolean cancelled;
+        /** 本集全部在途传输（并行分片各一条）；暂停/取消/首个分片失败时逐条取消。 */
+        final Set<ConnState> transfers = ConcurrentHashMap.newKeySet();
+    }
+
+    /**
+     * 一条传输（一个分片/文件/清单拉取，含其全部重试）的连接状态。
+     * 看门狗按连接判停滞：只取消停滞的那条，不误杀同集其它并行连接。
+     */
+    private static final class ConnState {
         volatile Call call;
         /** 最后一次有有效进展的时间（uptimeMillis），看门狗据此判停滞。 */
-        volatile long lastProgressMs;
+        volatile long lastProgressMs = SystemClock.uptimeMillis();
         /** 自上次有效进展以来累计收到的字节，攒够 MEANINGFUL_BYTES 才刷新 lastProgressMs。 */
-        volatile long bytesSinceProgress;
-        /** 当前连接是被看门狗取消的（区别于用户暂停/删除），重试循环据此走重试而非停下。 */
+        long bytesSinceProgress;
+        /** 当前连接是被看门狗取消的（区别于用户暂停/删除/同集分片失败），重试循环据此走重试而非停下。 */
         volatile boolean stalled;
+        /** 上次传输中途查 WiFi 的时间（仅所属传输线程读写），节流用。 */
+        long lastWifiCheckMs;
+    }
+
+    /** 同集已有分片最终失败（或停下等 WiFi），本分片被连带取消：不重试、不算自己的失败。 */
+    private static final class AbortedException extends IOException {
+        AbortedException() {
+            super("同集其它分片已停止");
+        }
     }
 
     /** 看门狗取消停滞连接后重试仍无进展：整集走自动重新解析换新直链。 */
@@ -174,8 +201,6 @@ public final class FileDownloadEngine {
             TaskState state = STATES.computeIfAbsent(item.getId(), id -> new TaskState());
             state.paused = false;
             state.cancelled = false;
-            state.stalled = false;
-            touch(state);
             if (ACTIVE.contains(item.getId()) || QUEUE.contains(item.getId())) return;
             QUEUE.offer(item.getId());
         }
@@ -188,8 +213,7 @@ public final class FileDownloadEngine {
         if (TextUtils.isEmpty(downloadId)) return;
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         state.paused = true;
-        Call call = state.call;
-        if (call != null) call.cancel();
+        cancelAllCalls(state);
         synchronized (LOCK) {
             QUEUE.remove(downloadId);
         }
@@ -218,8 +242,7 @@ public final class FileDownloadEngine {
         state.cancelled = true;
         // 删除期间已重新下载且用户点了暂停：保留暂停标记，别被删除流程冲掉后自动开下。
         if (Download.find(downloadId) == null) state.paused = false;
-        Call call = state.call;
-        if (call != null) call.cancel();
+        cancelAllCalls(state);
         synchronized (LOCK) {
             QUEUE.remove(downloadId);
         }
@@ -301,18 +324,33 @@ public final class FileDownloadEngine {
         if (downloadId != null) AUTO_RERESOLVE_COUNTS.remove(downloadId);
     }
 
-    private static void touch(TaskState state) {
-        state.bytesSinceProgress = 0;
-        state.lastProgressMs = SystemClock.uptimeMillis();
+    /** 取消本集全部在途连接（暂停/删除/同集首个分片失败时）。 */
+    private static void cancelAllCalls(TaskState state) {
+        for (ConnState conn : state.transfers) {
+            Call call = conn.call;
+            if (call != null) call.cancel();
+        }
+    }
+
+    private static void touch(ConnState conn) {
+        synchronized (conn) {
+            conn.bytesSinceProgress = 0;
+            conn.lastProgressMs = SystemClock.uptimeMillis();
+        }
     }
 
     /** 收到字节：攒够 64KB 才算有效进展，涓流发包骗不过看门狗。 */
-    private static void onBytesReceived(TaskState state, int count) {
-        state.bytesSinceProgress += count;
-        if (state.bytesSinceProgress >= MEANINGFUL_BYTES) touch(state);
+    private static void onBytesReceived(ConnState conn, int count) {
+        synchronized (conn) {
+            conn.bytesSinceProgress += count;
+            if (conn.bytesSinceProgress >= MEANINGFUL_BYTES) {
+                conn.bytesSinceProgress = 0;
+                conn.lastProgressMs = SystemClock.uptimeMillis();
+            }
+        }
     }
 
-    /** 看门狗只启动一次：定期扫 ACTIVE 任务，长时间无进展就取消当前连接，传输重试接手恢复。 */
+    /** 看门狗只启动一次：定期扫 ACTIVE 任务的每条连接，长时间无进展就只取消那条，传输重试接手恢复。 */
     private static void ensureWatchdog() {
         synchronized (LOCK) {
             if (watchdogStarted) return;
@@ -332,14 +370,17 @@ public final class FileDownloadEngine {
             for (String id : active) {
                 TaskState state = STATES.get(id);
                 if (state == null || state.paused || state.cancelled) continue;
-                Call call = state.call;
-                if (call == null) continue;
-                if (now - state.lastProgressMs < STALL_TIMEOUT_MS) continue;
-                // 先刷新时间戳给重试+退避留宽限，避免看门狗反复取消刚恢复的连接。
-                state.stalled = true;
-                touch(state);
-                android.util.Log.w("FileDownloadEngine", "watchdog cancel stalled download: " + id);
-                call.cancel();
+                for (ConnState conn : state.transfers) {
+                    Call call = conn.call;
+                    if (call == null) continue;
+                    if (now - conn.lastProgressMs < STALL_TIMEOUT_MS) continue;
+                    // 先刷新时间戳给重试+退避留宽限，避免看门狗反复取消刚恢复的连接。
+                    // 只取消这一条停滞连接，同集其它并行分片继续下。
+                    conn.stalled = true;
+                    touch(conn);
+                    android.util.Log.w("FileDownloadEngine", "watchdog cancel stalled connection: " + id);
+                    call.cancel();
+                }
             }
         } catch (Exception ignored) {
             // 看门狗自身不能挂，下一轮继续扫。
@@ -416,7 +457,6 @@ public final class FileDownloadEngine {
 
     private static void runTask(String downloadId) {
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
-        touch(state);
         boolean autoRetry = false;
         String autoReason = null;
         try {
@@ -454,6 +494,12 @@ public final class FileDownloadEngine {
                     Download row = Download.find(downloadId);
                     if (row != null && row.isActive()) enqueue(row);
                 }, 15, TimeUnit.SECONDS);
+            } else if (e.paused && !state.cancelled && !state.paused) {
+                // 暂停后立刻点了继续、旧 worker 还没退出：不能误置 PAUSED 卡住，稍后重新入队续传。
+                SCHEDULER.schedule(() -> {
+                    Download row = Download.find(downloadId);
+                    if (row != null && row.isActive() && !isPaused(downloadId)) enqueue(row);
+                }, 500, TimeUnit.MILLISECONDS);
             } else if (e.paused && !state.cancelled) {
                 updateRoom(downloadId, row -> {
                     if (!row.isDone()) row.setStatus(Download.PAUSED);
@@ -494,7 +540,6 @@ public final class FileDownloadEngine {
                 }
             }
         } finally {
-            state.call = null;
             synchronized (LOCK) {
                 ACTIVE.remove(downloadId);
             }
@@ -627,25 +672,19 @@ public final class FileDownloadEngine {
             }
         }
 
-        Progress progress = new Progress(item.getId(), segments.size(), state);
+        Progress progress = new Progress(item.getId(), segments.size());
         // 密钥与 init 段先下（体积小，失败早暴露）。
         for (Map.Entry<String, String> entry : keyFiles.entrySet()) {
-            downloadToFile(item, state, resolve(baseUrl, entry.getKey()), new File(dir, entry.getValue()), null, progress);
+            File target = new File(dir, entry.getValue());
+            downloadToFile(item, state, resolve(baseUrl, entry.getKey()), target, null, progress);
+            progress.clearPartial(target.getAbsolutePath());
         }
         for (Map.Entry<String, String> entry : mapFiles.entrySet()) {
-            downloadToFile(item, state, resolve(baseUrl, entry.getKey()), new File(dir, entry.getValue()), null, progress);
+            File target = new File(dir, entry.getValue());
+            downloadToFile(item, state, resolve(baseUrl, entry.getKey()), target, null, progress);
+            progress.clearPartial(target.getAbsolutePath());
         }
-        for (Segment segment : segments) {
-            checkStopped(state);
-            checkWifi(state);
-            File target = new File(dir, segment.fileName);
-            if (target.exists() && target.length() > 0) {
-                progress.onSegmentDone(target.length());
-                continue;
-            }
-            downloadToFile(item, state, resolve(baseUrl, segment.uri), target, segment.byteRange, progress);
-            progress.onSegmentDone(target.length());
-        }
+        downloadSegments(item, state, baseUrl, dir, segments, progress);
 
         // 生成本地清单：只替换 URI（分片/密钥/init），其余标签原样保留；
         // BYTERANGE 已落成独立文件，标签去掉；无 ENDLIST（直播清单）补上。
@@ -679,6 +718,87 @@ public final class FileDownloadEngine {
         checkStopped(state);
         writeTextAtomic(new File(dir, localName), out.toString());
         progress.finish();
+    }
+
+    /**
+     * 单集分片并发：随集并发下调，总连接数封顶，避免把源打挂。
+     * 集并发 1→6 条、2（默认）→4 条/集共 8 条、3→3 条/集共 9 条。
+     * 独立音频轨与视频轨先后走同一路径，同样受益、不同时叠加。
+     */
+    private static int segmentParallelism() {
+        int episodes = Math.max(1, DownloadSetting.getMaxConcurrent());
+        return Math.max(2, Math.min(MAX_SEGMENT_PARALLELISM, 12 / (episodes + 1)));
+    }
+
+    /**
+     * 并行下载一个清单的全部待下分片：按原清单顺序提交（完成顺序不定，本地清单生成不受影响），
+     * 已存在的完整分片跳过续传。单个分片仍走原传输重试；某个分片重试耗尽最终失败（或停下等 WiFi）
+     * 时连带取消同集其余在途分片并快速上抛，已下完的分片保留，重新解析/继续时跳过。
+     */
+    private static void downloadSegments(Download item, TaskState state, String baseUrl, File dir,
+                                         List<Segment> segments, Progress progress) throws IOException {
+        List<Segment> pending = new ArrayList<>();
+        for (Segment segment : segments) {
+            File target = new File(dir, segment.fileName);
+            if (target.exists() && target.length() > 0) {
+                progress.onSegmentDone(target.getAbsolutePath(), target.length());
+            } else {
+                pending.add(segment);
+            }
+        }
+        if (pending.isEmpty()) return;
+        checkStopped(state);
+        checkWifi(state);
+
+        int parallelism = Math.min(pending.size(), segmentParallelism());
+        AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+        ExecutorService pool = Executors.newFixedThreadPool(parallelism, runnable -> {
+            Thread thread = new Thread(runnable, "file-download-segment");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<?>> futures = new ArrayList<>(pending.size());
+            for (Segment segment : pending) {
+                futures.add(pool.submit(() -> {
+                    if (firstFailure.get() != null) return;
+                    File target = new File(dir, segment.fileName);
+                    try {
+                        checkStopped(state);
+                        checkWifi(state);
+                        if (firstFailure.get() != null) return;
+                        downloadToFile(item, state, resolve(baseUrl, segment.uri), target,
+                                segment.byteRange, progress, firstFailure);
+                        progress.onSegmentDone(target.getAbsolutePath(), target.length());
+                    } catch (Throwable e) {
+                        // 只认第一个最终失败；其余分片的连带取消（Aborted）不覆盖它。
+                        // 暂停/取消由 state 标记在外层优先判定，这里同样连带停住其余分片。
+                        if (firstFailure.compareAndSet(null, e)) cancelAllCalls(state);
+                    }
+                }));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    cancelAllCalls(state);
+                    throw new IOException("下载被中断");
+                } catch (java.util.concurrent.ExecutionException e) {
+                    // worker 已捕获全部 Throwable，走到这里只可能是 Error。
+                    if (firstFailure.compareAndSet(null, e.getCause())) cancelAllCalls(state);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        // 暂停/取消优先于分片失败：用户动作不能被误报成下载失败。
+        checkStopped(state);
+        Throwable failure = firstFailure.get();
+        if (failure == null) return;
+        if (failure instanceof IOException) throw (IOException) failure;
+        if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+        throw new IOException("分片下载失败", failure);
     }
 
     private static final class Segment {
@@ -751,6 +871,13 @@ public final class FileDownloadEngine {
 
     // ------------------------- MP4 / 渐进式 -------------------------
 
+    /**
+     * 渐进式大文件保持单连接 Range 续传，不做多段并行 Range：
+     * 现有续传以 target 本身长度为断点、没有分块完成位图的持久化记录，
+     * 多段写同一文件后暂停/进程被杀会留下带空洞的全长文件，续传会被误认已下完而损坏；
+     * 服务器不支持 Range 回 200 时多段也无法拼接。要做必须先有分块旁车记录并联动恢复/删除清理，
+     * 风险高于收益。此处只靠大缓冲 + 连接复用提速（HLS 才是批量下载的主场景，分片并行已覆盖）。
+     */
     private static void downloadProgressive(Download item, TaskState state) throws IOException {
         File root = downloadRoot();
         DownloadRecovery.ensureNoMedia(root);
@@ -758,7 +885,7 @@ public final class FileDownloadEngine {
         String ext = extensionOf(item.getResolvedUrl(), null);
         if (ext == null) ext = extensionOfMime(item.getMimeType());
         File target = new File(root, item.getId() + ext);
-        Progress progress = new Progress(item.getId(), 0, state);
+        Progress progress = new Progress(item.getId(), 0);
         downloadToFile(item, state, item.getResolvedUrl(), target, null, progress);
         long bytes = target.length();
         updateRoom(item.getId(), row -> {
@@ -786,32 +913,55 @@ public final class FileDownloadEngine {
      * 退避等待中可被暂停/取消打断。
      */
     private static void downloadToFile(Download item, TaskState state, String url, File target, String byteRange, Progress progress) throws IOException {
-        IOException last = null;
-        for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
-            checkStopped(state);
-            if (attempt > 0) checkWifi(state);
-            try {
-                downloadToFileOnce(item, state, url, target, byteRange, progress);
-                return;
-            } catch (StoppedException e) {
-                throw e;
-            } catch (IOException e) {
-                if (state.cancelled) throw new StoppedException(false);
-                if (state.paused) throw new StoppedException(true);
-                last = e;
-                boolean stalled = state.stalled;
-                state.stalled = false;
-                if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
-                    if (stalled) throw new StallException();
-                    throw e;
-                }
-                sleepBeforeRetry(state, e, attempt);
-            }
-        }
-        throw last != null ? last : new IOException("下载失败");
+        downloadToFile(item, state, url, target, byteRange, progress, null);
     }
 
-    private static void downloadToFileOnce(Download item, TaskState state, String url, File target, String byteRange, Progress progress) throws IOException {
+    /**
+     * @param abort 并行分片的同集失败信号（非并行路径传 null）：非空时本传输被连带取消，
+     *              立即停下且不重试，抛 {@link AbortedException} 由外层忽略（只认首个失败）。
+     */
+    private static void downloadToFile(Download item, TaskState state, String url, File target, String byteRange,
+                                       Progress progress, AtomicReference<Throwable> abort) throws IOException {
+        ConnState conn = new ConnState();
+        state.transfers.add(conn);
+        try {
+            IOException last = null;
+            for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
+                checkStopped(state);
+                checkAborted(abort);
+                if (attempt > 0) checkWifi(state);
+                try {
+                    downloadToFileOnce(item, state, conn, url, target, byteRange, progress, abort);
+                    return;
+                } catch (StoppedException | AbortedException e) {
+                    throw e;
+                } catch (IOException e) {
+                    if (state.cancelled) throw new StoppedException(false);
+                    if (state.paused) throw new StoppedException(true);
+                    checkAborted(abort);
+                    last = e;
+                    boolean stalled = conn.stalled;
+                    conn.stalled = false;
+                    if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
+                        if (stalled) throw new StallException();
+                        throw e;
+                    }
+                    sleepBeforeRetry(state, conn, e, attempt, abort);
+                }
+            }
+            throw last != null ? last : new IOException("下载失败");
+        } finally {
+            state.transfers.remove(conn);
+        }
+    }
+
+    private static void checkAborted(AtomicReference<Throwable> abort) throws AbortedException {
+        if (abort != null && abort.get() != null) throw new AbortedException();
+    }
+
+    private static void downloadToFileOnce(Download item, TaskState state, ConnState conn, String url, File target,
+                                           String byteRange, Progress progress,
+                                           AtomicReference<Throwable> abort) throws IOException {
         if (target.exists() && target.length() > 0 && byteRange == null && progress.isSegmentMode()) return;
         File part = new File(target.getParentFile(), target.getName() + ".part");
         long existing = part.exists() ? part.length() : 0;
@@ -830,13 +980,16 @@ public final class FileDownloadEngine {
         if (rangeHeader != null) builder.header("Range", rangeHeader);
 
         Call call = client().newCall(builder.build());
-        state.call = call;
-        touch(state);
+        conn.call = call;
+        conn.lastWifiCheckMs = SystemClock.uptimeMillis();
+        touch(conn);
         try (Response response = call.execute()) {
             if (response.code() == 416 && existing > 0) {
                 // Range 超出文件大小：本地已有完整文件。
                 if (!directToTarget && part.exists() && !part.renameTo(target)) throw new IOException("无法保存下载文件");
-                progress.onBytes(existing, existing);
+                // 分片模式只记本分片 partial（随后 onSegmentDone 汇总），不能走 onBytes 把整集百分比顶到 99。
+                if (progress.isSegmentMode()) progress.onPartialBytes(target.getAbsolutePath(), existing);
+                else progress.onBytes(existing, existing);
                 return;
             }
             if (!response.isSuccessful()) throw new HttpException(response.code(), retryAfterMs(response));
@@ -848,17 +1001,27 @@ public final class FileDownloadEngine {
             long written = append ? existing : 0;
             // 删除已发生就不要再把文件建出来（删后残留/复活的来源之一）。
             checkStopped(state);
+            checkAborted(abort);
+            // BufferedOutputStream 合并小块写盘；暂停/取消时 close 会 flush，已收字节都落到 .part 供续传。
             try (InputStream in = body.byteStream();
-                 FileOutputStream out = new FileOutputStream(outFile, append)) {
-                byte[] buffer = new byte[64 * 1024];
+                 BufferedOutputStream out = new BufferedOutputStream(
+                         new FileOutputStream(outFile, append), IO_BUFFER_BYTES)) {
+                byte[] buffer = new byte[IO_BUFFER_BYTES];
                 int n;
                 while ((n = in.read(buffer)) >= 0) {
                     checkStopped(state);
+                    checkAborted(abort);
+                    // 仅 WiFi 时传输中途断 WiFi 也要停（并行分片靠首个失败连带取消其余），5 秒节流查一次。
+                    long now = SystemClock.uptimeMillis();
+                    if (now - conn.lastWifiCheckMs >= 5_000) {
+                        conn.lastWifiCheckMs = now;
+                        checkWifi(state);
+                    }
                     if (n == 0) continue;
                     out.write(buffer, 0, n);
                     written += n;
-                    onBytesReceived(state, n);
-                    if (progress.isSegmentMode()) progress.onPartialBytes(written);
+                    onBytesReceived(conn, n);
+                    if (progress.isSegmentMode()) progress.onPartialBytes(target.getAbsolutePath(), written);
                     else progress.onBytes(written, total);
                 }
                 out.flush();
@@ -875,7 +1038,7 @@ public final class FileDownloadEngine {
             if (state.paused) throw new StoppedException(true);
             throw e;
         } finally {
-            if (state.call == call) state.call = null;
+            if (conn.call == call) conn.call = null;
         }
     }
 
@@ -915,31 +1078,37 @@ public final class FileDownloadEngine {
 
     /** 清单拉取同样带传输重试；403/404/410 快速上抛走整集重新解析。 */
     private static String fetchText(Download item, TaskState state, String url) throws IOException {
-        IOException last = null;
-        for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
-            checkStopped(state);
-            if (attempt > 0) checkWifi(state);
-            try {
-                return fetchTextOnce(item, state, url);
-            } catch (StoppedException e) {
-                throw e;
-            } catch (IOException e) {
-                if (state.cancelled) throw new StoppedException(false);
-                if (state.paused) throw new StoppedException(true);
-                last = e;
-                boolean stalled = state.stalled;
-                state.stalled = false;
-                if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
-                    if (stalled) throw new StallException();
+        ConnState conn = new ConnState();
+        state.transfers.add(conn);
+        try {
+            IOException last = null;
+            for (int attempt = 0; attempt <= MAX_TRANSFER_RETRIES; attempt++) {
+                checkStopped(state);
+                if (attempt > 0) checkWifi(state);
+                try {
+                    return fetchTextOnce(item, state, conn, url);
+                } catch (StoppedException e) {
                     throw e;
+                } catch (IOException e) {
+                    if (state.cancelled) throw new StoppedException(false);
+                    if (state.paused) throw new StoppedException(true);
+                    last = e;
+                    boolean stalled = conn.stalled;
+                    conn.stalled = false;
+                    if (attempt >= MAX_TRANSFER_RETRIES || !(stalled || isRetryable(state, e))) {
+                        if (stalled) throw new StallException();
+                        throw e;
+                    }
+                    sleepBeforeRetry(state, conn, e, attempt, null);
                 }
-                sleepBeforeRetry(state, e, attempt);
             }
+            throw last != null ? last : new IOException("播放列表拉取失败");
+        } finally {
+            state.transfers.remove(conn);
         }
-        throw last != null ? last : new IOException("播放列表拉取失败");
     }
 
-    private static String fetchTextOnce(Download item, TaskState state, String url) throws IOException {
+    private static String fetchTextOnce(Download item, TaskState state, ConnState conn, String url) throws IOException {
         // data: 内嵌清单（爱奇艺解析返回 data:application/vnd.apple.mpegurl;base64,...）：
         // 直接解码，不发网络请求。分片须为绝对地址，相对分片在 downloadHls 处明确报错。
         if (url != null && url.regionMatches(true, 0, "data:", 0, 5)) {
@@ -954,15 +1123,15 @@ public final class FileDownloadEngine {
         Request.Builder builder = new Request.Builder().url(url);
         applyHeaders(builder, url, item);
         Call call = client().newCall(builder.build());
-        state.call = call;
-        touch(state);
+        conn.call = call;
+        touch(conn);
         try (Response response = call.execute()) {
             if (!response.isSuccessful()) throw new HttpException(response.code(), retryAfterMs(response));
             LAST_FINAL_URL.set(response.request().url().toString());
             ResponseBody body = response.body();
             if (body == null) throw new IOException("服务器没有返回内容");
             String text = body.string();
-            touch(state);
+            touch(conn);
             if (TextUtils.isEmpty(text)) throw new IOException("服务器没有返回内容");
             return text;
         } catch (IOException e) {
@@ -970,7 +1139,7 @@ public final class FileDownloadEngine {
             if (state.paused) throw new StoppedException(true);
             throw e;
         } finally {
-            if (state.call == call) state.call = null;
+            if (conn.call == call) conn.call = null;
         }
     }
 
@@ -987,26 +1156,30 @@ public final class FileDownloadEngine {
         return true;
     }
 
-    /** 退避等待（2s/5s/10s，429 尊重 Retry-After 上限 30s），分片睡眠以便暂停/取消立即打断。 */
-    private static void sleepBeforeRetry(TaskState state, IOException e, int attempt) throws IOException {
+    /** 退避等待（2s/5s/10s，429 尊重 Retry-After 上限 30s），分片睡眠以便暂停/取消/同集失败立即打断。 */
+    private static void sleepBeforeRetry(TaskState state, ConnState conn, IOException e, int attempt,
+                                         AtomicReference<Throwable> abort) throws IOException {
         // 退避加随机抖动：两集同时卡死时不要同一秒一起重试再撞服务器限流。
         long delay = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
                 + java.util.concurrent.ThreadLocalRandom.current().nextInt(1000);
         if (e instanceof HttpException) delay = Math.max(delay, Math.min(((HttpException) e).retryAfterMs, 30_000));
-        touch(state);
+        touch(conn);
         long deadline = SystemClock.uptimeMillis() + delay;
         while (SystemClock.uptimeMillis() < deadline) {
             checkStopped(state);
+            checkAborted(abort);
             try {
                 Thread.sleep(Math.min(100, Math.max(1, deadline - SystemClock.uptimeMillis())));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 checkStopped(state);
+                checkAborted(abort);
                 throw new IOException("下载被中断");
             }
         }
         checkStopped(state);
-        touch(state);
+        checkAborted(abort);
+        touch(conn);
     }
 
     private static long retryAfterMs(Response response) {
@@ -1038,9 +1211,14 @@ public final class FileDownloadEngine {
                 if (client == null) {
                     // 借播放器 client 的拦截器/DNS/代理，但连接池与 dispatcher 独立：
                     // 共用池时播放侧的死连接/淘汰会波及下载，两集同时卡死也无从隔离。
+                    // 池容纳并行分片的全部连接（总并发封顶 9，见 segmentParallelism），
+                    // 分片下完连接回池、下一分片同 host 直接复用，省掉反复 TLS 握手。
+                    Dispatcher dispatcher = new Dispatcher();
+                    dispatcher.setMaxRequests(32);
+                    dispatcher.setMaxRequestsPerHost(16);
                     client = OkHttp.player().newBuilder()
-                            .dispatcher(new Dispatcher())
-                            .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
+                            .dispatcher(dispatcher)
+                            .connectionPool(new ConnectionPool(16, 5, TimeUnit.MINUTES))
                             .connectTimeout(15, TimeUnit.SECONDS)
                             .readTimeout(45, TimeUnit.SECONDS)
                             .writeTimeout(30, TimeUnit.SECONDS)
@@ -1056,25 +1234,27 @@ public final class FileDownloadEngine {
     // ------------------------- 进度 -------------------------
 
     /**
-     * 进度写 Room（约 1 秒节流，终态立即写）。
-     * HLS 按分片数算百分比、累计已下字节，总大小按已下分片均值估算；
-     * 渐进式按字节算百分比。
+     * 进度写 Room（约 1 秒节流，终态立即写）。并行分片多线程调用，全部方法 synchronized：
+     * HLS 按分片数算百分比、已下字节 = 已完成分片 + 各在途分片 partial 之和（速度统计据此汇总），
+     * 总大小按已下分片均值估算；渐进式按字节算百分比。
      */
     private static final class Progress {
         private final String downloadId;
         private final int totalSegments;
-        private final TaskState state;
         private int doneSegments;
         private long downloadedBytes;
-        /** HLS 已完成分片字节 + 当前分片已下字节：分片没下完时下载页速度/字节也要动，不能假装 0 速。 */
+        /** HLS 已完成分片字节；分片没下完时下载页速度/字节也要动，不能假装 0 速，见 partialByFile。 */
         private long completedBytes;
-        private long partialBytes;
+        /**
+         * 各在途文件（分片/密钥/init）已下字节，按目标路径记账：重试续传时覆盖同一条目不重复计数，
+         * 分片完成时移除并转入 completedBytes，两步在同一把锁内完成，汇总不重不漏。
+         */
+        private final Map<String, Long> partialByFile = new HashMap<>();
         private long lastWriteMs;
 
-        Progress(String downloadId, int totalSegments, TaskState state) {
+        Progress(String downloadId, int totalSegments) {
             this.downloadId = downloadId;
             this.totalSegments = totalSegments;
-            this.state = state;
             if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{0, totalSegments});
         }
 
@@ -1082,28 +1262,32 @@ public final class FileDownloadEngine {
             return totalSegments > 0;
         }
 
-        void onSegmentDone(long segmentBytes) {
-            touch(state);
+        synchronized void onSegmentDone(String key, long segmentBytes) {
             doneSegments++;
             if (totalSegments > 0) SEGMENT_INFO.put(downloadId, new int[]{doneSegments, totalSegments});
             completedBytes += segmentBytes;
-            partialBytes = 0;
+            partialByFile.remove(key);
             downloadedBytes = completedBytes;
             write(false);
         }
 
-        void onPartialBytes(long written) {
-            partialBytes = written;
+        synchronized void onPartialBytes(String key, long written) {
+            partialByFile.put(key, written);
             write(false);
         }
 
-        void onBytes(long written, long total) {
+        /** 密钥/init 段下完后清掉其 partial（不计入分片字节，与顺序下载时一致）。 */
+        synchronized void clearPartial(String key) {
+            partialByFile.remove(key);
+        }
+
+        synchronized void onBytes(long written, long total) {
             downloadedBytes = written;
             int percent = total > 0 ? (int) Math.min(99, written * 100 / total) : -1;
             write(false, percent, total);
         }
 
-        void finish() {
+        synchronized void finish() {
             write(true);
         }
 
@@ -1118,7 +1302,11 @@ public final class FileDownloadEngine {
             long now = SystemClock.uptimeMillis();
             if (!force && now - lastWriteMs < 1000) return;
             lastWriteMs = now;
-            long bytes = totalSegments > 0 ? completedBytes + partialBytes : downloadedBytes;
+            long bytes = downloadedBytes;
+            if (totalSegments > 0) {
+                bytes = completedBytes;
+                for (long partial : partialByFile.values()) bytes += partial;
+            }
             updateRoom(downloadId, row -> {
                 if (row.isDone()) return;
                 row.setStatus(Download.DOWNLOADING);
