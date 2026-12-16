@@ -176,7 +176,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
             if (excess <= 0) return;
             java.util.List<androidx.media3.datasource.cache.CacheSpan> spans = new java.util.ArrayList<>();
             for (String key : created.getKeys()) spans.addAll(created.getCachedSpans(key));
-            spans.sort(java.util.Comparator.comparingLong(span -> span.lastAccessTimestamp));
+            spans.sort(java.util.Comparator.comparingLong(span -> span.lastTouchTimestamp));
             long removed = 0;
             for (androidx.media3.datasource.cache.CacheSpan span : spans) {
                 if (removed >= excess) break;
