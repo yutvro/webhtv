@@ -485,8 +485,8 @@ public class History implements Diffable<History> {
 
     @Override
     public boolean isSameContent(History other) {
-        return getVodName().equals(other.getVodName()) && getVodPic().equals(other.getVodPic()) && getWallPic().equals(other.getWallPic())
+        return Objects.equals(getVodName(), other.getVodName()) && Objects.equals(getVodPic(), other.getVodPic()) && Objects.equals(getWallPic(), other.getWallPic())
                 && getCreateTime() == other.getCreateTime() && getPosition() == other.getPosition()
-                && getDuration() == other.getDuration() && getVodRemarks().equals(other.getVodRemarks());
+                && getDuration() == other.getDuration() && Objects.equals(getVodRemarks(), other.getVodRemarks());
     }
 }
