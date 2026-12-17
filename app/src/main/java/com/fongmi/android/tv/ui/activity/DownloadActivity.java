@@ -17,6 +17,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.databinding.ActivityDownloadBinding;
 import com.fongmi.android.tv.download.DownloadCenter;
+import com.fongmi.android.tv.download.DownloadEligibility;
 import com.fongmi.android.tv.download.DownloadRecovery;
 import com.fongmi.android.tv.download.FileDownloadEngine;
 import com.fongmi.android.tv.download.OfflineDownloadManager;
@@ -116,6 +117,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         super.onResume();
         // 打开下载页时把排队中但没在跑的任务重新入队，避免卡在等待下载。
         FileDownloadEngine.restore();
+        // 等解析的占位/DASH 排队孤儿恢复入队，排队中的集轮到自动开始、不卡死。
+        DownloadCenter.restoreQueued();
         // 重装后 Room 记录丢失：扫描下载目录补建之前下载/未完成的记录，补完刷新列表。
         DownloadRecovery.scanAndRestore(this::refresh);
         App.post(mRefresh, REFRESH_INTERVAL_MS);
@@ -162,7 +165,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
             case TAB_DONE:
                 return item.isDone();
             case TAB_ERROR:
-                return item.isFailed();
+                return item.isFailed() || item.getStatus() == Download.CANCELLED;
             default:
                 return true;
         }
@@ -254,7 +257,7 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         for (Download item : mItems) {
             if (inTab(item, TAB_ACTIVE)) active++;
             else if (item.isDone()) done++;
-            else if (item.isFailed()) error++;
+            else if (inTab(item, TAB_ERROR)) error++;
         }
         android.widget.TextView[] tabs = {mBinding.tabAll, mBinding.tabActive, mBinding.tabDone, mBinding.tabError};
         tabs[TAB_ALL].setText(getString(R.string.download_tab_all_count, mItems.size()));
@@ -269,27 +272,25 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         }
     }
 
-    /** 全部开始：暂停/失败/排队任务按剧+集数升序逐个重新入队（失败走 DownloadCenter.resume 重试逻辑）。 */
+    /**
+     * 全部开始按当前页签作用（1DM+/迅雷逻辑，手机电视共用本 Activity）：
+     * 下载中页=排队+下载中+已暂停继续；错误页=全部失败/取消集重新下载（含重新解析）；
+     * 全部页=全部未完成；已完成页按钮隐藏。顺序按剧+集数升序。
+     */
     private void startAll() {
+        if (mTab == TAB_DONE) return;
         List<Download> ordered = new ArrayList<>();
-        for (List<Download> group : seriesGroups(mItems).values()) ordered.addAll(group);
-        for (Download item : ordered) {
-            int status = item.getStatus();
-            if (status == Download.PAUSED || status == Download.FAILED || status == Download.QUEUED) {
-                DownloadCenter.resume(item.getId());
-            }
-        }
+        for (List<Download> group : seriesGroups(tabItems()).values()) ordered.addAll(group);
+        DownloadCenter.startAll(ordered);
         refresh();
     }
 
-    /** 全部暂停：排队/下载中任务逐个暂停。 */
+    /** 全部暂停按当前页签作用：只暂停该页签里排队/下载中的集。 */
     private void pauseAll() {
-        for (Download item : new ArrayList<>(mItems)) {
-            int status = item.getStatus();
-            if (status == Download.QUEUED || status == Download.DOWNLOADING) {
-                DownloadCenter.pause(item.getId());
-            }
-        }
+        if (mTab == TAB_DONE || mTab == TAB_ERROR) return;
+        List<Download> ordered = new ArrayList<>();
+        for (List<Download> group : seriesGroups(tabItems()).values()) ordered.addAll(group);
+        DownloadCenter.pauseAll(ordered);
         refresh();
     }
 
@@ -329,6 +330,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         Set<String> liveIds = new HashSet<>();
         for (Download item : mItems) {
             if (item.isDone()) continue;
+            // 已暂停/失败/取消以 Room 为准，旧 Media3 状态不能把它们顶回排队/下载中/失败。
+            if (item.isPaused() || item.isFailed() || item.getStatus() == Download.CANCELLED) continue;
             // 本地文件引擎的条目进度已写 Room，直接读 Room；只用已下字节估算速度，不拉 Media3 状态覆盖。
             if (FileDownloadEngine.isActive(item.getId())) {
                 if (item.getStatus() == Download.DOWNLOADING) {
@@ -337,6 +340,8 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
                 }
                 continue;
             }
+            // 非 DASH 以 Room/文件引擎为准，不拉 Media3 残留状态覆盖。
+            if (!DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType())) continue;
             androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
             if (media3 == null) continue;
             int status;
@@ -465,10 +470,11 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         mBinding.headerBar.setVisibility(!selecting && !expanded ? View.VISIBLE : View.GONE);
         mBinding.expandedInfo.setVisibility(!selecting && expanded ? View.VISIBLE : View.GONE);
         mBinding.selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
-        // 全部开始/全部暂停在标题栏右上；展开页（效果图）与多选时不显示。
-        int actionVisibility = !selecting && !expanded ? View.VISIBLE : View.GONE;
-        mBinding.startAll.setVisibility(actionVisibility);
-        mBinding.pauseAll.setVisibility(actionVisibility);
+        // 全部开始/全部暂停在标题栏右上；展开页与多选时不显示，
+        // 已完成页两个都隐藏，错误页只显示全部开始（失败集无可暂停）。
+        boolean showActions = !selecting && !expanded && mTab != TAB_DONE;
+        mBinding.startAll.setVisibility(showActions ? View.VISIBLE : View.GONE);
+        mBinding.pauseAll.setVisibility(showActions && mTab != TAB_ERROR ? View.VISIBLE : View.GONE);
         mBinding.batchManage.setVisibility(selecting ? View.GONE : View.VISIBLE);
         if (selecting) {
             int count = mAdapter.getSelectedCount();

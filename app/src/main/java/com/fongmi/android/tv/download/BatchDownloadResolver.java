@@ -12,10 +12,12 @@ import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.download.DownloadEligibility.Probed;
 import com.fongmi.android.tv.impl.ParseCallback;
 import com.fongmi.android.tv.player.ParseJob;
+import com.fongmi.android.tv.setting.DownloadSetting;
 import com.fongmi.android.tv.utils.Task;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,8 +52,8 @@ public final class BatchDownloadResolver {
 
     private static final Object LOCK = new Object();
     private static final ArrayDeque<Batch> QUEUE = new ArrayDeque<>();
-    /** 正在解析队列中（排队或解析中）的 downloadId，防同一集重复排队。 */
-    private static final Set<String> PENDING = new HashSet<>();
+    /** 正在解析队列中（排队或解析中）的集，防同一集重复排队；保留 Item 以便暂停/重新开始改意图。 */
+    private static final java.util.Map<String, Item> PENDING = new HashMap<>();
     private static boolean running;
 
     public interface Callback {
@@ -69,6 +71,20 @@ public final class BatchDownloadResolver {
         }
     }
 
+    static boolean isPending(String downloadId) {
+        synchronized (LOCK) {
+            return downloadId != null && PENDING.containsKey(downloadId);
+        }
+    }
+
+    /** 用户暂停了还在解析队列里排队的集：轮到时跳过；再点开始时由 prepare 清除。 */
+    static void onPaused(String downloadId) {
+        synchronized (LOCK) {
+            Item item = downloadId == null ? null : PENDING.get(downloadId);
+            if (item != null) item.pausedByUser = true;
+        }
+    }
+
     /** 一集的工作项：占位记录归属与解析前状态决定失败时怎么写回。 */
     private static final class Item {
         final Episode episode;
@@ -79,8 +95,10 @@ public final class BatchDownloadResolver {
         final boolean wasFailed;
         /** 已下载/真在下载/已在解析队列：不解析，直接算已加入。 */
         final boolean skip;
-        /** 入队时本就是暂停（用户手动批量点了它，允许恢复）；解析中途才被暂停则不要复活。 */
-        final boolean wasPaused;
+        /** 入队时本就是暂停（用户手动开始了它，允许恢复）；解析中途被暂停由 pausedByUser 标记。 */
+        volatile boolean wasPaused;
+        /** 解析排队期间用户点了暂停：轮到时跳过，不复活；用户再点开始时清除。 */
+        volatile boolean pausedByUser;
 
         Item(Episode episode, String downloadId, boolean ownPlaceholder, boolean wasFailed, boolean skip) {
             this(episode, downloadId, ownPlaceholder, wasFailed, skip, false);
@@ -103,14 +121,17 @@ public final class BatchDownloadResolver {
         final String flagName;
         final List<Item> items;
         final Callback callback;
+        /** 自动重新解析（原已下载中/队首）：立刻解析且入队优先，不等解析队列容量。 */
+        final boolean priority;
 
-        Batch(Context context, History history, String siteKey, String flagName, List<Item> items, Callback callback) {
+        Batch(Context context, History history, String siteKey, String flagName, List<Item> items, Callback callback, boolean priority) {
             this.context = context;
             this.history = history;
             this.siteKey = siteKey;
             this.flagName = flagName;
             this.items = items;
             this.callback = callback;
+            this.priority = priority;
         }
     }
 
@@ -120,6 +141,10 @@ public final class BatchDownloadResolver {
      *（占位记录已建好，下载页可见）；只有参数无效才返回 false。
      */
     public static boolean start(Context context, History history, String siteKey, String flagName, List<Episode> episodes, Callback callback) {
+        return start(context, history, siteKey, flagName, episodes, callback, false);
+    }
+
+    static boolean start(Context context, History history, String siteKey, String flagName, List<Episode> episodes, Callback callback, boolean priority) {
         if (history == null || episodes == null || episodes.isEmpty()) return false;
         Context appContext = context.getApplicationContext();
         List<Item> items = new ArrayList<>();
@@ -134,7 +159,7 @@ public final class BatchDownloadResolver {
             items.add(prepare(history, flagName, episode, downloadId));
         }
         if (items.isEmpty()) return false;
-        Batch batch = new Batch(appContext, history, siteKey, flagName, items, callback);
+        Batch batch = new Batch(appContext, history, siteKey, flagName, items, callback, priority);
         synchronized (LOCK) {
             QUEUE.offer(batch);
         }
@@ -143,25 +168,41 @@ public final class BatchDownloadResolver {
     }
 
     /**
-     * 建占位记录并判定这一集怎么处理。已下载/真在下载（有直链的活跃记录）跳过解析；
-     * 已有 FAILED 记录保持 FAILED（重试路径，下载页一直可见，成功入队后变排队）；
+     * 建占位记录并判定这一集怎么处理。已下载/真在下载跳过解析；
+     * 已有 FAILED/PAUSED 记录受理即置 QUEUED（下载中页签排队，轮到即时解析入队）；
      * 没有记录时新建 QUEUED 占位（resolvedUrl 为空），下载页立刻可见。
      */
     private static Item prepare(History history, String flagName, Episode episode, String downloadId) {
         synchronized (LOCK) {
-            if (PENDING.contains(downloadId)) return new Item(episode, downloadId, false, false, true);
+            Item pending = PENDING.get(downloadId);
+            if (pending != null) {
+                // 已在解析队列：这次 start 是用户重新点开始（或自动恢复）的意图，
+                // 清掉之前的暂停标记并立刻显示排队，不能因为防重就把开始吞掉
+                // （旧逻辑：暂停占位后点全部开始被防重跳过，原批次又因暂停跳过，永远暂停）。
+                pending.pausedByUser = false;
+                pending.wasPaused = true;
+                Download row = Download.find(downloadId);
+                if (row != null && (row.isPaused() || row.isFailed()
+                        || row.getStatus() == Download.CANCELLED)) {
+                    row.setStatus(Download.QUEUED);
+                    row.setFailureReason(null);
+                    row.save();
+                }
+                return new Item(episode, downloadId, false, false, true);
+            }
             Download existing = DownloadCenter.find(history.getKey(), episode.getUrl());
             // 跨线路已下载同一集也跳过，不重复下；已完成但文件丢失的走重试补回。
             if (DownloadCenter.isDownloadedForEpisode(history.getKey(), history.getVodName(), episode.getName(), episode.getUrl())) {
                 return new Item(episode, downloadId, false, false, true);
             }
-            if (existing != null && existing.isActive() && !TextUtils.isEmpty(existing.getResolvedUrl())) {
+            if (existing != null && DownloadCenter.isDownloading(history.getKey(), episode.getUrl())) {
                 return new Item(episode, downloadId, false, false, true);
             }
             if (existing != null && existing.isActive() && TextUtils.isEmpty(existing.getResolvedUrl())) {
                 // 上一批留下的占位但不在解析队列（如 App 重启后）：本批接管它。
-                PENDING.add(downloadId);
-                return new Item(episode, downloadId, true, false, false);
+                Item item = new Item(episode, downloadId, true, false, false);
+                PENDING.put(downloadId, item);
+                return item;
             }
             // 已有记录（旧版本无封面）顺手补封面，下载页立刻有缩略图。
             if (existing != null && TextUtils.isEmpty(existing.getVodPic()) && !TextUtils.isEmpty(history.getVodPic())) {
@@ -190,9 +231,16 @@ public final class BatchDownloadResolver {
                 placeholder.setCreateTime(System.currentTimeMillis());
                 if (!TextUtils.isEmpty(flagName)) placeholder.setFlagName(flagName);
                 placeholder.save();
+            } else {
+                // 已受理进解析队列就立刻显示排队（下载中页签），不要等解析成功才动：
+                // 失败集点全部开始后长时间还留在错误页，看起来像按钮没作用。
+                existing.setStatus(Download.QUEUED);
+                existing.setFailureReason(null);
+                existing.save();
             }
-            PENDING.add(downloadId);
-            return new Item(episode, downloadId, existing == null, wasFailed, false, wasPaused);
+            Item item = new Item(episode, downloadId, existing == null, wasFailed, false, wasPaused);
+            PENDING.put(downloadId, item);
+            return item;
         }
     }
 
@@ -213,12 +261,13 @@ public final class BatchDownloadResolver {
         try {
             for (Item item : batch.items) {
                 try {
+                    if (!item.skip && !batch.priority) waitForCapacity(item);
                     if (item.skip || resolveAndEnqueue(batch, item)) added++;
                     else failed++;
                 } finally {
                     if (!item.skip) {
                         synchronized (LOCK) {
-                            PENDING.remove(item.downloadId);
+                            if (PENDING.get(item.downloadId) == item) PENDING.remove(item.downloadId);
                         }
                     }
                 }
@@ -236,13 +285,33 @@ public final class BatchDownloadResolver {
         }
     }
 
+    /**
+     * 即时解析：引擎里排队+下载中的集数达到并发+2 时先等，不提前把几十集直链
+     * 全部解析出来排队过期。等待期间状态保持排队（占位/QUEUED），轮到自动解析入队；
+     * 被用户暂停/删除则退出等待，由 stoppedByUser 跳过。自动重新解析走 priority 不等。
+     */
+    private static void waitForCapacity(Item item) {
+        int lookahead = DownloadSetting.getMaxConcurrent() + 2;
+        while (FileDownloadEngine.pendingCount() >= lookahead && !stoppedByUser(item)) {
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            lookahead = DownloadSetting.getMaxConcurrent() + 2;
+        }
+    }
+
     private enum Outcome {SUCCESS, RETRYABLE, FAILED}
 
     /** 解析中途被用户删除/暂停：不要再解析或入队复活它（入队时本就暂停的手动批量除外）。 */
     private static boolean stoppedByUser(Item item) {
         Download row = Download.find(item.downloadId);
         if (row == null) return true;
-        if (item.wasPaused) return false;
+        if (item.pausedByUser) return true;
+        // wasPaused 只豁免入队前那次暂停；中途再暂停由 pausedByUser/状态变化捕获。
+        if (item.wasPaused && row.isActive()) return false;
         return row.isPaused() || FileDownloadEngine.isPaused(item.downloadId);
     }
 
@@ -315,23 +384,22 @@ public final class BatchDownloadResolver {
         if (stoppedByUser(item)) return false;
         DownloadEligibility.Result eligible = DownloadCenter.canDownload(resolvedUrl, format, false, false);
         if (eligible == DownloadEligibility.Result.SUPPORTED) {
-            return DownloadCenter.enqueueQuiet(batch.context, batch.history, item.episode, resolvedUrl, headers, format, null, batch.flagName);
+            return DownloadCenter.enqueueQuiet(batch.context, batch.history, item.episode, resolvedUrl, headers, format, null, batch.flagName, batch.priority);
         }
         if (eligible == DownloadEligibility.Result.UNSUPPORTED_FORMAT) {
             Probed probed = DownloadCenter.probe(resolvedUrl, headers);
             if (!probed.allowed) return false;
-            return DownloadCenter.enqueueQuiet(batch.context, batch.history, item.episode, resolvedUrl, headers, format, probed.mimeType, batch.flagName);
+            return DownloadCenter.enqueueQuiet(batch.context, batch.history, item.episode, resolvedUrl, headers, format, probed.mimeType, batch.flagName, batch.priority);
         }
         return false;
     }
 
     /** 最终失败写回：占位/原失败记录标 FAILED+原因；暂停中的记录不改状态；记录已被删则不复活。 */
     private static void markFailed(Item item, String reason) {
-        if (!item.ownPlaceholder && !item.wasFailed) return;
         Download row = Download.find(item.downloadId);
         if (row == null || (row.isDone() && DownloadCenter.isOfflinePlayable(row))) return;
-        if (!item.wasPaused && (row.isPaused() || FileDownloadEngine.isPaused(item.downloadId))) return;
-        if (row.isActive() && !TextUtils.isEmpty(row.getResolvedUrl())) return;
+        if (item.pausedByUser || row.isPaused()) return;
+        if (FileDownloadEngine.isActive(item.downloadId)) return;
         row.setStatus(Download.FAILED);
         row.setFailureReason(reason);
         row.save();

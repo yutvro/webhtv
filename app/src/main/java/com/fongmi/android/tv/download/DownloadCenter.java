@@ -382,14 +382,15 @@ public final class DownloadCenter {
     public static boolean isDownloading(String historyKey, String episodeUrl) {
         Download item = find(historyKey, episodeUrl);
         if (item == null) return false;
-        // 批量下载的占位记录（排队中但直链还没解析出来）不算真在下载，
-        // 否则解析成功入队时会被自己的占位记录拦下。
-        if (item.isActive() && !TextUtils.isEmpty(item.getResolvedUrl())) return true;
         if (FileDownloadEngine.isActive(item.getId())) return true;
         // Room 可能滞后（listener 还没同步），再以 Media3 索引为准兜底。
         androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
-        return media3 != null && (media3.state == androidx.media3.exoplayer.offline.Download.STATE_QUEUED
-                || media3.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING);
+        if (media3 != null && (media3.state == androidx.media3.exoplayer.offline.Download.STATE_QUEUED
+                || media3.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING)) return true;
+        // DASH 入队是异步 service 转发，索引里还没出现时按排队状态算在下载。
+        // 其余排队状态不算：等解析的占位、已受理重新解析的失败集、引擎队列丢失的
+        // 排队孤儿都必须能被重新入队，不能被自己的 QUEUED 状态拦下假装在下载。
+        return item.isActive() && isDash(item) && !BatchDownloadResolver.isPending(item.getId());
     }
 
     public static DownloadEligibility.Result canDownload(String resolvedUrl, String format, boolean hasDrm, boolean isLive) {
@@ -414,7 +415,7 @@ public final class DownloadCenter {
 
     /** 同上，额外带线路名（失败重试重新解析直链时要用）。 */
     public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String flagName) {
-        enqueueInternal(context, history, episode, resolvedUrl, headers, format, null, flagName, true, true, true);
+        enqueueInternal(context, history, episode, resolvedUrl, headers, format, null, flagName, true, true, true, false);
     }
 
     /**
@@ -423,7 +424,7 @@ public final class DownloadCenter {
      * App 重启后续传时 {@link OfflineDownloadManager} 仍能用它建正确的 DownloadRequest。
      */
     public static void enqueue(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName) {
-        enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, true, true);
+        enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, true, true, false);
     }
 
     /**
@@ -431,11 +432,11 @@ public final class DownloadCenter {
      * （快路径或探测）和仅 WiFi 检查，这里不再弹任何提示、不再重复检查；
      * 返回 true 表示已入队，false 表示跳过（已下载 / 已在队中 / 已存在等）。
      */
-    static boolean enqueueQuiet(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName) {
-        return enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, false, false);
+    static boolean enqueueQuiet(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName, boolean priority) {
+        return enqueueInternal(context, history, episode, resolvedUrl, headers, format, probedMimeType, flagName, false, false, false, priority);
     }
 
-    private static boolean enqueueInternal(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName, boolean checkEligibility, boolean checkWifi, boolean notify) {
+    private static boolean enqueueInternal(Context context, History history, Episode episode, String resolvedUrl, Map<String, String> headers, String format, @Nullable String probedMimeType, @Nullable String flagName, boolean checkEligibility, boolean checkWifi, boolean notify, boolean priority) {
         if (history == null || episode == null) return false;
         if (checkEligibility) {
             DownloadEligibility.Result result = canDownload(resolvedUrl, format, false, false);
@@ -493,7 +494,7 @@ public final class DownloadCenter {
         } else {
             // HLS/MP4 走本地文件引擎；清掉可能残留的旧 Media3 缓存下载记录，避免状态互相覆盖。
             OfflineDownloadManager.remove(item.getId());
-            FileDownloadEngine.enqueue(item);
+            FileDownloadEngine.enqueue(item, priority);
         }
         if (notify) Notify.show(R.string.download_add);
         return true;
@@ -659,87 +660,184 @@ public final class DownloadCenter {
         return item != null && DownloadEligibility.isDash(item.getResolvedUrl(), item.getMimeType());
     }
 
-    /** 暂停：按类型分发（DASH 走 Media3 stopReason，本地文件引擎中断传输保留断点），Room 置 PAUSED。 */
+    /**
+     * 暂停单集：排队（含等解析的占位）/下载中才暂停，状态同步置 PAUSED。
+     * 旧逻辑暂停后又异步 executeSerial 置 PAUSED，用户紧接着点全部开始时
+     * 异步任务后跑、把已恢复的排队集又打回暂停，看起来全部开始没作用。
+     */
     public static void pause(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
-        if (isDash(item)) OfflineDownloadManager.pause(downloadId);
-        else FileDownloadEngine.pause(downloadId);
-        Task.executeSerial(() -> {
+        if (item == null || !item.isActive()) return;
+        BatchDownloadResolver.onPaused(downloadId);
+        if (isDash(item)) {
+            OfflineDownloadManager.pause(downloadId);
             Download row = Download.find(downloadId);
             if (row != null && row.isActive()) {
                 row.setStatus(Download.PAUSED);
                 row.save();
             }
-        });
+        } else {
+            FileDownloadEngine.pause(downloadId);
+        }
+    }
+
+    /** 全部暂停（调用方按页签给范围）：只暂停排队/下载中，已暂停/失败/完成不动。 */
+    public static int pauseAll(List<Download> items) {
+        if (items == null) return 0;
+        int count = 0;
+        Set<String> seen = new HashSet<>();
+        for (Download item : items) {
+            if (item == null || !seen.add(item.getId())) continue;
+            Download fresh = Download.find(item.getId());
+            if (fresh != null && fresh.isActive()) {
+                pause(fresh.getId());
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
-     * 继续：PAUSED 的清 stopReason 从断点恢复；FAILED / CANCELLED 是终态，清 stopReason 没用。
-     * 失败重试优先重新解析一遍直链再入队——签名直链（夸克 / HLS 分片 token 等）过期后
-     * 拿旧地址重试只会再失败一次；重新解析走批量解析队列（串行、含 ParseJob 兜底），
-     * 解析成功后 enqueueInternal 会更新 resolvedUrl 并置排队中。解析队列忙 / 历史已删时
-     * 退回旧行为：旧地址直接重新入队（Media3 按缓存断点续传）。
+     * 继续单集：已暂停/排队/下载中直接确保入队（排队孤儿重新入队、DASH 索引丢失重建请求）；
+     * 失败/取消/直链为空（占位）/已完成但文件丢失走重新解析，受理即显示排队。
      */
     public static void resume(String downloadId) {
         if (TextUtils.isEmpty(downloadId)) return;
         Download item = Download.find(downloadId);
-        if (item == null) return;
-        // 已完成但本地文件已丢失：当失败重试重新下载，不假装已下载。
-        if (item.isDone() && isOfflinePlayable(item)) return;
+        if (item == null || (item.isDone() && isOfflinePlayable(item))) return;
         FileDownloadEngine.clearAutoRetry(downloadId);
         FileDownloadEngine.clearPaused(downloadId);
-        if (item.isFailed() || item.getStatus() == Download.CANCELLED
-                || TextUtils.isEmpty(item.getResolvedUrl())) {
-            // 直链为空的是批量占位（或解析中断留下的孤儿），没有地址可续传，重新解析。
-            retryFailed(item);
-            return;
+        if (needsResolve(item)) retryGrouped(Collections.singletonList(item), true);
+        else directResume(item);
+    }
+
+    /**
+     * 全部开始（调用方按页签给范围、按剧+集数升序）：暂停/排队/下载中按序直接入队，
+     * 失败/取消/占位按剧分组走一次解析队列（不再一集一个批次+一集一个提示），
+     * 解析队列即时解析、轮到自动下载。已完成可播的跳过。
+     */
+    public static int startAll(List<Download> items) {
+        if (items == null) return 0;
+        int count = 0;
+        Set<String> seen = new HashSet<>();
+        List<Download> toResolve = new ArrayList<>();
+        for (Download item : items) {
+            if (item == null || !seen.add(item.getId())) continue;
+            Download fresh = Download.find(item.getId());
+            if (fresh == null || (fresh.isDone() && isOfflinePlayable(fresh))) continue;
+            FileDownloadEngine.clearAutoRetry(fresh.getId());
+            FileDownloadEngine.clearPaused(fresh.getId());
+            if (needsResolve(fresh)) toResolve.add(fresh);
+            else directResume(fresh);
+            count++;
         }
-        if (isDash(item)) {
-            OfflineDownloadManager.resume(downloadId);
-            Task.executeSerial(() -> {
-                Download row = Download.find(downloadId);
-                if (row != null && row.isPaused()) {
-                    row.setStatus(Download.QUEUED);
-                    row.save();
+        if (!toResolve.isEmpty()) {
+            retryGrouped(toResolve, false);
+            Notify.show(R.string.download_retry_resolving);
+        }
+        return count;
+    }
+
+    /**
+     * 打开下载页时恢复排队孤儿：等解析的占位（App 被杀后解析队列已丢）重新进解析队列，
+     * DASH 排队/下载中但 Media3 索引里没有/被停住的重新入队。已暂停/失败不自动复活。
+     */
+    public static void restoreQueued() {
+        List<Download> placeholders = new ArrayList<>();
+        for (Download item : getAll()) {
+            if (!item.isActive()) continue;
+            if (TextUtils.isEmpty(item.getResolvedUrl())) {
+                if (!BatchDownloadResolver.isPending(item.getId())) placeholders.add(item);
+            } else if (isDash(item)) {
+                androidx.media3.exoplayer.offline.Download media3 = OfflineDownloadManager.getDownload(item.getId());
+                if (media3 == null) OfflineDownloadManager.enqueue(item);
+                else if (media3.state == androidx.media3.exoplayer.offline.Download.STATE_STOPPED
+                        && media3.stopReason == androidx.media3.exoplayer.offline.Download.STOP_REASON_NONE) {
+                    OfflineDownloadManager.resume(item.getId());
                 }
-            });
+            }
+        }
+        if (!placeholders.isEmpty()) retryGrouped(placeholders, false);
+    }
+
+    private static boolean needsResolve(Download item) {
+        return item.isFailed() || item.getStatus() == Download.CANCELLED
+                || TextUtils.isEmpty(item.getResolvedUrl())
+                || (item.isDone() && !isOfflinePlayable(item));
+    }
+
+    /** 直接续传：同步置排队再入队，单集与全部开始共用同一条路径、同一状态变化。 */
+    private static void directResume(Download item) {
+        Download row = Download.find(item.getId());
+        if (row == null || row.isDone()) return;
+        if (row.getStatus() != Download.DOWNLOADING) {
+            row.setStatus(Download.QUEUED);
+            row.setFailureReason(null);
+            row.save();
+        }
+        registerHeaders(row.getResolvedUrl(), parseHeaders(row.getHeadersJson()));
+        if (isDash(row)) {
+            // 只清 stopReason 时索引里没有这条下载就是空操作、永远排队；没有就重建请求。
+            if (OfflineDownloadManager.getDownload(row.getId()) == null) OfflineDownloadManager.enqueue(row);
+            else OfflineDownloadManager.resume(row.getId());
         } else {
-            FileDownloadEngine.resume(item);
+            FileDownloadEngine.resume(row);
         }
     }
 
-    private static void retryFailed(Download item) {
-        History history = TextUtils.isEmpty(item.getHistoryKey()) ? null : History.find(item.getHistoryKey());
-        if (history != null && !TextUtils.isEmpty(item.getEpisodeUrl())) {
-            String flagName = !TextUtils.isEmpty(item.getFlagName()) ? item.getFlagName() : history.getVodFlag();
-            Episode episode = Episode.create(item.getEpisodeName(), item.getEpisodeUrl());
-            // 解析完成前状态保持 FAILED（下载页可见），入队成功后自动变排队中；
-            // 解析队列忙时本批排队等候，不再丢弃。
-            boolean started = BatchDownloadResolver.start(App.get(), history, history.getSiteKey(), flagName, Collections.singletonList(episode), (added, failed) -> {
-                if (failed > 0) Notify.show(R.string.download_retry_fail);
-            });
-            if (started) {
+    /**
+     * 失败/占位集重新解析：按 historyKey+线路分组，一组一个解析批次、组内保持传入集序。
+     * 解析队列受理时即把状态置排队（见 BatchDownloadResolver.prepare），界面立刻有反应；
+     * 历史已删时有旧直链就用旧直链直接入队，没有直链才保持失败并写明原因。
+     */
+    private static void retryGrouped(List<Download> items, boolean notify) {
+        Map<String, List<Download>> groups = new LinkedHashMap<>();
+        for (Download item : items) {
+            String key = (item.getHistoryKey() == null ? "" : item.getHistoryKey())
+                    + "|" + (item.getFlagName() == null ? "" : item.getFlagName());
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(item);
+        }
+        for (List<Download> group : groups.values()) {
+            Download first = group.get(0);
+            History history = TextUtils.isEmpty(first.getHistoryKey()) ? null : History.find(first.getHistoryKey());
+            if (history == null) {
+                for (Download item : group) fallbackResume(item, notify);
+                continue;
+            }
+            String flagName = !TextUtils.isEmpty(first.getFlagName()) ? first.getFlagName() : history.getVodFlag();
+            List<Episode> episodes = new ArrayList<>();
+            for (Download item : group) {
+                if (!TextUtils.isEmpty(item.getEpisodeUrl())) {
+                    episodes.add(Episode.create(item.getEpisodeName(), item.getEpisodeUrl()));
+                } else {
+                    fallbackResume(item, notify);
+                }
+            }
+            if (episodes.isEmpty()) continue;
+            boolean started = BatchDownloadResolver.start(App.get(), history, history.getSiteKey(), flagName, episodes,
+                    notify ? (added, failed) -> {
+                        if (failed > 0) Notify.show(R.string.download_retry_fail);
+                    } : null);
+            if (!started) {
+                for (Download item : group) fallbackResume(item, notify);
+            } else if (notify) {
                 Notify.show(R.string.download_retry_resolving);
-                return;
             }
         }
-        if (TextUtils.isEmpty(item.getResolvedUrl())) {
-            // 没有直链又没法重新解析（历史已删）：保持失败并写明原因，不要假装排队。
-            item.setStatus(Download.FAILED);
-            item.setFailureReason("解析失败");
-            item.save();
-            Notify.show(R.string.download_retry_fail);
+    }
+
+    private static void fallbackResume(Download item, boolean notify) {
+        Download row = Download.find(item.getId());
+        if (row == null) return;
+        if (TextUtils.isEmpty(row.getResolvedUrl())) {
+            row.setStatus(Download.FAILED);
+            row.setFailureReason("解析失败");
+            row.save();
+            if (notify) Notify.show(R.string.download_retry_fail);
             return;
         }
-        item.setStatus(Download.QUEUED);
-        item.setFailureReason(null);
-        item.setCreateTime(System.currentTimeMillis());
-        item.save(); // 同步落库：异步保存时引擎线程可能先查不到记录而丢弃任务，状态永远排队
-        DownloadRecovery.writeMetaAsync(item.getId());
-        registerHeaders(item.getResolvedUrl(), parseHeaders(item.getHeadersJson()));
-        if (isDash(item)) OfflineDownloadManager.enqueue(item);
-        else FileDownloadEngine.enqueue(item);
+        directResume(row);
     }
 
     /**
@@ -769,7 +867,7 @@ public final class DownloadCenter {
                         row.setFailureReason(reason + "，重新解析失败");
                         row.save();
                     }
-                });
+                }, true);
         if (!started) {
             Download row = Download.find(downloadId);
             if (row != null && row.isFailed()) {
@@ -1036,6 +1134,14 @@ public final class DownloadCenter {
                         && !download.request.uri.toString().equals(item.getResolvedUrl())) return;
                 // 本地文件引擎正在下的条目状态以引擎写 Room 为准，Media3 残留记录不要覆盖。
                 if (FileDownloadEngine.isActive(id)) return;
+                // 非 DASH 以 Room/文件引擎为准，旧 Media3 残留状态不能把暂停/排队打回失败等。
+                if (!isDash(item)) return;
+                // 用户暂停意图优先：service 还没应用 stopReason 时的回调不能把暂停顶回排队/下载中。
+                if (item.isPaused()
+                        && download.state != androidx.media3.exoplayer.offline.Download.STATE_COMPLETED) return;
+                // 已进重新解析队列（状态已置排队）时旧请求的失败回调不能再打回失败。
+                if (BatchDownloadResolver.isPending(id)
+                        && download.state == androidx.media3.exoplayer.offline.Download.STATE_FAILED) return;
                 item.setDownloadedBytes(download.getBytesDownloaded());
                 item.setTotalBytes(download.contentLength);
                 switch (download.state) {
@@ -1064,6 +1170,13 @@ public final class DownloadCenter {
                         return;
                 }
                 item.save();
+                // DASH 排队久了清单/分片地址过期同样自动重新解析（计数与文件引擎共用上限），
+                // 不让排队等待的集直接进错误页等手动重试。
+                if (download.state == androidx.media3.exoplayer.offline.Download.STATE_FAILED
+                        && !FileDownloadEngine.isPaused(id)
+                        && FileDownloadEngine.claimAutoReResolve(id)) {
+                    autoReResolve(id, shortReason(finalException));
+                }
             });
         }
 

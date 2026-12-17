@@ -14,7 +14,9 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -26,8 +28,10 @@ import android.widget.TextView;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.ui.custom.CustomNestedScrollView;
 import com.fongmi.android.tv.utils.Notify;
 import com.github.catvod.utils.Prefers;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -323,7 +327,6 @@ public final class MusicSheets {
         List<MusicTrack> queue = MusicPlayer.queue();
         int current = MusicPlayer.index();
         final boolean[] reversed = {Prefers.getBoolean("music_queue_reversed", false)};
-        final int[] segment = {current >= 0 ? current / 30 : 0};
 
         LinearLayout root = sheetRoot(activity);
         LinearLayout header = row(activity);
@@ -334,42 +337,42 @@ public final class MusicSheets {
         header.addView(sort);
         root.addView(header);
 
-        LinearLayout segments = row(activity);
-        segments.setPadding(0, dp(activity, 14), 0, dp(activity, 6));
-        root.addView(segments);
         LinearLayout list = column(activity);
         root.addView(list);
 
+        // 歌单面板不用通用 sheet()：普通 ScrollView + 可拖拽 BottomSheet 时，下滑手势被
+        // BottomSheetBehavior 的拖拽拦截（收起/关闭面板），列表只能上滑看后面、滑不回前面；
+        // 且通用 sheet 不限高，内容比屏幕高时滚动范围也不确定。这里改用有界高度的
+        // NestedScrollView 承载全量列表，并锁定面板拖拽，让上下手势都只滚动列表本身，
+        // 关闭走点面板外 / 返回键。全量渲染（不再 30 首分页）才能连续双向滚动到任意一首。
+        CustomNestedScrollView scroll = new CustomNestedScrollView(activity);
+        scroll.setBackgroundResource(R.drawable.shape_music_sheet_bg);
+        scroll.setFillViewport(true);
+        scroll.setMaxHeight(activity.getResources().getDisplayMetrics().heightPixels * 72 / 100);
+        scroll.addView(root);
+
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
+        final View[] activeItem = new View[1];
         Runnable render = new Runnable() {
             @Override
             public void run() {
                 sort.setText(reversed[0] ? "↓ 倒序" : "↑ 正序");
-                segments.removeAllViews();
-                int pages = Math.max(1, (queue.size() + 29) / 30);
-                for (int page = 0; page < pages; page++) {
-                    int start = page * 30 + 1;
-                    int end = Math.min(queue.size(), (page + 1) * 30);
-                    final int target = page;
-                    segments.addView(chip(activity, start + "-" + end, page == segment[0], view -> {
-                        segment[0] = target;
-                        run();
-                    }));
-                }
                 list.removeAllViews();
+                activeItem[0] = null;
                 if (queue.isEmpty()) {
                     list.addView(text(activity, "播放列表为空", SUB, 15, false));
                     return;
                 }
-                int from = segment[0] * 30;
-                int to = Math.min(queue.size(), from + 30);
-                for (int i = from; i < to; i++) {
+                for (int i = 0; i < queue.size(); i++) {
                     int index = reversed[0] ? queue.size() - 1 - i : i;
                     MusicTrack track = queue.get(index);
                     boolean active = index == current;
                     LinearLayout item = row(activity);
                     item.setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12));
-                    if (active) item.setBackground(rounded(PURPLE_BG, 12, activity));
+                    if (active) {
+                        item.setBackground(rounded(PURPLE_BG, 12, activity));
+                        activeItem[0] = item;
+                    }
                     TextView number = text(activity, String.valueOf(index + 1), active ? PURPLE : SUB, 15, active);
                     number.setGravity(Gravity.CENTER);
                     number.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 36), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -405,9 +408,38 @@ public final class MusicSheets {
             reversed[0] = !reversed[0];
             Prefers.put("music_queue_reversed", reversed[0]);
             render.run();
+            scrollQueueToCurrent(scroll, list, activeItem);
         });
         render.run();
-        holder[0] = sheet(activity, root);
+
+        BottomSheetDialog dialog = new BottomSheetDialog(activity);
+        dialog.setContentView(scroll);
+        dialog.setOnShowListener(d -> {
+            FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (sheet == null) return;
+            BottomSheetBehavior<FrameLayout> behavior = BottomSheetBehavior.from(sheet);
+            behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+            behavior.setSkipCollapsed(true);
+            behavior.setDraggable(false);
+        });
+        holder[0] = dialog;
+        dialog.show();
+        scrollQueueToCurrent(scroll, list, activeItem);
+    }
+
+    /** 打开歌单（或切换正/倒序）后定位到当前播放行：等首帧布局完成再滚，避免 getTop() 还是 0。 */
+    private static void scrollQueueToCurrent(CustomNestedScrollView scroll, LinearLayout list, View[] activeItem) {
+        if (activeItem[0] == null) return;
+        scroll.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                scroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                View item = activeItem[0];
+                if (item == null) return;
+                int target = list.getTop() + item.getTop() - scroll.getHeight() / 3;
+                scroll.scrollTo(0, Math.max(0, target));
+            }
+        });
     }
 
     // ---------- 定时关闭 sheet ----------

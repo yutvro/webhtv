@@ -19,11 +19,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,7 +66,9 @@ import okhttp3.ResponseBody;
 public final class FileDownloadEngine {
 
     private static final Object LOCK = new Object();
-    private static final Deque<String> QUEUE = new ArrayDeque<>();
+    private static final Deque<String> QUEUE = new LinkedList<>();
+    /** 自动重新解析后优先入队的集（原已在队首/下载中，换新直链后不能排到队尾等过期）。 */
+    private static final Set<String> PRIORITY = new HashSet<>();
     private static final Set<String> ACTIVE = new HashSet<>();
     private static final Map<String, TaskState> STATES = new ConcurrentHashMap<>();
     /** HLS 分片进度登记（id -> {已下分片, 总分片}），下载列表显示「第N个，共M个」用；暂停保留，删除清除。 */
@@ -86,6 +88,10 @@ public final class FileDownloadEngine {
     /** 整集直链失效时自动重新解析的上限（内存计数，防死循环；手动继续/重新批量时清零）。 */
     private static final int MAX_AUTO_RERESOLVE = 2;
     private static final Map<String, Integer> AUTO_RERESOLVE_COUNTS = new ConcurrentHashMap<>();
+    /** 整集瞬时错误（超时/5xx/限流）自动重试计数与退避；状态保持排队，不直接判失败。 */
+    private static final int MAX_TRANSIENT_RETRIES = 3;
+    private static final long[] TRANSIENT_RETRY_DELAY_MS = {30_000, 60_000, 120_000};
+    private static final Map<String, Integer> TRANSIENT_RETRY_COUNTS = new ConcurrentHashMap<>();
     /**
      * 看门狗：下载中约 50 秒没有有效进展（累计收到 64KB 或完成一个分片）就取消当前连接走重试路径。
      * 只看“有没有字节”不够：服务器涓流发包时读超时永远不触发、速度显示 0.00B/s 却一直挂下载中。
@@ -174,12 +180,17 @@ public final class FileDownloadEngine {
 
     // ------------------------- 对外控制 -------------------------
 
-    /** 入队（已在队列/下载中则忽略）。状态由调用方先置 QUEUED 写 Room。 */
+    /** 入队（已在队列/下载中则不重复排，但仍 pump 一次防调度停滞）。状态由调用方先置 QUEUED 写 Room。 */
     public static void enqueue(Download item) {
-        enqueue(item, 0);
+        enqueue(item, false);
     }
 
-    private static void enqueue(Download item, int attempt) {
+    /** priority=true 用于自动重新解析换新直链：插到普通排队任务之前，紧跟已优先的任务。 */
+    public static void enqueue(Download item, boolean priority) {
+        enqueue(item, 0, priority);
+    }
+
+    private static void enqueue(Download item, int attempt, boolean priority) {
         if (item == null || TextUtils.isEmpty(item.getId())) return;
         // 同一集正在删除（文件异步删）时用户立刻重新下载：不能现在入队，
         // 否则删除线程会把新任务取消并删掉新文件。等墓碑摘掉再入队（最多等约 20 秒）。
@@ -189,7 +200,7 @@ public final class FileDownloadEngine {
             SCHEDULER.schedule(() -> {
                 Download row = Download.find(id);
                 if (row != null && row.isActive() && !TextUtils.isEmpty(row.getResolvedUrl()) && !isPaused(id)) {
-                    enqueue(row, attempt + 1);
+                    enqueue(row, attempt + 1, priority);
                 }
             }, 500, TimeUnit.MILLISECONDS);
             return;
@@ -201,10 +212,43 @@ public final class FileDownloadEngine {
             TaskState state = STATES.computeIfAbsent(item.getId(), id -> new TaskState());
             state.paused = false;
             state.cancelled = false;
-            if (ACTIVE.contains(item.getId()) || QUEUE.contains(item.getId())) return;
-            QUEUE.offer(item.getId());
+            if (!ACTIVE.contains(item.getId())) {
+                if (QUEUE.contains(item.getId())) {
+                    // 已排队时点全部开始/单集开始不重复排；优先任务把位置提前到普通队列之前。
+                    if (priority && !PRIORITY.contains(item.getId())) {
+                        QUEUE.remove(item.getId());
+                        insertPriorityLocked(item.getId());
+                    }
+                } else if (priority) {
+                    insertPriorityLocked(item.getId());
+                } else {
+                    QUEUE.offer(item.getId());
+                }
+            }
         }
         ensureWatchdog();
+        pump();
+    }
+
+    private static void insertPriorityLocked(String downloadId) {
+        PRIORITY.add(downloadId);
+        int index = 0;
+        for (String queued : QUEUE) {
+            if (!PRIORITY.contains(queued)) break;
+            index++;
+        }
+        ((LinkedList<String>) QUEUE).add(index, downloadId);
+    }
+
+    /** 引擎里排队+下载中的集数（解析队列据此只提前解析有限集数，防直链排队过期）。 */
+    static int pendingCount() {
+        synchronized (LOCK) {
+            return ACTIVE.size() + QUEUE.size();
+        }
+    }
+
+    /** 并发设置变更后立刻 pump，调大并发不用等当前任务结束才生效。 */
+    public static void onMaxConcurrentChanged() {
         pump();
     }
 
@@ -216,6 +260,7 @@ public final class FileDownloadEngine {
         cancelAllCalls(state);
         synchronized (LOCK) {
             QUEUE.remove(downloadId);
+            PRIORITY.remove(downloadId);
         }
         updateRoom(downloadId, item -> {
             if (item.isActive()) item.setStatus(Download.PAUSED);
@@ -226,11 +271,16 @@ public final class FileDownloadEngine {
     /** 继续：清暂停标记重新入队，从断点续传。 */
     public static void resume(Download item) {
         if (item == null) return;
-        updateRoom(item.getId(), row -> {
-            row.setStatus(Download.QUEUED);
-            row.setFailureReason(null);
+        Download fresh = Download.find(item.getId());
+        Download target = fresh != null ? fresh : item;
+        if (target.isDone()) return;
+        updateRoom(target.getId(), row -> {
+            if (!row.isDone()) {
+                row.setStatus(Download.QUEUED);
+                row.setFailureReason(null);
+            }
         });
-        enqueue(item);
+        enqueue(target);
     }
 
     /** 取消并删除本地文件（目录/单文件），Room 记录由调用方删。容错：文件不存在不报错。 */
@@ -255,6 +305,7 @@ public final class FileDownloadEngine {
         cancelAllCalls(state);
         synchronized (LOCK) {
             QUEUE.remove(downloadId);
+            PRIORITY.remove(downloadId);
         }
         // 等工作线程退出再删文件，避免边写边删；最多等 3 秒，超时也继续删（残留由下次删除清）。
         long deadline = SystemClock.uptimeMillis() + 3000;
@@ -287,6 +338,7 @@ public final class FileDownloadEngine {
         TaskState current = STATES.get(downloadId);
         if (recreated == null || current == null || !current.paused) STATES.remove(downloadId);
         AUTO_RERESOLVE_COUNTS.remove(downloadId);
+        TRANSIENT_RETRY_COUNTS.remove(downloadId);
         DownloadRecovery.unmarkDeleting(downloadId);
         if (recreated != null) DownloadRecovery.writeMetaAsync(downloadId);
         FileDownloadService.refresh(App.get());
@@ -332,7 +384,18 @@ public final class FileDownloadEngine {
 
     /** 手动继续/重新批量下载时清零自动重新解析计数，重新给足自动恢复机会。 */
     public static void clearAutoRetry(String downloadId) {
-        if (downloadId != null) AUTO_RERESOLVE_COUNTS.remove(downloadId);
+        if (downloadId != null) {
+            AUTO_RERESOLVE_COUNTS.remove(downloadId);
+            TRANSIENT_RETRY_COUNTS.remove(downloadId);
+        }
+    }
+
+    /** DASH 等非本引擎任务自动重新解析计数（与本引擎共用上限，手动继续清零）。 */
+    static boolean claimAutoReResolve(String downloadId) {
+        int count = AUTO_RERESOLVE_COUNTS.getOrDefault(downloadId, 0);
+        if (count >= MAX_AUTO_RERESOLVE) return false;
+        AUTO_RERESOLVE_COUNTS.put(downloadId, count + 1);
+        return true;
     }
 
     /** 取消本集全部在途连接（暂停/删除/同集首个分片失败时）。 */
@@ -431,6 +494,7 @@ public final class FileDownloadEngine {
                     break;
                 }
                 String id = QUEUE.poll();
+                PRIORITY.remove(id);
                 ACTIVE.add(id);
                 toStart.add(id);
             }
@@ -470,6 +534,9 @@ public final class FileDownloadEngine {
         TaskState state = STATES.computeIfAbsent(downloadId, id -> new TaskState());
         boolean autoRetry = false;
         String autoReason = null;
+        long transientRetryDelayMs = 0;
+        long startBytes = -1;
+        int startPercent = -1;
         try {
             Download item = Download.find(downloadId);
             // 记录刚入队时可能还没落库，稍等重试，别直接丢弃任务（否则永远等待下载）。
@@ -484,9 +551,13 @@ public final class FileDownloadEngine {
                 updateRoom(downloadId, row -> row.setStatus(Download.PAUSED));
                 return;
             }
+            startBytes = item.getDownloadedBytes();
+            startPercent = item.getPercent();
             updateRoom(downloadId, row -> {
-                row.setStatus(Download.DOWNLOADING);
-                row.setFailureReason(null);
+                if (!row.isDone() && !row.isPaused()) {
+                    row.setStatus(Download.DOWNLOADING);
+                    row.setFailureReason(null);
+                }
             });
             FileDownloadService.refresh(App.get());
             if (DownloadEligibility.isHls(item.getResolvedUrl(), item.getMimeType())) {
@@ -495,15 +566,16 @@ public final class FileDownloadEngine {
                 downloadProgressive(item, state);
             }
             AUTO_RERESOLVE_COUNTS.remove(downloadId);
+            TRANSIENT_RETRY_COUNTS.remove(downloadId);
         } catch (StoppedException e) {
             if (e.wifiWait && !state.cancelled && !state.paused) {
                 // 仅 WiFi 且不在 WiFi：回排队，15 秒后自动重试（连上 WiFi 即续传）。
                 updateRoom(downloadId, row -> {
-                    if (!row.isDone()) row.setStatus(Download.QUEUED);
+                    if (!row.isDone() && !row.isPaused()) row.setStatus(Download.QUEUED);
                 });
                 SCHEDULER.schedule(() -> {
                     Download row = Download.find(downloadId);
-                    if (row != null && row.isActive()) enqueue(row);
+                    if (row != null && row.isActive() && !isPaused(downloadId)) enqueue(row);
                 }, 15, TimeUnit.SECONDS);
             } else if (e.paused && !state.cancelled && !state.paused) {
                 // 暂停后立刻点了继续、旧 worker 还没退出：不能误置 PAUSED 卡住，稍后重新入队续传。
@@ -526,8 +598,29 @@ public final class FileDownloadEngine {
             } else {
                 android.util.Log.w("FileDownloadEngine", "download failed: " + downloadId, e);
                 String reason = shortReason(e);
+                // 本轮有实际进展（新分片/字节落盘）说明链路可用，计数清零：
+                // 长剧分片地址中途过期多次、每次都推进一截时不能累计到上限判死。
+                Download current = Download.find(downloadId);
+                boolean progressed = current != null && ((startBytes >= 0
+                        && current.getDownloadedBytes() > startBytes + MEANINGFUL_BYTES)
+                        || (startPercent >= 0 && current.getPercent() > startPercent));
+                if (progressed) {
+                    AUTO_RERESOLVE_COUNTS.remove(downloadId);
+                    TRANSIENT_RETRY_COUNTS.remove(downloadId);
+                }
                 int autoCount = AUTO_RERESOLVE_COUNTS.getOrDefault(downloadId, 0);
-                if (isReResolvable(e) && autoCount < MAX_AUTO_RERESOLVE) {
+                int transientCount = TRANSIENT_RETRY_COUNTS.getOrDefault(downloadId, 0);
+                if (!isReResolvable(e) && isTransient(e) && transientCount < MAX_TRANSIENT_RETRIES) {
+                    // 超时/5xx/限流等瞬时错误：保持排队退避自动重试，不进错误页；
+                    // 排队等来的集不能因为一时网络抖动就失败。重试仍失败才判 FAILED。
+                    TRANSIENT_RETRY_COUNTS.put(downloadId, transientCount + 1);
+                    transientRetryDelayMs = TRANSIENT_RETRY_DELAY_MS[Math.min(transientCount, TRANSIENT_RETRY_DELAY_MS.length - 1)];
+                    updateRoom(downloadId, row -> {
+                        if (row.isDone() || row.isPaused()) return;
+                        row.setStatus(Download.QUEUED);
+                        row.setFailureReason(reason + "，等待自动重试");
+                    });
+                } else if (isReResolvable(e) && autoCount < MAX_AUTO_RERESOLVE) {
                     // 签名直链/分片地址排队久了过期（403/404/410）或清单失效：
                     // 自动重新解析直链再入队续下已下分片，不用等用户手动点继续。
                     // 先标 FAILED（解析队列据此接管），真正触发放在 finally 移除
@@ -556,6 +649,13 @@ public final class FileDownloadEngine {
             }
             FileDownloadService.refresh(App.get());
             pump();
+            if (transientRetryDelayMs > 0) {
+                SCHEDULER.schedule(() -> {
+                    if (state.cancelled || state.paused) return;
+                    Download row = Download.find(downloadId);
+                    if (row != null && row.isActive() && !isPaused(downloadId)) enqueue(row);
+                }, transientRetryDelayMs, TimeUnit.MILLISECONDS);
+            }
             if (autoRetry) {
                 String reason = autoReason;
                 SCHEDULER.schedule(() -> {
@@ -572,10 +672,25 @@ public final class FileDownloadEngine {
         if (e instanceof StallException) return true;
         if (e instanceof HttpException) {
             int code = ((HttpException) e).code;
-            return code == 401 || code == 403 || code == 404 || code == 410;
+            // 签名直链/分片过期各源返回码不一（400/401/403/404/405/409/410/416/451），
+            // 都应换新直链而不是原地址判死；429/5xx 是瞬时错误走退避重试。
+            return code == 400 || code == 401 || code == 403 || code == 404 || code == 405
+                    || code == 409 || code == 410 || code == 416 || code == 451;
         }
         String message = e == null ? null : e.getMessage();
-        return message != null && message.contains("播放列表");
+        return message != null && (message.contains("播放列表") || message.contains("服务器没有返回内容"));
+    }
+
+    /** 瞬时错误：退避后原地址重试有机会；本地落盘错误重试无用，直接判失败写明原因。 */
+    private static boolean isTransient(Exception e) {
+        if (e instanceof HttpException) {
+            int code = ((HttpException) e).code;
+            return code == 429 || code >= 500;
+        }
+        String message = e == null ? null : e.getMessage();
+        if (message != null && (message.contains("无法保存") || message.contains("无法创建")
+                || message.contains("无法生成") || message.contains("下载目录"))) return false;
+        return e instanceof IOException;
     }
 
     // ------------------------- HLS -------------------------
@@ -1320,7 +1435,8 @@ public final class FileDownloadEngine {
             }
             long snapshotBytes = bytes;
             updateRoom(downloadId, row -> {
-                if (row.isDone()) return;
+                // 暂停/失败后在途分片的进度回调不能把状态顶回下载中。
+                if (row.isDone() || row.isPaused() || row.isFailed()) return;
                 row.setStatus(Download.DOWNLOADING);
                 row.setDownloadedBytes(snapshotBytes);
                 if (total > 0) row.setTotalBytes(total);
