@@ -1261,8 +1261,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
      * 记录不存在或未下载完成时退回正常详情加载。
      *
      * <p>同剧所有已下载完成的集都拼进选集列表（按集数排序），选中用户点的那集：
-     * 播完 checkNext 自动下一集、手动切集也走 getPlayer → tryPlayOffline 命中缓存。
-     * Episode 的 url 必须用 Download 记录里的 episodeUrl 原值，tryPlayOffline 靠
+     * 播完 checkNext 自动下一集、手动切集也走 getPlayer → resolveOfflineDownload 命中缓存。
+     * Episode 的 url 必须用 Download 记录里的 episodeUrl 原值，resolveOfflineDownload 靠
      * historyKey + episodeUrl 匹配已下载记录。</p>
      */
     private void playOfflineDownload(String downloadId) {
@@ -1443,9 +1443,14 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         clearLyrics();
         clearKaraokeState();
         if (shouldUseImmersiveAudio()) setAudioStageVisible(true);
-        if (!tryPlayOffline(flag, episode)) mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
-        mBinding.control.title.setSelected(true);
+        // 必须先 updateHistory 再启动离线播放：离线 setPlayer 是同步的，
+        // onPrepare->setPosition 在 setPlayer 内就 seek，此时 mHistory 必须是本集位置，
+        // 否则会 seek 到上一集/上一部剧的 History 单槽位置并回写污染本集记忆。
+        Download offline = resolveOfflineDownload(flag, episode);
         updateHistory(episode);
+        if (offline != null) startOfflineDownload(offline, flag);
+        else mViewModel.playerContent(getKey(), playFlag, episode.getUrl());
+        mBinding.control.title.setSelected(true);
         showProgress();
     }
 
@@ -1454,8 +1459,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
      * 与在线共用同一条 History 进度（onPrepare 的 setPosition 里按 History 续播）。
      * @return 已走离线返回 true，调用方不再发在线请求；未下载返回 false，走原有流程。
      */
-    private boolean tryPlayOffline(Flag flag, Episode episode) {
-        if (flag == null || episode == null) return false;
+    private Download resolveOfflineDownload(Flag flag, Episode episode) {
+        if (flag == null || episode == null) return null;
         // 跨线路/换源/集名写法不同（第01集/第1集/01）也匹配已下载集，防误匹配见
         // DownloadCenter.findDoneForEpisode。切集前先把上一集位置存回它自己的记录。
         String vodName = mHistory != null && !TextUtils.isEmpty(mHistory.getVodName()) ? mHistory.getVodName() : getName();
@@ -1464,13 +1469,13 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
                 mOfflineDownload == null ? null : mOfflineDownload.getId());
         saveOfflinePosition();
         mOfflineDownload = download;
-        if (download == null) {
-            mOfflineStartedId = null;
-            return false;
-        }
-        setPlayer(offlineResult(download, flag));
+        if (download == null) mOfflineStartedId = null;
+        return download;
+    }
+
+    private void startOfflineDownload(Download download, Flag flag) {
         mOfflineStartedId = download.getId();
-        return true;
+        setPlayer(offlineResult(download, flag));
     }
 
     /** 把当前播放位置存回正在播的已下载集（每集独立记忆，不共用 History 单槽）。 */
@@ -6171,8 +6176,24 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
             mHistory.resetPlaybackPosition();
             syncHistory();
         }
+        // 已下载集以每集独立记忆为准，不读 History 单槽（防任何同步启动路径串位）；
+        // 无每集记录时仅当 History 记的确实是这一集才迁移旧位置，否则从头播。
+        long resume = mHistory.getPosition();
+        long resumeDuration = mHistory.getDuration();
+        if (mOfflineDownload != null) {
+            long saved = DownloadPositions.getPosition(mOfflineDownload.getId());
+            if (saved != C.TIME_UNSET) {
+                resume = saved;
+                resumeDuration = DownloadPositions.getDuration(mOfflineDownload.getId());
+            } else if (!DownloadCenter.sameEpisodeName(mHistory.getVodRemarks(), mOfflineDownload.getEpisodeName())) {
+                resume = C.TIME_UNSET;
+                resumeDuration = C.TIME_UNSET;
+            }
+            SpiderDebug.log("video-flow", "offline resume id=%s episode=%s saved=%d history=%d use=%d",
+                    mOfflineDownload.getId(), mOfflineDownload.getEpisodeName(), saved, mHistory.getPosition(), resume);
+        }
         // 续播位置归一化：<5 秒、剩 <10 秒、≥95%、超出时长 → 从头播。
-        long position = Math.max(mHistory.getOpening(), ResumePolicy.normalizeResume(mHistory.getPosition(), mHistory.getDuration()));
+        long position = Math.max(mHistory.getOpening(), ResumePolicy.normalizeResume(resume, resumeDuration));
         if (position > 0) player().seekTo(position);
     }
 
