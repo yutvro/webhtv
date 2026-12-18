@@ -26,6 +26,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
 import com.fongmi.android.tv.music.LxHost;
 import com.fongmi.android.tv.music.MusicDownloads;
+import com.fongmi.android.tv.music.MusicLyrics;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicT4;
@@ -1089,11 +1090,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.lyricLine.setText("");
         lyricAdapter.setItems(null);
         if (lyricsVisible) toggleLyricsVisibilityOnly();
-        // T4 站点歌曲没有歌词接口，直接显示暂无歌词，不报错。
-        if (track.isT4()) return;
+        // T4/本地歌曲站源无歌词字段，按歌名+歌手去公开接口匹配并缓存。
         Task.execute(() -> {
             try {
-                List<MusicLyric> lyrics = MusicPlatforms.api(track.source).lyrics(track.id);
+                List<MusicLyric> lyrics = track.isT4() || track.isLocal()
+                        ? MusicLyrics.load(track)
+                        : MusicPlatforms.api(track.source).lyrics(track.id);
                 App.post(() -> {
                     if (!track.id.equals(lyricTrackId)) return;
                     lyricItems = lyrics;
