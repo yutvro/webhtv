@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 全屏封面时歌词/底部浅色半透明面板，保证深字可读 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="24dp" />
+    <solid android:color="#B8FFF6EC" />
+    <stroke android:width="1dp" android:color="#66FFFFFF" />
+</shape>

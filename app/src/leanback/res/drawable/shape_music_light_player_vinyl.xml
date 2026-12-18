@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 大黑胶：白边 + 黑盘 + 纹路圈（无中心圆点，中心由封面/占位覆盖） -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval"><solid android:color="#FFFFFF" /></shape>
+    </item>
+    <item android:bottom="5dp" android:left="5dp" android:right="5dp" android:top="5dp">
+        <shape android:shape="oval"><solid android:color="#141519" /></shape>
+    </item>
+    <item android:bottom="22dp" android:left="22dp" android:right="22dp" android:top="22dp">
+        <shape android:shape="oval"><stroke android:width="1dp" android:color="#33353D" /></shape>
+    </item>
+    <item android:bottom="42dp" android:left="42dp" android:right="42dp" android:top="42dp">
+        <shape android:shape="oval"><stroke android:width="1dp" android:color="#2A2C33" /></shape>
+    </item>
+    <item android:bottom="62dp" android:left="62dp" android:right="62dp" android:top="62dp">
+        <shape android:shape="oval"><stroke android:width="1dp" android:color="#33353D" /></shape>
+    </item>
+</layer-list>

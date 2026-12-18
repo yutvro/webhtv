@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 播放键加载转圈：白色圆环缺口旋转，避免默认 ProgressBar 只剩小白点 -->
+<animated-rotate xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/shape_music_loading_ring"
+    android:pivotX="50%"
+    android:pivotY="50%" />

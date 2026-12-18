@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 音乐药丸/页签焦点高亮：蓝色描边（foreground，不改布局尺寸） -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/shape_music_focused_pill" android:state_focused="true" />
+</selector>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 音乐播放页焦点高亮：作 foreground 叠在按钮/列表项上，不改原背景（黑圆播放键、音质描边等保留）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="18dp" />
+            <solid android:color="#330A84FF" />
+            <stroke
+                android:width="3dp"
+                android:color="#0A84FF" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="18dp" />
+            <solid android:color="#1F0A84FF" />
+            <stroke
+                android:width="3dp"
+                android:color="#0A84FF" />
+        </shape>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

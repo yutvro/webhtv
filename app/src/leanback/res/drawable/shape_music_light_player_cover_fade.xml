@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 全屏封面浅色罩：顶部/底部粉桃半透明，保证深色文字可读 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="270" android:startColor="#59F8D3BF" android:centerColor="#1AF8D3BF" android:endColor="#B3F6CDB4" android:type="linear" />
+</shape>

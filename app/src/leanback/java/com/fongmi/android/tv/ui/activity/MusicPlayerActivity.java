@@ -1,0 +1,1295 @@
+package com.fongmi.android.tv.ui.activity;
+
+import android.animation.ObjectAnimator;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.viewbinding.ViewBinding;
+
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.databinding.ActivityMusicPlayerBinding;
+import com.fongmi.android.tv.music.LxHost;
+import com.fongmi.android.tv.music.MusicDownloads;
+import com.fongmi.android.tv.music.MusicFavorites;
+import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.MusicT4;
+import com.fongmi.android.tv.music.api.MusicPlatforms;
+import com.fongmi.android.tv.music.bean.MusicLyric;
+import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.ui.adapter.MusicLyricAdapter;
+import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
+import com.fongmi.android.tv.utils.ImgUtil;
+import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.Task;
+import com.github.catvod.net.OkHttp;
+import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Prefers;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.List;
+import java.util.Locale;
+
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/** TV 浅色流光播放页（leanback 独立副本）：粉桃渐变底，左大黑胶+唱片下歌名歌手，
+ * 右大字歌词+音质/歌单白胶囊，底部进度+黑圆播放键+6 白胶囊功能按钮，蓝圈焦点；
+ * 黑胶/唱机/全屏封面三样式（封面时右/底浅色面板保深字可读），无倍速无专业音效；
+ * 遥控器焦点/媒体键见 dispatchKeyEvent。 */
+public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Listener {
+
+    // v2：默认黑胶浅粉（羊壳默认），旧键存的全屏封面不再沿用；之后记住用户选择。
+    private static final String KEY_STYLE = "music_player_style_v2";
+    private static final int STYLE_VINYL = 0;
+    private static final int STYLE_TURNTABLE = 1;
+    private static final int STYLE_COVER = 2;
+    private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
+    private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
+    // 浅色流光配色：深字/灰字/蓝焦点与选中/收藏红。
+    private static final int INK = Color.parseColor("#1B1D22");
+    private static final int SUB = Color.parseColor("#7C7F8C");
+    private static final int ACCENT = Color.parseColor("#0A84FF");
+    private static final int FAVORITE_RED = Color.parseColor("#E5484D");
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private ActivityMusicPlayerBinding binding;
+    private MusicLyricAdapter lyricAdapter;
+    private ObjectAnimator rotation;
+    // 右侧大字歌词默认显示；歌词按钮切换为单行歌词，唱片始终在左。
+    private boolean lyricsVisible = true;
+    private boolean seeking;
+    private Boolean tonearmDown;
+    private boolean downloading;
+    private String downloadStateKey = "";
+    private boolean currentDownloaded;
+    private int style;
+    private String loadedTrackId = "";
+    private String skipHandledTrackId = "";
+    private String outroHandledTrackId = "";
+    private String retriedTrackId = "";
+    private String failHandledTrackId = "";
+    private int consecutiveFailures;
+    private boolean failStopToastShown;
+    private String lyricTrackId = "";
+    private List<MusicLyric> lyricItems;
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            refreshProgress();
+            refreshTimerLabel();
+            handler.postDelayed(this, 300);
+        }
+    };
+
+    @Override
+    protected ViewBinding getBinding() {
+        return binding = ActivityMusicPlayerBinding.inflate(getLayoutInflater());
+    }
+
+    @Override
+    protected boolean customWall() {
+        return false;
+    }
+
+    /** mm:ss（原手机版在 MusicTrackAdapter，TV 副本不依赖该 adapter，内联同实现）。 */
+    private static String formatTime(long durationMs) {
+        long seconds = Math.max(0, durationMs / 1000);
+        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+    }
+
+    @Override
+    protected void initView(Bundle savedInstanceState) {
+        lyricAdapter = new MusicLyricAdapter();
+        binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
+        binding.lyrics.setAdapter(lyricAdapter);
+        lyricAdapter.refreshStyle();
+        rotation = ObjectAnimator.ofFloat(binding.disc, View.ROTATION, 0f, 360f);
+        rotation.setDuration(24000);
+        rotation.setInterpolator(new LinearInterpolator());
+        rotation.setRepeatCount(ObjectAnimator.INFINITE);
+        style = Prefers.getInt(KEY_STYLE, STYLE_VINYL);
+        // 舞台高度自适应：唱片按可用宽高取 min(400dp, 可用) 等比缩小，完整圆形不裁切。
+        binding.stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            if (r - l != orr - ol || b - t != ob - ot) layoutStage();
+        });
+        applyStyle();
+        refreshQuality();
+        MusicPlayer.addListener(this);
+        refresh();
+        // TV 初始焦点落在播放键，OK 即播放/暂停。
+        binding.play.post(() -> binding.play.requestFocus());
+    }
+
+    @Override
+    protected void initEvent() {
+        binding.close.setOnClickListener(view -> finish());
+        binding.styleSwitch.setOnClickListener(view -> {
+            // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换，不显示样式字样。
+            style = (style + 1) % 3;
+            Prefers.put(KEY_STYLE, style);
+            applyStyle();
+        });
+        binding.stage.setOnClickListener(view -> toggleLyrics());
+        binding.turntable.setOnClickListener(view -> toggleLyrics());
+        binding.lyrics.setOnClickListener(view -> toggleLyrics());
+        binding.lyricEmpty.setOnClickListener(view -> toggleLyrics());
+        binding.favorite.setOnClickListener(view -> toggleFavorite());
+        binding.favoriteCover.setOnClickListener(view -> toggleFavorite());
+        binding.moreCover.setOnClickListener(view -> showMoreMenu());
+        binding.title.setOnLongClickListener(view -> { showMoreMenu(); return true; });
+        binding.lyricsBtn.setOnClickListener(view -> toggleLyrics());
+        binding.quality.setOnClickListener(view -> showQualityDialog());
+        binding.download.setOnClickListener(view -> downloadCurrent());
+        binding.timer.setOnClickListener(view -> MusicSheets.showTimer(this, this::refreshTimerLabel));
+        binding.skip.setOnClickListener(view -> MusicSheets.showSkip(this));
+        binding.lyricStyle.setOnClickListener(view -> MusicSheets.showLyricStyle(this, () -> {
+            lyricAdapter.refreshStyle();
+            refreshProgress();
+        }));
+        binding.play.setOnClickListener(view -> togglePlay());
+        binding.next.setOnClickListener(view -> nextTrack());
+        binding.previous.setOnClickListener(view -> previousTrack());
+        binding.mode.setOnClickListener(view -> {
+            MusicPlayer.Mode mode = MusicPlayer.cycleMode();
+            Notify.show(mode.label);
+            refreshMode();
+        });
+        binding.queue.setOnClickListener(view -> showQueue());
+        binding.seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) binding.position.setText(formatTime(MusicPlayer.durationMs() * progress / 1000));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                seeking = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                seeking = false;
+                MusicPlayer.seekTo(MusicPlayer.durationMs() * seekBar.getProgress() / 1000);
+            }
+        });
+    }
+
+    private void togglePlay() {
+        resetFailureState();
+        // 失败停住后点播放要重新解析当前歌，普通 resume 在出错状态下无反应。
+        int index = MusicPlayer.index();
+        if (!TextUtils.isEmpty(MusicPlayer.error()) && index >= 0) MusicPlayer.playAt(index);
+        else MusicPlayer.toggle();
+    }
+
+    private void nextTrack() {
+        resetFailureState();
+        MusicPlayer.next();
+    }
+
+    private void previousTrack() {
+        resetFailureState();
+        MusicPlayer.previous();
+    }
+
+    /** 快退/快进 10 秒并立即刷新进度显示（长按左右键连发即连续跳）。 */
+    private void seekBy(long deltaMs) {
+        long duration = MusicPlayer.durationMs();
+        if (duration <= 0) return;
+        long target = Math.max(0, Math.min(duration, MusicPlayer.positionMs() + deltaMs));
+        MusicPlayer.seekTo(target);
+        binding.seek.setProgress((int) Math.min(1000, target * 1000 / duration));
+        binding.position.setText(formatTime(target));
+    }
+
+    /**
+     * TV 遥控器：
+     * - OK/回车触发当前聚焦按钮（默认分发）；焦点在进度条或无焦点时 OK 播放/暂停；
+     * - 左右键：焦点在进度条/播放键时快退/快进 10 秒，其他焦点正常移焦点
+     *   （上一首/下一首经上行左右移再下达，媒体键也可直达）；
+     * - 上下键正常移焦点（显式焦点图见布局与 setupFocusGraph）；
+     * - 媒体键播放/暂停/上一首/下一首/快退/快进/停止；
+     * - 返回键不拦截：面板打开时面板先关，播放页上由 BaseActivity 退出播放页。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (binding == null) return super.dispatchKeyEvent(event);
+        int keyCode = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        View focus = getCurrentFocus();
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (focus == binding.seek || focus == binding.play) {
+                    if (down) seekBy(keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
+                    return true;
+                }
+                break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (focus == null || focus == binding.seek || !focus.isClickable()) {
+                    if (down && event.getRepeatCount() == 0) togglePlay();
+                    return true;
+                }
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+                if (down && event.getRepeatCount() == 0) togglePlay();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                if (down && !MusicPlayer.isPlaying()) togglePlay();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                if (down && MusicPlayer.isPlaying()) togglePlay();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                if (down && event.getRepeatCount() == 0) nextTrack();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                if (down && event.getRepeatCount() == 0) previousTrack();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                if (down) seekBy(10000);
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                if (down) seekBy(-10000);
+                return true;
+            default:
+                break;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /**
+     * 显式焦点图：顶行（返回/样式）-> 音质胶囊 -> 进度条 -> 底行
+     * （模式/上一首/播放/下一首/列表/6 功能胶囊）上下贯通，底行左右链式移动；
+     * 播放键与进度条左右键被快退/快进占用（dispatchKeyEvent 拦截），
+     * 上一首/下一首经模式/列表键左右到达。全屏封面时功能行隐藏，
+     * 封面歌名行收藏/更多接入，列表键右不再进功能行。
+     * 切样式后若焦点落在被隐藏的行里，救回播放键，避免焦点丢失。
+     */
+    private void setupFocusGraph(boolean cover) {
+        binding.close.setNextFocusDownId(cover ? R.id.favoriteCover : R.id.seek);
+        binding.styleSwitch.setNextFocusDownId(cover ? R.id.moreCover : R.id.quality);
+        binding.quality.setNextFocusUpId(R.id.styleSwitch);
+        binding.quality.setNextFocusDownId(cover ? R.id.favoriteCover : R.id.seek);
+        binding.favoriteCover.setNextFocusUpId(R.id.close);
+        binding.moreCover.setNextFocusUpId(R.id.styleSwitch);
+        binding.favoriteCover.setNextFocusDownId(R.id.seek);
+        binding.moreCover.setNextFocusDownId(R.id.seek);
+        binding.seek.setNextFocusUpId(cover ? R.id.favoriteCover : R.id.quality);
+        binding.seek.setNextFocusDownId(R.id.play);
+        View[] bottom = {binding.mode, binding.previous, binding.play, binding.next, binding.queue,
+                binding.favorite, binding.lyricsBtn, binding.download, binding.skip,
+                binding.lyricStyle, binding.timer};
+        for (View view : bottom) {
+            view.setNextFocusUpId(R.id.seek);
+            view.setNextFocusDownId(view.getId());
+        }
+        binding.queue.setNextFocusRightId(cover ? R.id.queue : R.id.favorite);
+        View focus = getCurrentFocus();
+        if (focus == null || !focus.isShown()) binding.play.post(() -> binding.play.requestFocus());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.post(ticker);
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(ticker);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        MusicPlayer.removeListener(this);
+        if (rotation != null) rotation.cancel();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onMusicStateChanged() {
+        refresh();
+    }
+
+    /** 三种样式共用浅色流光底与深字：黑胶（大黑盘白唱臂）/ 唱机（奶白台面+绿灯）/
+     * 全屏封面（封面铺满+浅色罩，右歌词/底部加浅色面板保深字可读）。 */
+    private void applyStyle() {
+        boolean cover = style == STYLE_COVER;
+        boolean turntable = style == STYLE_TURNTABLE;
+        binding.root.setBackgroundResource(R.drawable.shape_music_light_player_bg);
+        binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.coverFull.setVisibility(View.GONE);
+        binding.coverBg.setAlpha(1f);
+        // 封面模式歌名/歌手移到底部面板，唱片下标题隐藏。
+        binding.title.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.artist.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.status.setVisibility(cover ? View.GONE : binding.status.getVisibility());
+        binding.styleSwitch.setImageResource(cover ? R.drawable.ic_music_image : R.drawable.ic_music_disc);
+        binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.turntable.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.disc.setVisibility(View.VISIBLE);
+        if (!cover) binding.turntable.bringToFront();
+        binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
+        binding.turntableMark.setVisibility(turntable ? View.VISIBLE : View.GONE);
+        binding.lamp.setVisibility(turntable ? View.VISIBLE : View.GONE);
+        // 黑胶白弯臂；唱机粗白臂大黑唱头（整图 vector，播放落针/暂停抬起）。
+        binding.tonearmImage.setImageResource(turntable
+                ? R.drawable.ic_music_tonearm_turntable : R.drawable.ic_music_tonearm_vinyl);
+        binding.tonearmImage.setVisibility(cover ? View.GONE : View.VISIBLE);
+        // 机台在最下，唱片/占位/P/开关/唱臂依次在上。
+        binding.turntableBase.bringToFront();
+        binding.disc.bringToFront();
+        binding.coverPlaceholder.bringToFront();
+        binding.turntableMark.bringToFront();
+        binding.lamp.bringToFront();
+        binding.tonearmImage.bringToFront();
+        layoutStage();
+        // 三样式统一深字灰字（封面靠浅色罩+面板保可读，不再翻白字）。
+        binding.title.setTextColor(INK);
+        binding.artist.setTextColor(SUB);
+        binding.titleCover.setTextColor(INK);
+        binding.artistCover.setTextColor(SUB);
+        binding.lyricLine.setTextColor(INK);
+        binding.lyricEmpty.setTextColor(Color.parseColor("#8A8F9C"));
+        binding.queuePosition.setTextColor(INK);
+        binding.position.setTextColor(SUB);
+        binding.duration.setTextColor(SUB);
+        binding.close.setColorFilter(INK);
+        binding.styleSwitch.setColorFilter(INK);
+        binding.mode.setColorFilter(INK);
+        binding.previous.setColorFilter(INK);
+        binding.next.setColorFilter(INK);
+        binding.queue.setColorFilter(INK);
+        // 封面模式隐藏 6 功能胶囊，显示歌名行收藏/更多（功能经更多菜单）。
+        binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
+        binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
+        binding.quality.setVisibility(View.VISIBLE);
+        // 黑圆播放键三样式一致，白图标。
+        binding.play.setBackgroundResource(R.drawable.shape_music_light_player_play);
+        binding.play.setElevation(6 * getResources().getDisplayMetrics().density);
+        MusicTrack current = MusicPlayer.current();
+        applyFavoriteTint(current != null && MusicFavorites.isFavorite(current));
+        binding.download.setIconTint(android.content.res.ColorStateList.valueOf(INK));
+        binding.download.setTextColor(INK);
+        refreshDownloadButton(current);
+        refreshTimerLabel();
+        // 封面时右歌词列与底部加浅色半透明面板；其余样式直接落在粉桃底上。
+        int panelPad = (int) (14 * getResources().getDisplayMetrics().density);
+        binding.rightPanel.setBackgroundResource(cover ? R.drawable.shape_music_light_player_panel : 0);
+        binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_light_player_panel : 0);
+        binding.bottomPanel.setPadding(cover ? panelPad : 0, cover ? panelPad / 2 : 0,
+                cover ? panelPad : 0, cover ? panelPad / 2 : 0);
+        // 进度条已播深色、未播半透明白，thumb 白心深圈，三样式一致。
+        binding.seek.setProgressDrawable(getDrawable(R.drawable.shape_music_light_player_seek_progress));
+        binding.seek.setThumb(getDrawable(R.drawable.shape_music_light_player_seek_thumb));
+        // 音质白胶囊深字。
+        binding.quality.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        binding.quality.setTextColor(INK);
+        refreshQuality();
+        updateLyricsPanel();
+        // 切样式后唱片尺寸变了，强制按新样式几何重摆唱针（播放落下/暂停停靠）。
+        tonearmDown = null;
+        updateTonearm(MusicPlayer.isPlaying());
+        MusicTrack track = MusicPlayer.current();
+        if (cover && track != null) {
+            loadCoverWithFallback(track);
+        } else {
+            Glide.with(this).clear(binding.coverFull);
+            Glide.with(this).clear(binding.coverBg);
+            binding.coverFull.setVisibility(View.GONE);
+            binding.coverBg.setVisibility(View.GONE);
+        }
+        setupFocusGraph(cover);
+        updateRotation();
+    }
+
+    /** 收藏图标色：已收藏红心，未收藏深色（功能胶囊与封面白圆一致）。 */
+    private void applyFavoriteTint(boolean favorite) {
+        int tint = favorite ? FAVORITE_RED : INK;
+        binding.favorite.setIconTint(android.content.res.ColorStateList.valueOf(tint));
+        binding.favoriteCover.setColorFilter(tint);
+    }
+
+    /** 右侧歌词区：歌词列表 / 暂无歌词 / 单行歌词三选一，唱片不受影响。 */
+    private void updateLyricsPanel() {
+        boolean hasLyrics = lyricAdapter != null && lyricAdapter.getItemCount() > 0;
+        binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
+        binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
+        binding.lyricLine.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
+    }
+
+    private void setSize(View view, int dp) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        int px = (int) (dp * getResources().getDisplayMetrics().density + 0.5f);
+        params.width = px;
+        params.height = px;
+        view.setLayoutParams(params);
+    }
+
+    /**
+     * 舞台等比缩放：机台边长 = min(400dp, 舞台宽, 舞台高)，唱片/封面/唱针全部按比例，
+     * 屏幕高度不足时唱片完整圆形不裁切，唱针支点完整可见。
+     */
+    private void layoutStage() {
+        if (binding == null) return;
+        float density = getResources().getDisplayMetrics().density;
+        int stageW = binding.stage.getWidth();
+        int stageH = binding.stage.getHeight();
+        int max = (int) (400 * density);
+        int size = max;
+        if (stageW > 0) size = Math.min(size, stageW);
+        if (stageH > 0) size = Math.min(size, stageH);
+        if (size <= 0) size = max;
+        float k = size / (340f * density);
+        setSizePx(binding.turntable, size);
+        // 黑胶大盘占满舞台（白边+厚黑圈），唱机盘略小留出台面。
+        int discDp = style == STYLE_TURNTABLE ? 272 : 312;
+        int discPx = (int) (discDp * density * k);
+        setSizePx(binding.disc, discPx);
+        // 封面占唱片约55%留厚黑圈（效果图橙色中心比例），唱机约50%。
+        int coverPx = (int) (discPx * (style == STYLE_TURNTABLE ? 0.50f : 0.55f));
+        setSizePx(binding.cover, coverPx);
+        setSizePx(binding.coverPlaceholder, coverPx);
+        // 全屏封面前景方形居中。
+        int fullPx = (int) (Math.min(stageW > 0 ? stageW : size, stageH > 0 ? stageH : size) * 0.92f);
+        if (fullPx > 0) setSizePx(binding.coverFull, fullPx);
+        // 唱臂整图随舞台等比（340 基准 vector 铺满 turntable），无需子件几何。
+        tonearmDown = null;
+        updateTonearm(MusicPlayer.isPlaying());
+    }
+
+    private void setSizePx(View view, int px) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params.width == px && params.height == px) return;
+        params.width = px;
+        params.height = px;
+        view.setLayoutParams(params);
+    }
+
+    private void setBox(View view, int wDp, int hDp, int topDp, int endDp, float k) {
+        float density = getResources().getDisplayMetrics().density;
+        android.widget.FrameLayout.LayoutParams params =
+                (android.widget.FrameLayout.LayoutParams) view.getLayoutParams();
+        params.width = Math.max(1, (int) (wDp * density * k));
+        params.height = Math.max(1, (int) (hDp * density * k));
+        params.topMargin = (int) (topDp * density * k);
+        params.setMarginEnd((int) (endDp * density * k));
+        view.setLayoutParams(params);
+    }
+
+    /**
+     * 封面加载链：歌曲封面 -> 歌单封面 -> 占位字（独立层不旋转）。
+     * ImgUtil 失败直接给文字占位且有失败缓存，effectiveCover 兜底不到，所以这里自己走 Glide 回调。
+     */
+    private void loadCoverWithFallback(MusicTrack track) {
+        String primary = track.cover == null ? "" : track.cover.trim();
+        String fallback = track.playlistCover == null ? "" : track.playlistCover.trim();
+        if (primary.isEmpty()) primary = fallback;
+        if (fallback.equals(primary)) fallback = "";
+        String first = primary;
+        String second = fallback;
+        showCoverPlaceholder(track, first.isEmpty());
+        if (first.isEmpty()) return;
+        Glide.with(this).load(ImgUtil.getUrl(first)).centerCrop()
+                .listener(new RequestListener<Drawable>() {
+                    @Override
+                    public boolean onLoadFailed(GlideException e, Object model,
+                            Target<Drawable> target, boolean isFirst) {
+                        if (!second.isEmpty()) loadFallbackCover(track, second);
+                        else showCoverPlaceholder(track, true);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Drawable resource, Object model,
+                            Target<Drawable> target, DataSource source, boolean isFirst) {
+                        showCoverPlaceholder(track, false);
+                        loadCoverSurfaces(track, first);
+                        return false;
+                    }
+                }).into(binding.cover);
+    }
+
+    private void loadFallbackCover(MusicTrack track, String url) {
+        Glide.with(this).load(ImgUtil.getUrl(url)).centerCrop()
+                .listener(new RequestListener<Drawable>() {
+                    @Override
+                    public boolean onLoadFailed(GlideException e, Object model,
+                            Target<Drawable> target, boolean isFirst) {
+                        showCoverPlaceholder(track, true);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Drawable resource, Object model,
+                            Target<Drawable> target, DataSource source, boolean isFirst) {
+                        showCoverPlaceholder(track, false);
+                        loadCoverSurfaces(track, url);
+                        return false;
+                    }
+                }).into(binding.cover);
+    }
+
+    /** 全屏封面两层只在封面样式加载/显示，其余样式清掉防灰方块残留。 */
+    private void loadCoverSurfaces(MusicTrack track, String url) {
+        if (style != STYLE_COVER) return;
+        Glide.with(this).load(ImgUtil.getUrl(url)).centerCrop().into(binding.coverBg);
+        binding.coverBg.setVisibility(View.VISIBLE);
+        binding.coverFull.setVisibility(View.GONE);
+    }
+
+    private void showCoverPlaceholder(MusicTrack track, boolean show) {
+        if (binding == null) return;
+        String name = track == null || track.name == null ? "" : track.name.trim();
+        binding.coverPlaceholder.setText(name.isEmpty() ? "♪" : name.substring(0, 1));
+        boolean visible = show && style != STYLE_COVER;
+        binding.coverPlaceholder.setVisibility(visible ? View.VISIBLE : View.GONE);
+        binding.cover.setVisibility(show ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    private void refresh() {
+        if (binding == null) return;
+        MusicTrack track = MusicPlayer.current();
+        int total = MusicPlayer.queue().size();
+        int index = MusicPlayer.index();
+        binding.queuePosition.setText(total <= 0 ? "歌单 - / -"
+                : "歌单 " + Math.min(Math.max(index + 1, 1), total) + " / " + total);
+        if (track == null) {
+            binding.title.setText("暂无播放歌曲");
+            binding.artist.setText("");
+            binding.play.setImageResource(R.drawable.ic_music_play);
+            binding.playLoading.setVisibility(View.GONE);
+            binding.favorite.setIconResource(R.drawable.ic_music_favorite);
+            binding.favoriteCover.setImageResource(R.drawable.ic_music_favorite);
+            refreshDownloadButton(null);
+            updateTonearm(false);
+            return;
+        }
+        if (!track.id.equals(loadedTrackId)) {
+            loadedTrackId = track.id;
+            if (rotation != null) rotation.cancel();
+            binding.disc.setRotation(0f);
+            loadCoverWithFallback(track);
+            loadLyrics(track);
+            refreshQuality();
+        }
+        // 羊壳：歌名粗体居中单行，下方歌手灰字居中；封面模式底部左对齐白字。
+        String songTitle = cleanText(track.name);
+        String singer = cleanText(track.singer);
+        if (singer.contains("|") || singer.contains("┃")) {
+            int cut = songTitle.indexOf(" - ");
+            singer = cut > 0 ? songTitle.substring(0, cut).trim() : "";
+        }
+        binding.title.setText(songTitle);
+        binding.artist.setText(singer);
+        binding.titleCover.setText(songTitle);
+        binding.artistCover.setText(singer);
+        if (MusicPlayer.isPlaying()) resetFailureState();
+        boolean loading = MusicPlayer.isLoading();
+        binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
+        binding.play.setImageResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);
+        binding.play.setImageAlpha(loading ? 0 : 255);
+        binding.play.setEnabled(true);
+        int favoriteIcon = MusicFavorites.isFavorite(track) ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
+        binding.favorite.setIconResource(favoriteIcon);
+        binding.favoriteCover.setImageResource(favoriteIcon);
+        applyFavoriteTint(MusicFavorites.isFavorite(track));
+        refreshDownloadButton(track);
+        String error = MusicPlayer.error();
+        maybeRetry(track, error, loading);
+        // 加载/播放时不显示文字提示，只转圈（playLoading）；仅失败时显示错误。
+        String status = loading ? "" : error;
+        binding.status.setText(status);
+        binding.status.setVisibility(TextUtils.isEmpty(status) || style == STYLE_COVER ? View.GONE : View.VISIBLE);
+        refreshMode();
+        refreshProgress();
+        updateRotation();
+    }
+
+    private void resetFailureState() {
+        consecutiveFailures = 0;
+        failStopToastShown = false;
+        failHandledTrackId = "";
+        retriedTrackId = "";
+    }
+
+    /**
+     * 播放失败先自动重试一次，再失败切下一首；连续失败 3 首停止自动切，
+     * 只弹一次提示，避免整列坏源无限循环刷 toast。手动播放/切歌或成功播放后计数清零。
+     */
+    private void maybeRetry(MusicTrack track, String error, boolean loading) {
+        if (track == null || loading || TextUtils.isEmpty(error)) return;
+        if (track.id.equals(failHandledTrackId)) return;
+        failHandledTrackId = track.id;
+        if (!track.id.equals(retriedTrackId)) {
+            retriedTrackId = track.id;
+            int index = MusicPlayer.index();
+            handler.postDelayed(() -> {
+                MusicTrack current = MusicPlayer.current();
+                if (current != null && current.id.equals(track.id) && index >= 0) {
+                    failHandledTrackId = "";
+                    MusicPlayer.playAt(index);
+                }
+            }, 900);
+        } else {
+            retriedTrackId = "";
+            consecutiveFailures++;
+            if (consecutiveFailures >= 3) {
+                if (!failStopToastShown) {
+                    failStopToastShown = true;
+                    Notify.show("播放失败，请换一首或切换数据源");
+                }
+                binding.play.setEnabled(true);
+                return;
+            }
+            handler.postDelayed(() -> {
+                MusicTrack current = MusicPlayer.current();
+                if (current != null && current.id.equals(track.id)
+                        && !TextUtils.isEmpty(MusicPlayer.error())) MusicPlayer.next();
+            }, 900);
+        }
+    }
+
+    private void refreshProgress() {
+        if (binding == null) return;
+        long duration = MusicPlayer.durationMs();
+        long position = MusicPlayer.positionMs();
+        if (!seeking) {
+            binding.seek.setProgress(duration <= 0 ? 0 : (int) Math.min(1000, position * 1000 / duration));
+            binding.position.setText(formatTime(position));
+        }
+        binding.duration.setText(formatTime(duration));
+        int line = lyricAdapter.updatePosition(position);
+        // 当前行扫光比例：本行起始到下一行起始（末行按歌曲时长）。
+        if (line >= 0 && lyricItems != null && line < lyricItems.size()) {
+            long startMs = lyricItems.get(line).timeMs;
+            long endMs = line + 1 < lyricItems.size() ? lyricItems.get(line + 1).timeMs : duration;
+            lyricAdapter.setSweep(endMs > startMs
+                    ? (float) (position - startMs) / (float) (endMs - startMs) : 0f);
+        }
+        updateLyricLine(position);
+        if (lyricsVisible && line >= 0) binding.lyrics.smoothScrollToPosition(line);
+        handleSkipIntroOutro(position, duration);
+        updateRotation();
+    }
+
+    /** 唱片下方当前歌词一行；无歌词留白（高度固定）。 */
+    private void updateLyricLine(long position) {
+        if (binding == null) return;
+        String text = "";
+        if (lyricItems != null) {
+            for (MusicLyric item : lyricItems) {
+                if (item.timeMs <= position) text = item.text == null ? "" : item.text;
+                else break;
+            }
+        }
+        if (!text.equals(binding.lyricLine.getText().toString())) binding.lyricLine.setText(text);
+    }
+
+    /** 跳过片头片尾：新歌自动跳片头，进片尾区间自动下一首（播放页存活期间生效）。 */
+    private void handleSkipIntroOutro(long position, long duration) {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || !MusicPlayer.isPlaying() || duration <= 0) return;
+        int intro = MusicSheets.skipIntroSec();
+        if (intro > 0 && !track.id.equals(skipHandledTrackId)
+                && position > 0 && position < intro * 1000L && duration > intro * 1000L + 5000) {
+            skipHandledTrackId = track.id;
+            MusicPlayer.seekTo(intro * 1000L);
+            return;
+        }
+        int outro = MusicSheets.skipOutroSec();
+        if (outro > 0 && !track.id.equals(outroHandledTrackId)
+                && position > intro * 1000L && duration - position <= outro * 1000L) {
+            outroHandledTrackId = track.id;
+            MusicPlayer.next();
+        }
+    }
+
+    private void updateRotation() {
+        boolean playing = MusicPlayer.isPlaying();
+        updateTonearm(playing);
+        if (rotation == null) {
+            if (rotation != null && rotation.isRunning()) rotation.pause();
+            return;
+        }
+        if (playing) {
+            if (!rotation.isStarted()) rotation.start();
+            else if (rotation.isPaused()) rotation.resume();
+        } else if (rotation.isRunning()) {
+            rotation.pause();
+        }
+    }
+
+    /**
+     * 唱臂绕支点旋转（vector 按播放位绘制，0°=落针）：
+     * 黑胶支点(185,14)唱片上方中间，暂停 -18° 外摆，唱头离开唱片到右上方；
+     * 唱机球座(308,32)，暂停 -14° 外摆，唱头移出机台右外侧，绿灯灭变灰（播放绿灯亮）。
+     */
+    private void updateTonearm(boolean playing) {
+        if (binding == null) return;
+        binding.lamp.setBackgroundResource(playing
+                ? R.drawable.shape_music_turntable_switch
+                : R.drawable.shape_music_turntable_switch_off);
+        if (tonearmDown != null && tonearmDown == playing) return;
+        tonearmDown = playing;
+        View arm = binding.tonearmImage;
+        arm.post(() -> {
+            float density = getResources().getDisplayMetrics().density;
+            float k = arm.getWidth() / (340f * density);
+            boolean tt = style == STYLE_TURNTABLE;
+            arm.setPivotX((tt ? 308 : 185) * density * k);
+            arm.setPivotY((tt ? 32 : 14) * density * k);
+            float angle = playing ? 0f : (tt ? -14f : -18f);
+            arm.animate().rotation(angle).setDuration(650).start();
+        });
+    }
+
+    /** 解码 HTML 实体（如歌手名 Katy&amp;nbsp;Perry -> Katy Perry）并合并空白。 */
+    private static String cleanText(String text) {
+        if (text == null) return "";
+        return text.replace("&nbsp;", " ").replace("&#160;", " ").replace("&#xA0;", " ")
+                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    /** 音质/线路名去广告词（如「免费分享！切勿上当！」），只留干净音质名，空则显示「音质」。 */
+    private static String cleanQualityLabel(String text) {
+        String label = cleanText(text)
+                .replaceAll("免费分享|切勿上当|谨防上当|谨防被骗|免费|分享|广告|推广|公众号|微信|QQ群|https?://\\S+|www\\.[^\\s]+", "")
+                .replaceAll("^[!！|┃·\\-—:：\\s]+|[!！|┃·\\-—:：\\s]+$", "").trim();
+        return label.isEmpty() ? "音质" : label;
+    }
+
+    private void toggleLyrics() {
+        lyricsVisible = !lyricsVisible;
+        updateLyricsPanel();
+        refreshProgress();
+    }
+
+    private void toggleFavorite() {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null) return;
+        boolean favorite = MusicFavorites.toggle(track);
+        int icon = favorite ? R.drawable.ic_music_favorite_filled : R.drawable.ic_music_favorite;
+        binding.favorite.setIconResource(icon);
+        binding.favoriteCover.setImageResource(icon);
+        applyFavoriteTint(favorite);
+        Notify.show(favorite ? "已收藏" : "已取消收藏");
+    }
+
+    private void refreshQuality() {
+        MusicTrack current = MusicPlayer.current();
+        if (current != null && current.isT4()) {
+            String label = "音质";
+            // 优先 playerContent 返回的真音质名，其次才是详情线路名。
+            if (current.t4QualityNames != null && !current.t4QualityNames.isEmpty()) {
+                int index = Math.max(0, Math.min(current.t4QualityIndex, current.t4QualityNames.size() - 1));
+                label = current.t4QualityNames.get(index);
+            } else if (current.t4FlagNames != null && current.t4FlagKeys != null) {
+                for (int i = 0; i < current.t4FlagKeys.size() && i < current.t4FlagNames.size(); i++) {
+                    if (current.t4FlagKeys.get(i).equals(current.t4Flag == null ? "" : current.t4Flag)) label = current.t4FlagNames.get(i);
+                }
+            }
+            binding.quality.setText(cleanQualityLabel(label));
+            return;
+        }
+        String value = LxHost.qualityPreference();
+        String label = "自动";
+        for (int i = 0; i < QUALITY_VALUES.length; i++) {
+            if (QUALITY_VALUES[i].equals(value)) label = i == 0 ? "自动" : QUALITY_VALUES[i].equals("flac") ? "无损FLAC" : QUALITY_VALUES[i].equals("flac24bit") ? "24bit" : QUALITY_VALUES[i].equals("320k") ? "高品质320K" : QUALITY_VALUES[i].equals("128k") ? "标准128K" : QUALITY_VALUES[i];
+        }
+        binding.quality.setText(label);
+    }
+
+    /** 音质选择底部 sheet：浅色圆角、拖动条、HQ 标题、两列白胶囊，选中蓝底白字、未选白底深字。 */
+    private void showQualitySheet(String[] names, int checked, java.util.function.IntConsumer onPick) {
+        BottomSheetDialog dialog = new BottomSheetDialog(this);
+        View root = getLayoutInflater().inflate(R.layout.dialog_music_quality, null);
+        root.setBackgroundResource(R.drawable.shape_music_light_player_sheet);
+        recolorSheetText(root);
+        GridLayout grid = root.findViewById(R.id.qualityGrid);
+        for (int i = 0; i < names.length; i++) {
+            int which = i;
+            boolean selected = i == checked;
+            TextView option = new TextView(this);
+            option.setText(names[i]);
+            option.setGravity(Gravity.CENTER);
+            option.setTextSize(16);
+            option.setTextColor(selected ? Color.WHITE : Color.parseColor("#1A1D26"));
+            option.setBackgroundResource(selected ? R.drawable.shape_music_light_player_quality_option_selected : R.drawable.shape_music_light_player_quality_option);
+            // TV：音质项可聚焦，foreground 焦点框叠在描边背景上，OK 选择、返回关闭。
+            option.setFocusable(true);
+            option.setForeground(getDrawable(R.drawable.selector_music_light_player_focus));
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+            params.width = 0;
+            params.height = ResUtil.dp2px(56);
+            params.columnSpec = GridLayout.spec(i % 2, 1f);
+            params.rowSpec = GridLayout.spec(i / 2);
+            params.setMargins(ResUtil.dp2px(i % 2 == 0 ? 0 : 6), ResUtil.dp2px(i < 2 ? 0 : 12), ResUtil.dp2px(i % 2 == 0 ? 6 : 0), 0);
+            option.setLayoutParams(params);
+            option.setOnClickListener(v -> {
+                dialog.dismiss();
+                onPick.accept(which);
+            });
+            grid.addView(option);
+        }
+        dialog.setContentView(root);
+        dialog.setOnShowListener(d -> {
+            FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (sheet != null) {
+                sheet.setBackgroundColor(Color.TRANSPARENT);
+                BottomSheetBehavior<FrameLayout> behavior = BottomSheetBehavior.from(sheet);
+                behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+                behavior.setSkipCollapsed(true);
+                behavior.setDraggable(false);
+            }
+            // TV 初始焦点落在当前音质项，上下左右在网格内移动。
+            if (checked >= 0 && checked < grid.getChildCount()) {
+                View target = grid.getChildAt(checked);
+                target.post(() -> target.requestFocus());
+            }
+        });
+        dialog.show();
+    }
+
+    /** 音质 sheet 布局为共用文件不能改：运行时把标题等文字翻深色配浅色底（HQ 徽标保留）。 */
+    private void recolorSheetText(View view) {
+        if (view instanceof TextView) {
+            TextView text = (TextView) view;
+            if (!"HQ".contentEquals(text.getText())) text.setTextColor(INK);
+        } else if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) recolorSheetText(group.getChildAt(i));
+        }
+    }
+
+    /**
+     * T4 音质选择：优先 playerContent 多音质（与羊壳一致），
+     * 还没解析过就先后台解析一次拿音质列表；真单音质时再退回详情线路。
+     */
+    private void showT4QualityDialog(MusicTrack track) {
+        if (track.t4QualityNames != null && track.t4QualityNames.size() > 1) {
+            String[] names = track.t4QualityNames.stream().map(MusicPlayerActivity::cleanQualityLabel).toArray(String[]::new);
+            int checked = Math.max(0, Math.min(track.t4QualityIndex, names.length - 1));
+            showQualitySheet(names, checked, which -> {
+                if (which < 0 || which >= names.length || which == track.t4QualityIndex) return;
+                track.t4QualityIndex = which;
+                MusicT4.setQualityIndex(which);
+                refreshQuality();
+                int index = MusicPlayer.index();
+                if (index >= 0) MusicPlayer.playAt(index);
+                Notify.show("已切换音质：" + names[which]);
+            });
+            return;
+        }
+        if (track.t4QualityNames == null || track.t4QualityNames.isEmpty()) {
+            Notify.show("正在获取音质…");
+            Task.execute(() -> {
+                try {
+                    MusicT4.resolve(track);
+                } catch (Exception ignored) {
+                    // 解析失败也继续走下面的线路/单音质提示。
+                }
+                App.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    refreshQuality();
+                    showT4QualityDialog(track);
+                });
+            });
+            return;
+        }
+        if (track.t4FlagNames == null || track.t4FlagNames.size() <= 1) {
+            String only = track.t4QualityNames != null && !track.t4QualityNames.isEmpty()
+                    ? cleanQualityLabel(track.t4QualityNames.get(0))
+                    : track.t4FlagNames != null && !track.t4FlagNames.isEmpty() ? cleanQualityLabel(track.t4FlagNames.get(0)) : "";
+            Notify.show(only.isEmpty() || "音质".equals(only) ? "当前歌曲只有一种音质" : "当前只有一种音质：" + only);
+            return;
+        }
+        String[] names = track.t4FlagNames.stream().map(MusicPlayerActivity::cleanQualityLabel).toArray(String[]::new);
+        int checked = 0;
+        for (int i = 0; i < track.t4FlagKeys.size(); i++) {
+            if (track.t4FlagKeys.get(i).equals(track.t4Flag == null ? "" : track.t4Flag)) checked = i;
+        }
+        showQualitySheet(names, checked, which -> {
+            if (which < 0 || which >= track.t4FlagKeys.size()) return;
+            if (track.t4FlagKeys.get(which).equals(track.t4Flag)) return;
+            track.t4Flag = track.t4FlagKeys.get(which);
+            track.t4EpisodeUrl = track.t4FlagUrls.get(which);
+            track.id = track.t4SiteKey + "|" + track.t4Flag + "|" + track.t4EpisodeUrl;
+            refreshQuality();
+            int index = MusicPlayer.index();
+            if (index >= 0) MusicPlayer.playAt(index);
+            Notify.show("已切换音质：" + names[which]);
+        });
+    }
+
+    private void showQualityDialog() {
+        MusicTrack track = MusicPlayer.current();
+        if (track != null && track.isT4()) {
+            showT4QualityDialog(track);
+            return;
+        }
+        String current = LxHost.qualityPreference();
+        int checked = 0;
+        for (int i = 0; i < QUALITY_VALUES.length; i++) if (QUALITY_VALUES[i].equals(current)) checked = i;
+        showQualitySheet(QUALITY_LABELS, checked, which -> {
+            String value = QUALITY_VALUES[which];
+            if (value.equals(LxHost.qualityPreference())) return;
+            LxHost.setQualityPreference(value);
+            refreshQuality();
+            int index = MusicPlayer.index();
+            if (MusicPlayer.current() != null && index >= 0) {
+                // 立即按新音质重解析当前歌（会从头播放）。
+                MusicPlayer.playAt(index);
+                Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，正在重新解析");
+            } else {
+                Notify.show("已切换音质：" + QUALITY_LABELS[which] + "，下首歌生效");
+            }
+        });
+    }
+
+
+    /**
+     * 本地已下载歌曲不再重复下载：localPath 非空立即置灰；在线歌曲异步查已下载记录，
+     * 命中同样置灰。切回未下载的在线歌曲恢复可点。下载进行中保留按钮外进度环（不显示文字）。
+     */
+    private void refreshDownloadButton(MusicTrack track) {
+        if (binding == null) return;
+        if (downloading) {
+            // TV：保持 enabled 以免焦点丢失，重复点击由 downloadCurrent 守卫挡住。
+            binding.download.setEnabled(true);
+            binding.download.setAlpha(1f);
+            binding.download.setText("下载");
+            if (binding.downloadRing.getVisibility() != View.VISIBLE) binding.downloadRing.showProgress(-1);
+            return;
+        }
+        if (track == null) {
+            downloadStateKey = "";
+            currentDownloaded = true;
+            applyDownloadButtonState();
+            return;
+        }
+        String key = downloadTrackKey(track);
+        boolean local = !value(track.localPath).isEmpty();
+        if (!key.equals(downloadStateKey)) {
+            downloadStateKey = key;
+            currentDownloaded = local;
+            if (!local) {
+                Task.execute(() -> {
+                    boolean hit = isDownloadedRecord(track);
+                    App.post(() -> {
+                        if (binding == null || downloading || !key.equals(downloadStateKey)) return;
+                        currentDownloaded = hit;
+                        applyDownloadButtonState();
+                    });
+                });
+            }
+        } else if (local) {
+            currentDownloaded = true;
+        }
+        applyDownloadButtonState();
+    }
+
+    private void applyDownloadButtonState() {
+        if (binding == null) return;
+        // TV：已下载/下载中只置灰不禁用，否则焦点会丢；点击守卫见 downloadCurrent。
+        binding.download.setEnabled(true);
+        binding.download.setAlpha(currentDownloaded && !downloading ? 0.35f : 1f);
+        binding.download.setText("下载");
+        // 非下载中一律无环：完成置灰、失败恢复可点重试时环都消失。
+        if (!downloading) binding.downloadRing.hide();
+    }
+
+    private static String downloadTrackKey(MusicTrack track) {
+        if (track == null) return "";
+        return value(track.source) + "\u0001" + value(track.id) + "\u0001"
+                + value(track.t4SiteKey) + "\u0001" + value(track.t4EpisodeUrl) + "\u0001"
+                + value(track.hash) + "\u0001" + value(track.copyrightId) + "\u0001"
+                + value(track.name) + "\u0001" + value(track.singer) + "\u0001"
+                + value(track.localPath);
+    }
+
+    private static String value(String text) {
+        return text == null ? "" : text.trim();
+    }
+
+    private static boolean isDownloadedRecord(MusicTrack track) {
+        if (track == null) return false;
+        for (MusicTrack item : MusicDownloads.all()) {
+            if (item == null || TextUtils.isEmpty(item.localPath)) continue;
+            if (!value(track.localPath).isEmpty() && value(track.localPath).equals(value(item.localPath))) return true;
+            if (!value(track.id).isEmpty() && !"local".equals(value(track.source))
+                    && value(track.id).equals(value(item.id))
+                    && value(track.source).equals(value(item.source))) return true;
+            if (!value(track.t4SiteKey).isEmpty() && !value(track.t4EpisodeUrl).isEmpty()
+                    && value(track.t4SiteKey).equals(value(item.t4SiteKey))
+                    && value(track.t4EpisodeUrl).equals(value(item.t4EpisodeUrl))) return true;
+            if (!value(track.hash).isEmpty() && value(track.hash).equals(value(item.hash))) return true;
+            if (!value(track.copyrightId).isEmpty()
+                    && value(track.copyrightId).equals(value(item.copyrightId))) return true;
+            // 旧版无记录文件扫描补列时只有歌名/歌手可匹配。
+            if (!value(track.name).isEmpty() && !value(track.singer).isEmpty()
+                    && value(track.name).equalsIgnoreCase(value(item.name))
+                    && value(track.singer).equalsIgnoreCase(value(item.singer))) return true;
+        }
+        return false;
+    }
+
+    /** 下载当前歌曲到 /TV/music/，地址用洛雪音源按当前音质偏好解析。 */
+    private void downloadCurrent() {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || downloading) return;
+        if (!value(track.localPath).isEmpty()
+                || (currentDownloaded && downloadTrackKey(track).equals(downloadStateKey))) {
+            refreshDownloadButton(track);
+            return;
+        }
+        downloading = true;
+        // 解析阶段先转圈（不确定进度），拿到总字节后按百分比画环，全程不显示文字。
+        setDownloadProgress(-1);
+        Task.execute(() -> {
+            File part = null;
+            try {
+                MusicT4.Resolved resolved = track.isT4()
+                        ? MusicT4.resolve(track)
+                        : new MusicT4.Resolved(LxHost.resolve(track), null);
+                String url = resolved.url;
+                File dir = new File(Path.tv(), "music");
+                if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建下载目录");
+                String base = fileBaseName(track);
+                String ext = extensionFromUrl(url);
+                if (ext != null) {
+                    File existing = new File(dir, base + "." + ext);
+                    if (existing.exists() && existing.length() > 0) {
+                        MusicDownloads.record(track, existing);
+                        finishDownload("已下载：" + existing.getAbsolutePath(), true, track);
+                        return;
+                    }
+                }
+                Request.Builder requestBuilder = new Request.Builder().url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                for (java.util.Map.Entry<String, String> header : resolved.headers.entrySet()) {
+                    if (header.getKey() != null && header.getValue() != null) requestBuilder.header(header.getKey(), header.getValue());
+                }
+                Request request = requestBuilder.build();
+                try (Response response = OkHttp.client(30000).newCall(request).execute()) {
+                    if (!response.isSuccessful()) throw new IllegalStateException("下载失败（HTTP " + response.code() + "）");
+                    ResponseBody body = response.body();
+                    if (body == null) throw new IllegalStateException("下载失败：无响应数据");
+                    if (ext == null) ext = extensionFromContentType(body.contentType() == null ? "" : body.contentType().toString());
+                    File target = new File(dir, base + "." + ext);
+                    if (target.exists() && target.length() > 0) {
+                        MusicDownloads.record(track, target);
+                        finishDownload("已下载：" + target.getAbsolutePath(), true, track);
+                        return;
+                    }
+                    part = new File(dir, base + "." + ext + ".part");
+                    long total = body.contentLength();
+                    long done = 0;
+                    int lastPercent = -1;
+                    try (InputStream input = body.byteStream(); OutputStream output = new FileOutputStream(part)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                            done += read;
+                            if (total > 0) {
+                                int percent = (int) Math.min(100, done * 100 / total);
+                                if (percent != lastPercent) {
+                                    lastPercent = percent;
+                                    setDownloadProgress(percent);
+                                }
+                            }
+                        }
+                    }
+                    if (done <= 0) throw new IllegalStateException("下载失败：文件为空");
+                    if (target.exists()) target.delete();
+                    if (!part.renameTo(target)) throw new IllegalStateException("下载失败：无法保存文件");
+                    part = null;
+                    MusicDownloads.record(track, target);
+                    finishDownload("下载完成：" + target.getAbsolutePath(), true, track);
+                }
+            } catch (Exception e) {
+                if (part != null && part.exists()) part.delete();
+                String message = e.getMessage();
+                finishDownload(TextUtils.isEmpty(message) ? "下载失败" : message.startsWith("下载失败") ? message : "下载失败：" + message, false, track);
+            }
+        });
+    }
+
+    /**
+     * 下载进度只画按钮外一圈进度环，不显示文字/百分比字符：
+     * percent 0~100（已下字节/总字节），-1 为解析中或总大小未知时转圈。
+     * 后台下载线程调用，内部切回主线程更新。
+     */
+    private void setDownloadProgress(int percent) {
+        App.post(() -> {
+            if (binding == null || !downloading) return;
+            binding.download.setEnabled(true);
+            binding.download.setAlpha(1f);
+            binding.download.setText("下载");
+            binding.downloadRing.showProgress(percent);
+        });
+    }
+
+    private void finishDownload(String message, boolean success, MusicTrack downloadedTrack) {
+        App.post(() -> {
+            downloading = false;
+            if (binding != null) {
+                binding.download.setText("下载");
+                binding.downloadRing.hide();
+                MusicTrack track = MusicPlayer.current();
+                if (success && track != null
+                        && downloadTrackKey(track).equals(downloadTrackKey(downloadedTrack))) {
+                    downloadStateKey = downloadTrackKey(track);
+                    currentDownloaded = true;
+                    applyDownloadButtonState();
+                } else {
+                    // 下载期间切了歌：重新判定当前歌，避免把新歌误标为已下载。
+                    downloadStateKey = "\u0000";
+                    refreshDownloadButton(track);
+                }
+            }
+            Notify.show(message);
+        });
+    }
+
+    private static String fileBaseName(MusicTrack track) {
+        String singer = sanitize(track.singer);
+        String name = sanitize(track.name);
+        if (name.isEmpty()) name = "未知歌曲";
+        return singer.isEmpty() ? name : singer + " - " + name;
+    }
+
+    private static String sanitize(String text) {
+        if (text == null) return "";
+        return text.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+    }
+
+    private static String extensionFromUrl(String url) {
+        if (url == null) return null;
+        String path = url.split("[?#]")[0].toLowerCase(Locale.US);
+        for (String ext : new String[]{"mp3", "flac", "m4a", "aac", "ogg", "wav"}) {
+            if (path.endsWith("." + ext)) return ext;
+        }
+        return null;
+    }
+
+    private static String extensionFromContentType(String contentType) {
+        String type = contentType == null ? "" : contentType.toLowerCase(Locale.US);
+        if (type.contains("flac")) return "flac";
+        if (type.contains("mp4") || type.contains("m4a")) return "m4a";
+        if (type.contains("aac")) return "aac";
+        if (type.contains("ogg")) return "ogg";
+        if (type.contains("wav")) return "wav";
+        return "mp3";
+    }
+
+    private void refreshTimerLabel() {
+        if (binding == null) return;
+        boolean active = MusicSheets.timerActive();
+        binding.timer.setText(active ? MusicSheets.timerLabel() : "定时");
+        binding.timer.setTextColor(active ? ACCENT : INK);
+        binding.timer.setIconTint(android.content.res.ColorStateList.valueOf(active ? ACCENT : INK));
+    }
+
+    private void loadLyrics(MusicTrack track) {
+        lyricTrackId = track.id;
+        lyricItems = null;
+        binding.lyricLine.setText("");
+        lyricAdapter.setItems(null);
+        updateLyricsPanel();
+        // T4 站点歌曲没有歌词接口，直接显示暂无歌词，不报错。
+        if (track.isT4()) return;
+        Task.execute(() -> {
+            try {
+                List<MusicLyric> lyrics = MusicPlatforms.api(track.source).lyrics(track.id);
+                App.post(() -> {
+                    if (!track.id.equals(lyricTrackId)) return;
+                    lyricItems = lyrics;
+                    lyricAdapter.setItems(lyrics);
+                    updateLyricsPanel();
+                    refreshProgress();
+                });
+            } catch (Exception e) {
+                App.post(() -> {
+                    if (!track.id.equals(lyricTrackId)) return;
+                    lyricAdapter.setItems(null);
+                    updateLyricsPanel();
+                });
+            }
+        });
+    }
+
+    private void refreshMode() {
+        int icon = switch (MusicPlayer.mode()) {
+            case SEQUENCE -> R.drawable.ic_music_mode_sequence;
+            case SHUFFLE -> R.drawable.ic_music_mode_shuffle;
+            case REPEAT_ONE -> R.drawable.ic_music_mode_repeat_one;
+            case REPEAT_ALL -> R.drawable.ic_music_mode_repeat_all;
+        };
+        binding.mode.setImageResource(icon);
+    }
+
+    /** 全屏封面 ··· 菜单：收纳功能行入口。 */
+    private void showMoreMenu() {
+        String[] items = {"定时关闭", "跳过片头片尾", "歌词样式", "音质选择", "下载歌曲"};
+        new MaterialAlertDialogBuilder(this)
+                .setItems(items, (dialog, which) -> {
+                    switch (which) {
+                        case 0 -> MusicSheets.showTimer(this, this::refreshTimerLabel);
+                        case 1 -> MusicSheets.showSkip(this);
+                        case 2 -> MusicSheets.showLyricStyle(this, () -> {
+                            lyricAdapter.refreshStyle();
+                            refreshProgress();
+                        });
+                        case 3 -> showQualityDialog();
+                        case 4 -> downloadCurrent();
+                    }
+                })
+                .show();
+    }
+
+    private void showQueue() {
+        MusicSheets.showQueue(this);
+    }
+}

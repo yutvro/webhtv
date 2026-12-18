@@ -1,0 +1,389 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/shape_music_light_bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <!-- 顶部：♪音乐 + 导航页签（歌单/榜单/歌手/新碟/收藏/最近/已下载，选中蓝胶囊白字、未选深灰文字） -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="28dp"
+        android:paddingTop="20dp"
+        android:paddingEnd="28dp">
+
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:src="@drawable/ic_nav_music"
+            app:tint="#23202B" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:text="@string/music_title"
+            android:textColor="#23202B"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <!-- 分类页签（当前源的分类，切换源后直接刷新；本地页签同行接在后面） -->
+        <HorizontalScrollView
+            android:id="@+id/categoryScroll"
+            android:focusable="false"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="36dp"
+            android:layout_weight="1"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/categories"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingEnd="4dp" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- 第二行：数据源药丸（默认当前源，点开在首页内切换） + 搜索框（首页内搜索当前源），均为白色胶囊 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="28dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="28dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/source"
+            android:focusable="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:backgroundTint="#F2FFFFFF"
+            android:maxLines="1"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/music_no_source"
+            android:textAllCaps="false"
+            android:textColor="#23202B"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:cornerRadius="24dp"
+            app:icon="@drawable/ic_music_wifi"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="18dp"
+            app:iconTint="#3F4652"
+            app:strokeColor="#B3FFFFFF"
+            app:strokeWidth="1dp" />
+
+        <LinearLayout
+            android:id="@+id/searchRow"
+            android:layout_width="0dp"
+            android:layout_height="54dp"
+            android:layout_marginStart="20dp"
+            android:layout_weight="1"
+            android:background="@drawable/shape_music_light_search"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="18dp"
+            android:paddingEnd="6dp">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_music_search"
+                app:tint="#7A675C" />
+
+            <EditText
+                android:id="@+id/searchInput"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:focusable="true"
+                android:foreground="@drawable/selector_music_light_focus_pill"
+                android:hint="@string/music_search_hint"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textColor="#23202B"
+                android:textColorHint="#8A7A70"
+                android:textSize="16sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/searchGo"
+                android:focusable="true"
+                android:foreground="@drawable/selector_music_light_focus_pill"
+                android:layout_width="wrap_content"
+                android:layout_height="42dp"
+                android:backgroundTint="#0A84FF"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="@string/music_search"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                app:cornerRadius="21dp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 歌单详情头（首页内二级视图）：大圆角半透明白边卡片 -->
+    <LinearLayout
+        android:id="@+id/detailHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="28dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="28dp"
+        android:background="@drawable/shape_music_light_card"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="18dp"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/detailBack"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:padding="9dp"
+            android:rotation="90"
+            android:src="@drawable/ic_music_chevron_down"
+            app:tint="#23202B" />
+
+        <FrameLayout
+            android:layout_width="84dp"
+            android:layout_height="84dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/shape_music_light_cover"
+            android:clipToOutline="true">
+
+            <com.google.android.material.imageview.ShapeableImageView
+                android:id="@+id/detailCover"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="centerCrop"
+                app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/detailTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="#23202B"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/detailSubtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#7A675C"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/playAll"
+            android:focusable="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:backgroundTint="#F2FFFFFF"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:text="@string/music_play_all"
+            android:textAllCaps="false"
+            android:textColor="#23202B"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:cornerRadius="22dp"
+            app:strokeColor="#B3FFFFFF"
+            app:strokeWidth="1dp" />
+    </LinearLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/flagScroll"
+        android:focusable="false"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/flags"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="28dp"
+            android:paddingEnd="28dp" />
+    </HorizontalScrollView>
+
+    <!-- 已下载批量删除栏 -->
+    <LinearLayout
+        android:id="@+id/downloadBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="28dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="28dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/downloadInfo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="#5A463C"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadSelectAll"
+            android:focusable="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:backgroundTint="#F2FFFFFF"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/music_select_all"
+            android:textAllCaps="false"
+            android:textColor="#23202B"
+            android:textSize="14sp"
+            app:cornerRadius="20dp"
+            app:strokeColor="#B3FFFFFF"
+            app:strokeWidth="1dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadDelete"
+            android:focusable="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="#FFE3E0"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/music_delete_selected"
+            android:textAllCaps="false"
+            android:textColor="#B3261E"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:cornerRadius="20dp"
+            app:strokeColor="#F2C4C0"
+            app:strokeWidth="1dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadCancel"
+            android:focusable="true"
+            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="#F2FFFFFF"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/music_cancel"
+            android:textAllCaps="false"
+            android:textColor="#23202B"
+            android:textSize="14sp"
+            app:cornerRadius="20dp"
+            app:strokeColor="#B3FFFFFF"
+            app:strokeWidth="1dp" />
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/clearRecent"
+        android:focusable="true"
+        android:foreground="@drawable/selector_music_light_focus_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:layout_gravity="end"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="28dp"
+        android:backgroundTint="#F2FFFFFF"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:text="@string/music_clear_recent"
+        android:textAllCaps="false"
+        android:textColor="#23202B"
+        android:textSize="14sp"
+        android:visibility="gone"
+        app:cornerRadius="20dp"
+        app:strokeColor="#B3FFFFFF"
+        app:strokeWidth="1dp" />
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/status"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:foreground="@drawable/selector_music_light_focus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="28dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="28dp"
+        android:background="@drawable/shape_music_light_card"
+        android:gravity="center"
+        android:paddingStart="20dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="16dp"
+        android:textColor="#5A463C"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/recycler"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:focusable="false"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp" />
+
+    <include
+        android:id="@+id/mini"
+        layout="@layout/view_music_mini"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="28dp"
+        android:layout_marginEnd="28dp"
+        android:layout_marginBottom="18dp" />
+</LinearLayout>

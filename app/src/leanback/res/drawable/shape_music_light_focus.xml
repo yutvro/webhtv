@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 蓝圈焦点（大圆角卡片/歌单项）：3dp #0A84FF 描边 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="20dp" />
+    <stroke android:width="3dp" android:color="#0A84FF" />
+</shape>

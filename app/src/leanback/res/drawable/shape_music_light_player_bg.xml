@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 浅色流光播放页底：粉桃斜向渐变 + 左上柔光 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="315" android:startColor="#F8D3BF" android:centerColor="#F0C3AC" android:endColor="#DCA98E" android:type="linear" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:centerX="0.18" android:centerY="0.12" android:gradientRadius="620dp" android:startColor="#66FFF3E8" android:endColor="#00FFF3E8" android:type="radial" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:centerX="0.88" android:centerY="0.95" android:gradientRadius="560dp" android:startColor="#40B98A6E" android:endColor="#00B98A6E" android:type="radial" />
+        </shape>
+    </item>
+</layer-list>

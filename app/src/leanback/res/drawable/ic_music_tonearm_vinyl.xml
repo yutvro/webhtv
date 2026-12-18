@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 羊壳黑胶唱臂（340 基准，播放位）：支点在唱片上方中间小白圆，白色弯臂向下弯到右侧，
+     小白唱头落在唱片右上黑边。暂停时整臂绕支点逆时针外摆，唱头离开唱片到右上方。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="340dp"
+    android:height="340dp"
+    android:viewportWidth="340"
+    android:viewportHeight="340">
+    <!-- 弯臂描边 -->
+    <path
+        android:pathData="M185,14 C200,42 224,68 254,84"
+        android:strokeWidth="7"
+        android:strokeColor="#D8D2DC"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- 弯臂 -->
+    <path
+        android:pathData="M185,14 C200,42 224,68 254,84"
+        android:strokeWidth="4.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- 小白唱头（斜压右上黑边） -->
+    <group
+        android:pivotX="264"
+        android:pivotY="88"
+        android:rotation="25">
+        <path
+            android:pathData="M251,86 a5,5 0 0,1 5,-5 h16 a5,5 0 0,1 5,5 v4 a5,5 0 0,1 -5,5 h-16 a5,5 0 0,1 -5,-5 z"
+            android:fillColor="#FFFFFF"
+            android:strokeWidth="1"
+            android:strokeColor="#D8D2DC" />
+    </group>
+    <!-- 支点小白圆 -->
+    <path
+        android:pathData="M176,14 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+        android:fillColor="#FFFFFF"
+        android:strokeWidth="1"
+        android:strokeColor="#D8D2DC" />
+    <path
+        android:pathData="M182,14 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"
+        android:fillColor="#C9C2D4" />
+</vector>

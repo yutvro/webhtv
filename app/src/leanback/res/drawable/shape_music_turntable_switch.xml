@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 羊壳唱机左下：绿点指示灯 + 黑色小开关 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:bottom="46dp" android:left="2dp" android:right="2dp" android:top="2dp">
+        <shape android:shape="oval">
+            <solid android:color="#2ECC71" />
+        </shape>
+    </item>
+    <item android:top="20dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="8dp" />
+            <solid android:color="#3A3D45" />
+        </shape>
+    </item>
+    <item android:bottom="24dp" android:left="3dp" android:right="3dp" android:top="23dp">
+        <shape android:shape="oval">
+            <solid android:color="#8A8F9C" />
+        </shape>
+    </item>
+</layer-list>

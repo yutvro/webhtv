@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 进度条：已播深色，未播白色 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background" android:gravity="center_vertical" android:height="4dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="2dp" />
+            <size android:height="4dp" />
+            <solid android:color="#CCFFFFFF" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress" android:gravity="center_vertical" android:height="4dp">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="2dp" />
+                <size android:height="4dp" />
+                <solid android:color="#1B1D22" />
+            </shape>
+        </clip>
+    </item>
+</layer-list>
