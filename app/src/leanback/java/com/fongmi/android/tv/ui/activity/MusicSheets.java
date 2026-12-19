@@ -666,7 +666,7 @@ public final class MusicSheets {
         androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
                 .setTitle("自定义定时")
                 .setView(input)
-                .setPositiveButton("确定", (dialog, which) -> {
+                .setPositiveButton("确定", (d, which) -> {
                     try {
                         int minutes = Integer.parseInt(input.getText().toString().trim());
                         if (minutes <= 0) throw new NumberFormatException();
