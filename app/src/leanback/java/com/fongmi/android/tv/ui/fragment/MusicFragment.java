@@ -282,17 +282,20 @@ public class MusicFragment extends BaseFragment {
                 : name.contains("|") ? name : name + "|音乐");
     }
 
-    /** 数据源弹窗：只列 T4 音频站（配置里 key 以 Music 开头的全列），点选在首页内切换并刷新。 */
+    /** 数据源下拉框：锚定源药丸正下方展开（lin 真机要求），宽与药丸相近略宽，
+     * 8 个源上下选、焦点落当前源、OK 确认、返回/点外关闭回药丸，不居中不跑屏外。 */
     private void showSourceManager() {
+        if (binding == null) return;
         List<Site> t4Sites = MusicT4.audioSites();
         float density = getResources().getDisplayMetrics().density;
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
         android.graphics.drawable.GradientDrawable sheetBg = new android.graphics.drawable.GradientDrawable();
         sheetBg.setColor(0xFFFFF7F0);
-        sheetBg.setCornerRadius(24 * density);
+        sheetBg.setCornerRadius(20 * density);
+        sheetBg.setStroke((int) density, 0xFFE8D5C8);
         root.setBackground(sheetBg);
-        root.setPadding((int) (24 * density), (int) (22 * density), (int) (24 * density), (int) (24 * density));
+        root.setPadding((int) (14 * density), (int) (12 * density), (int) (14 * density), (int) (14 * density));
 
         LinearLayout header = new LinearLayout(requireContext());
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -300,21 +303,19 @@ public class MusicFragment extends BaseFragment {
         android.widget.TextView title = new android.widget.TextView(requireContext());
         title.setText("选择数据源");
         title.setTextColor(0xFF23202B);
-        title.setTextSize(22);
+        title.setTextSize(18);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         android.widget.TextView count = new android.widget.TextView(requireContext());
         count.setText(t4Sites.size() + " 个可选项");
         count.setTextColor(0xFF7A675C);
-        count.setTextSize(15);
+        count.setTextSize(13);
         header.addView(title);
         header.addView(count);
         root.addView(header);
 
-        // B1：居中大弹窗。旧 BottomSheetDialog 未展开时只露底部一条，TV 上看不见；
-        // 这里用居中 Dialog 定宽高，上下选、OK 确认、返回关闭，焦点落当前源。
-        android.app.Dialog dialog = new MaterialAlertDialogBuilder(requireContext(),
-                R.style.ThemeOverlay_WebHTV_LightDialog).create();
+        // PopupWindow 锚定药丸：showAsDropDown 在药丸正下方展开，系统保证不跑出屏幕。
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(requireContext());
         java.util.List<LinearLayout> rows = new java.util.ArrayList<>();
         LinearLayout selectedRow = null;
         if (t4Sites.isEmpty()) {
@@ -323,53 +324,83 @@ public class MusicFragment extends BaseFragment {
             empty.setTextColor(0xFF7A675C);
             empty.setTextSize(16);
             empty.setFocusable(true);
-            empty.setPadding(0, (int) (20 * density), 0, (int) (8 * density));
+            empty.setPadding(0, (int) (16 * density), 0, (int) (8 * density));
             root.addView(empty);
             empty.post(empty::requestFocus);
         }
         for (Site item : t4Sites) {
             boolean selected = item.getKey().equals(MusicT4.siteKey());
             LinearLayout row = sourceRow(MusicT4.displayName(item), "网络源", selected, density, view -> {
-                dialog.dismiss();
+                popup.dismiss();
                 switchSite(item);
             });
             rows.add(row);
             if (selected) selectedRow = row;
             root.addView(row);
         }
-        // 上下显式链，两端自锁，焦点不跑出弹窗。
-        for (int i = 0; i < rows.size(); i++) {
-            rows.get(i).setId(View.generateViewId());
-        }
+        for (int i = 0; i < rows.size(); i++) rows.get(i).setId(View.generateViewId());
         for (int i = 0; i < rows.size(); i++) {
             rows.get(i).setNextFocusUpId(rows.get(Math.max(0, i - 1)).getId());
             rows.get(i).setNextFocusDownId(rows.get(Math.min(rows.size() - 1, i + 1)).getId());
             rows.get(i).setNextFocusLeftId(rows.get(i).getId());
             rows.get(i).setNextFocusRightId(rows.get(i).getId());
         }
+        // 返回键关下拉框（焦点在行上时拦截），关闭后焦点回药丸。
+        root.setOnKeyListener((view, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)) {
+                popup.dismiss();
+                return true;
+            }
+            return false;
+        });
+        for (LinearLayout row : rows) {
+            row.setOnKeyListener((view, keyCode, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)) {
+                    popup.dismiss();
+                    return true;
+                }
+                return false;
+            });
+        }
         android.widget.ScrollView scroll = new android.widget.ScrollView(requireContext());
         scroll.setFocusable(false);
-        scroll.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        scroll.setScrollbarFadingEnabled(true);
         scroll.addView(root);
-        dialog.setContentView(scroll);
-        dialog.setOnDismissListener(d -> {
-            // A4：弹窗关闭后焦点回源药丸（切源刷新不抢焦点时仍可见）。
+        // 宽：药丸宽与 300dp 取大、上限 420dp；高：不超过药丸下方可用空间，超出滚动。
+        int anchorWidth = binding.source.getWidth();
+        int width = Math.min((int) (420 * density), Math.max(anchorWidth, (int) (300 * density)));
+        int[] location = new int[2];
+        binding.source.getLocationOnScreen(location);
+        int screenHeight = getResources().getDisplayMetrics().heightPixels;
+        int below = screenHeight - (location[1] + binding.source.getHeight()) - (int) (16 * density);
+        int maxHeight = Math.max((int) (180 * density), below);
+        popup.setContentView(scroll);
+        popup.setWidth(width);
+        popup.setHeight(ViewGroup.LayoutParams.WRAP_CONTENT);
+        popup.setFocusable(true);
+        popup.setOutsideTouchable(true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        popup.setElevation(12 * density);
+        popup.setOnDismissListener(() -> {
             if (binding != null) restoreFocus(binding.source);
         });
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            android.view.Window window = dialog.getWindow();
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-            android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-            int width = Math.min((int) (760 * density), metrics.widthPixels * 72 / 100);
-            int height = metrics.heightPixels * 82 / 100;
-            window.setLayout(width, height);
-            window.setGravity(android.view.Gravity.CENTER);
-        }
+        // 内容超高时限高滚动，保证下拉框完整在屏内。
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        if (scroll.getMeasuredHeight() > maxHeight) popup.setHeight(maxHeight);
+        popup.showAsDropDown(binding.source, 0, (int) (8 * density));
         LinearLayout focusRow = selectedRow != null ? selectedRow
                 : rows.isEmpty() ? null : rows.get(0);
-        if (focusRow != null) focusRow.post(focusRow::requestFocus);
+        if (focusRow != null) {
+            LinearLayout target = focusRow;
+            target.post(() -> {
+                target.requestFocus();
+                // 当前源靠下时滚到可见。
+                scroll.smoothScrollTo(0, Math.max(0, target.getTop() - (int) (60 * density)));
+            });
+        }
     }
 
     /** 首页内切换源：药丸更新，当前页签网格刷新/重载，不跳下一层（A2）。 */

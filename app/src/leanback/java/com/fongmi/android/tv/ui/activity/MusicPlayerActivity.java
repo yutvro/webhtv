@@ -447,7 +447,18 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         refreshDownloadButton(current);
         refreshTimerLabel();
         // 封面时右歌词列与底部加浅色半透明面板；其余样式直接落在粉桃底上。
+        // 全屏封面：隐藏左唱片列，歌词框拉满与底部控制框同宽左右对齐（lin 真机要求）；
+        // 黑胶/唱机恢复左唱片列 + 右歌词列原布局。
         int panelPad = (int) (14 * getResources().getDisplayMetrics().density);
+        binding.leftPanel.setVisibility(cover ? View.GONE : View.VISIBLE);
+        android.view.ViewGroup.MarginLayoutParams rightParams =
+                (android.view.ViewGroup.MarginLayoutParams) binding.rightPanel.getLayoutParams();
+        rightParams.setMarginStart(cover ? 0 : (int) (44 * getResources().getDisplayMetrics().density));
+        binding.rightPanel.setLayoutParams(rightParams);
+        binding.rightPanel.setPadding(cover ? panelPad : (int) (20 * getResources().getDisplayMetrics().density),
+                cover ? panelPad / 2 : 0,
+                cover ? panelPad : (int) (8 * getResources().getDisplayMetrics().density),
+                cover ? panelPad / 2 : 0);
         binding.rightPanel.setBackgroundResource(cover ? R.drawable.shape_music_light_player_panel : 0);
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_light_player_panel : 0);
         binding.bottomPanel.setPadding(cover ? panelPad : 0, cover ? panelPad / 2 : 0,
