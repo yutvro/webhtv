@@ -758,7 +758,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         scrolledLyricLine = line;
         LinearSmoothScroller scroller = new LinearSmoothScroller(this) {
             @Override
-            protected int calculateDyToMakeVisible(View view, int snapPreference) {
+            public int calculateDyToMakeVisible(View view, int snapPreference) {
                 // 目标：当前行顶边落在歌词区 2/5 高度（返回值=目标位置-当前顶边，
                 // 与 LinearSmoothScroller SNAP_TO_START 的 boxStart-childStart 同号）。
                 return binding.lyrics.getHeight() * 2 / 5 - view.getTop();
