@@ -94,6 +94,10 @@ public class MusicFragment extends BaseFragment {
     private Runnable retryAction;
     // 用户点分类页签时置位：分类歌曲加载完直接进播放页播第一首，队列为该分类全部歌曲。
     private boolean autoPlayCategory;
+    // 跳迷你条前的焦点（菜单键/顶行上/网格末行下进入时保存，返回/菜单/上键恢复原位置）。
+    private View focusBeforeMini;
+    private int focusBeforeMiniPosition = RecyclerView.NO_POSITION;
+    private Mode focusBeforeMiniMode;
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -1196,6 +1200,134 @@ public class MusicFragment extends BaseFragment {
         trackAdapter.setItems(tracks);
         binding.detailSubtitle.setText(getString(R.string.music_track_count, tracks.size()));
         setStatus(tracks.isEmpty() ? getString(R.string.music_empty) : "");
+    }
+
+
+    // ---------- 迷你条焦点捷径（遥控够不着播放键的修复） ----------
+
+    /**
+     * 列表页按键拦截（MusicActivity.dispatchKeyEvent 转发，只处理按下）：
+     * - 菜单键：焦点直达迷你条播放键；已在迷你条时再按菜单回列表原位置；
+     * - 顶行（页签/源药丸/搜索行）向上无处可去时直达迷你条播放键，向下照常进网格；
+     * - 网格最后一行向下到迷你条（还有下一页时不拦截，照常滚动加载）；
+     * - 迷你条内向上/返回回列表原位置，左右在整条/播放/下一首间移焦（见 MusicMiniBar 焦点链）。
+     * 没歌迷你条隐藏时不拦截。返回 true 表示已消费。
+     */
+    public boolean handleMiniBarKey(KeyEvent event) {
+        if (binding == null || miniBar == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+        if (!miniBar.isBarVisible()) return false;
+        View focus = binding.getRoot().findFocus();
+        boolean inMini = miniBar.containsFocus(focus);
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_MENU -> {
+                if (inMini) restoreFocusBeforeMini();
+                else jumpToMiniBar(focus);
+                return true;
+            }
+            case KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                // 只在迷你条且有原位置可回时拦截返回，其余走逐级返回。
+                if (inMini && focusBeforeMiniMode == mode
+                        && (focusBeforeMini != null || focusBeforeMiniPosition != RecyclerView.NO_POSITION)) {
+                    restoreFocusBeforeMini();
+                    return true;
+                }
+                return false;
+            }
+            case KeyEvent.KEYCODE_DPAD_UP -> {
+                if (inMini) {
+                    restoreFocusBeforeMini();
+                    return true;
+                }
+                if (isTopRowFocus(focus)) {
+                    jumpToMiniBar(focus);
+                    return true;
+                }
+                return false;
+            }
+            case KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (!inMini && isGridLastRowFocus(focus) && !hasMorePages()) {
+                    jumpToMiniBar(focus);
+                    return true;
+                }
+                return false;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
+    /** 保存当前焦点后直达迷你条播放键（蓝圈焦点环在播放键上）。 */
+    private void jumpToMiniBar(View focus) {
+        focusBeforeMini = focus;
+        focusBeforeMiniMode = mode;
+        focusBeforeMiniPosition = RecyclerView.NO_POSITION;
+        // getChildAdapterPosition 只接受 recycler 的直接子项，非网格焦点先判父级防抛异常。
+        if (focus != null && focus.getParent() == binding.recycler) {
+            focusBeforeMiniPosition = binding.recycler.getChildAdapterPosition(focus);
+        }
+        miniBar.playView().requestFocus();
+    }
+
+    /** 回跳迷你条前的位置：原控件还在用原控件，网格项被回收则按位置找回，都不行落首项/页签。 */
+    private void restoreFocusBeforeMini() {
+        View saved = focusBeforeMini;
+        int position = focusBeforeMiniPosition;
+        boolean sameMode = focusBeforeMiniMode == mode;
+        focusBeforeMini = null;
+        focusBeforeMiniPosition = RecyclerView.NO_POSITION;
+        focusBeforeMiniMode = null;
+        if (sameMode && saved != null && saved.isShown() && saved.isAttachedToWindow() && saved.isFocusable()
+                && (position == RecyclerView.NO_POSITION
+                || (saved.getParent() == binding.recycler
+                && binding.recycler.getChildAdapterPosition(saved) == position))) {
+            saved.requestFocus();
+            return;
+        }
+        if (sameMode && position != RecyclerView.NO_POSITION) {
+            RecyclerView.ViewHolder holder = binding.recycler.findViewHolderForAdapterPosition(position);
+            if (holder != null && holder.itemView.isShown()) {
+                holder.itemView.requestFocus();
+                return;
+            }
+            // 原位置已滚出屏幕：滚回去再落焦。
+            binding.recycler.scrollToPosition(position);
+            binding.recycler.post(() -> {
+                if (binding == null) return;
+                RecyclerView.ViewHolder target = binding.recycler.findViewHolderForAdapterPosition(position);
+                if (target != null && target.itemView.isShown()) target.itemView.requestFocus();
+                else ensureVisibleFocusNow();
+            });
+            return;
+        }
+        restoreFocus(firstGridItemOrTab(mode));
+    }
+
+    /** 焦点是否在顶部行：分类/本地页签、源药丸、搜索框/搜索按钮、详情头按钮。 */
+    private boolean isTopRowFocus(View focus) {
+        if (focus == null) return false;
+        if (focus == binding.source || focus == binding.searchInput || focus == binding.searchGo
+                || focus == binding.detailBack || focus == binding.playAll
+                || focus == binding.clearRecent) return true;
+        return categoryButtons.contains(focus) || tabButtons.contains(focus) || flagButtons.contains(focus);
+    }
+
+    /** 焦点是否在网格最后一行。 */
+    private boolean isGridLastRowFocus(View focus) {
+        if (focus == null || binding.recycler.getAdapter() == null) return false;
+        if (focus.getParent() != binding.recycler) return false;
+        int position = binding.recycler.getChildAdapterPosition(focus);
+        if (position == RecyclerView.NO_POSITION) return false;
+        int count = binding.recycler.getAdapter().getItemCount();
+        if (count <= 0) return false;
+        RecyclerView.LayoutManager manager = binding.recycler.getLayoutManager();
+        int span = manager instanceof GridLayoutManager grid ? grid.getSpanCount() : 1;
+        return position / span >= (count - 1) / span;
+    }
+
+    /** 浏览网格还有下一页时末行向下先滚动加载，不跳迷你条（菜单键仍可直达）。 */
+    private boolean hasMorePages() {
+        return mode == Mode.BROWSE && page < pageCount;
     }
 
     // ---------- 通用 ----------

@@ -2,6 +2,7 @@ package com.fongmi.android.tv.ui.activity;
 
 import android.content.Context;
 import android.content.Intent;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -36,6 +37,15 @@ public class MusicActivity extends BaseActivity {
                 return container;
             }
         };
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // 菜单键直达迷你条等焦点捷径由 fragment 先处理，未消费再走默认（返回逐级等）。
+        androidx.fragment.app.Fragment fragment =
+                getSupportFragmentManager().findFragmentById(container.getId());
+        if (fragment instanceof MusicFragment music && music.handleMiniBarKey(event)) return true;
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

@@ -22,11 +22,45 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         binding.getRoot().setFocusableInTouchMode(true);
         binding.play.setFocusable(true);
         binding.next.setFocusable(true);
+        // 迷你条内左右移焦链：整条（OK 进播放页）↔ 播放/暂停 ↔ 下一首，两端自锁不丢焦；
+        // 上下由 MusicFragment 拦截（向上回列表原位置），这里先自锁防焦点乱跳进网格。
+        binding.getRoot().setNextFocusLeftId(binding.getRoot().getId());
+        binding.getRoot().setNextFocusRightId(binding.play.getId());
+        binding.play.setNextFocusLeftId(binding.getRoot().getId());
+        binding.play.setNextFocusRightId(binding.next.getId());
+        binding.next.setNextFocusLeftId(binding.play.getId());
+        binding.next.setNextFocusRightId(binding.next.getId());
+        for (View view : new View[]{binding.getRoot(), binding.play, binding.next}) {
+            view.setNextFocusUpId(view.getId());
+            view.setNextFocusDownId(view.getId());
+        }
         binding.getRoot().setOnClickListener(view -> openPlayer(view.getContext()));
         binding.play.setOnClickListener(view -> MusicPlayer.toggle());
         binding.next.setOnClickListener(view -> MusicPlayer.next());
         MusicPlayer.addListener(this);
         refresh();
+    }
+
+    /** 迷你条是否可见（有当前歌曲才显示，没歌时菜单键不直达）。 */
+    public boolean isBarVisible() {
+        return binding.getRoot().getVisibility() == View.VISIBLE;
+    }
+
+    public View rootView() {
+        return binding.getRoot();
+    }
+
+    public View playView() {
+        return binding.play;
+    }
+
+    public View nextView() {
+        return binding.next;
+    }
+
+    /** 焦点是否在迷你条内（整条/播放/下一首任一）。 */
+    public boolean containsFocus(View focus) {
+        return focus == binding.getRoot() || focus == binding.play || focus == binding.next;
     }
 
     public void release() {
