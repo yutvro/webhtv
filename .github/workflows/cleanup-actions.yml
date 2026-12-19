@@ -1,0 +1,45 @@
+name: Cleanup Actions History
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_latest:
+        description: "保留最近几次构建记录（不含本次清理）"
+        required: true
+        default: "5"
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old workflow runs and their artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ inputs.keep_latest }}
+          CURRENT_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          echo "保留最近 ${KEEP} 次，当前清理运行 ${CURRENT_RUN} 不删"
+          ids=$(gh api --paginate "repos/${{ github.repository }}/actions/runs?per_page=100" \
+            --jq '.workflow_runs[].id')
+          kept=0
+          deleted=0
+          for id in $ids; do
+            if [ "$id" = "$CURRENT_RUN" ]; then
+              continue
+            fi
+            if [ "$kept" -lt "$KEEP" ]; then
+              kept=$((kept + 1))
+              echo "保留 run $id"
+              continue
+            fi
+            echo "删除 run $id"
+            gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" || echo "删除失败 run $id（可能正在运行）"
+            deleted=$((deleted + 1))
+          done
+          echo "完成：保留 $kept 次，删除 $deleted 次"
