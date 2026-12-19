@@ -446,12 +446,14 @@ public final class MusicSheets {
 
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
         final View[] activeItem = new View[1];
+        final View[] firstItem = new View[1];
         Runnable render = new Runnable() {
             @Override
             public void run() {
                 sort.setText(reversed[0] ? "↓ 倒序" : "↑ 正序");
                 list.removeAllViews();
                 activeItem[0] = null;
+                firstItem[0] = null;
                 if (queue.isEmpty()) {
                     list.addView(text(activity, "播放列表为空", SUB, 15, false));
                     wire(sort, sort, sort, sort, sort);
@@ -500,6 +502,7 @@ public final class MusicSheets {
                     });
                     list.addView(item);
                 }
+                firstItem[0] = items.get(0);
                 // 显式链：正/倒序 <-> 首项 <-> ... <-> 末项，左右自锁、两端自锁；
                 // 焦点移动时 NestedScrollView 自动滚动跟随，上下都能滚到头。
                 wire(sort, sort, sort, sort, items.get(0));
@@ -515,7 +518,7 @@ public final class MusicSheets {
             reversed[0] = !reversed[0];
             Prefers.put("music_queue_reversed", reversed[0]);
             render.run();
-            scrollQueueToCurrent(scroll, list, activeItem);
+            focusAfterQueueSort(scroll, list, activeItem, firstItem, sort);
         });
         render.run();
 
@@ -549,6 +552,31 @@ public final class MusicSheets {
                 if (item == null) return;
                 int target = list.getTop() + item.getTop() - scroll.getHeight() / 3;
                 scroll.scrollTo(0, Math.max(0, target));
+            }
+        });
+    }
+
+    /**
+     * 切正/倒序后把焦点从排序按钮移到当前歌行：长歌单滚动定位到当前行时，
+     * header 里的排序按钮已被滚出屏幕，焦点留在它上面就看不见蓝圈、上下键也像没反应。
+     * 无当前歌落首项并滚回顶部（首项可见），空单才回排序按钮。等重排后首帧布局再滚+落焦，
+     * 否则 getTop() 还是旧值；落焦后上下链由 render 里重接的显式链走，两端自锁不丢焦。
+     */
+    private static void focusAfterQueueSort(CustomNestedScrollView scroll, LinearLayout list,
+                                            View[] activeItem, View[] firstItem, View sort) {
+        scroll.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                scroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                View target = activeItem[0] != null ? activeItem[0]
+                        : firstItem[0] != null ? firstItem[0] : sort;
+                if (activeItem[0] != null) {
+                    int top = list.getTop() + activeItem[0].getTop() - scroll.getHeight() / 3;
+                    scroll.scrollTo(0, Math.max(0, top));
+                } else {
+                    scroll.scrollTo(0, 0);
+                }
+                target.requestFocus();
             }
         });
     }
@@ -718,7 +746,8 @@ public final class MusicSheets {
             root.addView(labelRow);
             bars[i] = new SeekBar(activity);
             tintSeekBar(bars[i]);
-            bars[i].setFocusable(true);
+            // 必须走 makeFocusable 拿蓝圈 foreground，只 setFocusable 焦点落在滑杆上也看不见。
+            makeFocusable(bars[i]);
             bars[i].setMax(60);
             bars[i].setProgress(values[i][0]);
             bars[i].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -997,7 +1026,7 @@ public final class MusicSheets {
         container.addView(labelRow);
         SeekBar bar = new SeekBar(activity);
         tintSeekBar(bar);
-        bar.setFocusable(true);
+        makeFocusable(bar);
         bar.setMax(max - min);
         bar.setProgress(value - min);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1027,7 +1056,7 @@ public final class MusicSheets {
         name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row.addView(name);
         Switch toggle = new Switch(activity);
-        toggle.setFocusable(true);
+        makeFocusable(toggle);
         toggle.setChecked(checked);
         toggle.setOnCheckedChangeListener((button, isChecked) -> callback.run(isChecked));
         row.addView(toggle);

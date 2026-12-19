@@ -2,6 +2,7 @@ package com.fongmi.android.tv.setting;
 
 import com.fongmi.android.tv.bean.Channel;
 import com.fongmi.android.tv.bean.Class;
+import com.fongmi.android.tv.bean.Filter;
 import com.fongmi.android.tv.bean.Group;
 import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Flag;
@@ -9,6 +10,7 @@ import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Keep;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.bean.Value;
 import com.fongmi.android.tv.bean.Vod;
 
 import java.util.ArrayList;
@@ -130,6 +132,17 @@ public class AdultFilter {
     // 不能因「欧美女」含「美女」子串被杀。整名锚定，成人分类名拼凑（如欧美女优）不命中。
     private static final Pattern MUSIC_CATEGORY = Pattern.compile(
             "^(华语|欧美|日韩|港台|内地|大陆|韩国|日本|台湾|香港)?(男|女)(歌手|歌星|艺人)?$");
+
+    // 筛选选项专用补充词：筛选值是类型/地区/年份/排序等短标签，只删明确成人选项，
+    // 不能套视频最严规则的单字/泛词（色/黄/睡/吻/hot 等会误杀正常筛选值，
+    // 如排序值 v=hot、类型「爱情」）。在 MUSIC_EXPLICIT_KEYWORDS（情色/成人/色情/
+    // 无码/番号/三级片等）之外补筛选里常见的裸标签「伦理」「限制级」与英文 erotic；
+    // adult/sex/nsfw/r18 走整词匹配，避免误伤含子串的正常值。
+    private static final String[] FILTER_EXPLICIT_KEYWORDS = {
+            "伦理", "限制级", "erotic"
+    };
+    private static final Pattern FILTER_WORD = Pattern.compile(
+            "(?i)(?<![a-z0-9])(adult|sex|nsfw|r18|r-18|18\\+)(?![a-z0-9])");
 
     /**
      * 音乐站判定：key 以 Music 开头（MusicAi* 等），或站名含音乐/电台/舞曲/音频；听书排除。
@@ -270,7 +283,12 @@ public class AdultFilter {
             boolean adult = music
                     ? !isMusicCategoryName(type.getTypeName()) && matchesExplicit(type.getTypeName())
                     : matches(type.getTypeName());
-            if (!adult) types.add(type);
+            if (!adult) {
+                // 分类保留不等于筛选选项干净：豆瓣电影等分类的筛选里仍有「情色」
+                // 等成人选项，必须一并移除（手机/TV 共用此入口，一处生效）。
+                filterTypeFilters(type, music);
+                types.add(type);
+            }
         }
         result.setTypes(types);
         List<Vod> list = new ArrayList<>();
@@ -281,6 +299,58 @@ public class AdultFilter {
         }
         result.setList(list);
         return result;
+    }
+
+    /** 筛选选项是否明确成人：只查选项显示名 n 与值 v，不查筛选组 key（id 类标识，hot 误杀教训）。 */
+    private static boolean isAdultFilterValue(Value value, boolean music) {
+        if (value == null) return false;
+        // 音乐正常歌手分类整名放行（欧美女/华语男等），与分类过滤同一规则。
+        if (music && isMusicCategoryName(value.getN())) return false;
+        if (matchesExplicit(value.getN(), value.getV())) return true;
+        for (String text : new String[]{value.getN(), value.getV()}) {
+            if (text == null || text.isEmpty()) continue;
+            String lower = text.toLowerCase(Locale.ROOT);
+            for (String keyword : FILTER_EXPLICIT_KEYWORDS) if (lower.contains(keyword)) return true;
+            if (FILTER_WORD.matcher(lower).find()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 移除一个分类筛选组里的成人选项：只删命中的选项，不因单个选项删整组；
+     * 组内选项全被删时才整组隐藏。复制 Filter/Value 后再改，源列表与源对象
+     * （含 Result.getFilters() 里共用的同一份列表）不被触碰，关屏蔽后重新
+     * 拉取/派生即可恢复；无成人选项时不替换原列表。
+     */
+    private static void filterTypeFilters(Class type, boolean music) {
+        List<Filter> filters = type.getFilters();
+        if (filters.isEmpty()) return;
+        List<Filter> kept = new ArrayList<>();
+        boolean changed = false;
+        for (Filter filter : filters) {
+            if (filter == null) {
+                changed = true;
+                continue;
+            }
+            List<Value> values = new ArrayList<>();
+            boolean removed = false;
+            for (Value value : filter.getValue()) {
+                if (value == null || isAdultFilterValue(value, music)) removed = true;
+                else values.add(value.copy());
+            }
+            if (!removed) {
+                kept.add(filter.copy());
+            } else {
+                changed = true;
+                // 原组非空且选项全删才整组隐藏；还有正常选项时保留该组。
+                if (!values.isEmpty()) {
+                    Filter copy = filter.copy();
+                    copy.setValue(values);
+                    kept.add(copy);
+                }
+            }
+        }
+        if (changed) type.setFilters(kept);
     }
 
     public static boolean isAdultVod(Vod vod) {

@@ -59,8 +59,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import okhttp3.Request;
 import okhttp3.Response;
@@ -96,6 +98,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private String failHandledTrackId = "";
     private int consecutiveFailures;
     private boolean failStopToastShown;
+    // T4 音质解析防循环：同一首歌只自动解析一次（进行中不重复发请求，
+    // 已尝试后不自动重试），切歌时在 refresh() 清除尝试记录再允许试。
+    // 只在主线程读写（点击入口与 App.post 回调），后台线程只跑 resolve。
+    private final Set<String> qualityResolvingTrackIds = new HashSet<>();
+    private String qualityResolveAttemptedTrackId;
+    private boolean qualityResolveFailed;
     private String lyricTrackId = "";
     private List<MusicLyric> lyricItems;
     // 已滚动到的歌词行，换行才滚一次，ticker 重复回调不重触发 smoothScroll。
@@ -132,6 +140,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 } else if (newState == RecyclerView.SCROLL_STATE_IDLE && lyricUserScrolling) {
                     lyricUserScrolling = false;
                     lyricFollowResumeAt = System.currentTimeMillis() + 3000;
+                    // 手动滑走后已滚记录失效：停稳约 3 秒后即使还在同一行也要
+                    // 滚回当前行（旧逻辑同行直接返回，同一行内永远不恢复跟随）。
+                    scrolledLyricLine = -1;
                 }
             }
         });
@@ -517,6 +528,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         }
         if (!track.id.equals(loadedTrackId)) {
             loadedTrackId = track.id;
+            // 切歌后音质可再试；进行中的解析不取消，回调按 trackId 校验当前歌。
+            qualityResolveAttemptedTrackId = null;
+            qualityResolveFailed = false;
             if (rotation != null) rotation.cancel();
             binding.disc.setRotation(0f);
             loadCoverWithFallback(track);
@@ -620,12 +634,17 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     /**
      * 只在换行时平滑滚一次，当前行停在歌词区约 2/5 高度处固定不动。
      * 旧实现 ticker 每 300ms 无条件 smoothScrollToPosition，动画被反复重启，
-     * 表现为上下跳动。行未变直接返回；手动滑动/暂停跟随期间、或列表未布局好时
-     * 不记账，下个 ticker 再试，恢复跟随后滚到当时当前行。
+     * 表现为上下跳动。正常跟随行未变直接返回；手动滑动/暂停跟随期间先失效
+     * 已滚记录再返回，恢复跟随后滚到当时当前行（还在同一行也滚回）；
+     * 列表未布局好时不记账，下个 ticker 再试。
      */
     private void scrollLyricTo(int line) {
-        if (line == scrolledLyricLine || binding == null) return;
-        if (lyricUserScrolling || System.currentTimeMillis() < lyricFollowResumeAt) return;
+        if (binding == null) return;
+        if (lyricUserScrolling || System.currentTimeMillis() < lyricFollowResumeAt) {
+            scrolledLyricLine = -1;
+            return;
+        }
+        if (line == scrolledLyricLine) return;
         if (binding.lyrics.getHeight() <= 0
                 || !(binding.lyrics.getLayoutManager() instanceof LinearLayoutManager)) return;
         scrolledLyricLine = line;
@@ -837,8 +856,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     /**
      * T4 音质选择：优先 playerContent 多音质（与羊壳一致），
      * 还没解析过就先后台解析一次拿音质列表；真单音质时再退回详情线路。
+     * resolveAttempted=true 表示本次点击已解析过一次（回调进来），无论成败
+     * 都不再解析：能进面板（多音质/多线路）就进，进不了只提示一次。
+     * 旧实现失败后 t4QualityNames 仍为空，回调递归又进解析分支，
+     * 「正在获取音质…」与请求无限循环。
      */
     private void showT4QualityDialog(MusicTrack track) {
+        showT4QualityDialog(track, false);
+    }
+
+    private void showT4QualityDialog(MusicTrack track, boolean resolveAttempted) {
         if (track.t4QualityNames != null && track.t4QualityNames.size() > 1) {
             String[] names = track.t4QualityNames.stream().map(MusicPlayerActivity::cleanQualityLabel).toArray(String[]::new);
             int checked = Math.max(0, Math.min(track.t4QualityIndex, names.length - 1));
@@ -853,23 +880,50 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             });
             return;
         }
-        if (track.t4QualityNames == null || track.t4QualityNames.isEmpty()) {
+        boolean hasQualityNames = track.t4QualityNames != null && !track.t4QualityNames.isEmpty();
+        String trackId = track.id == null ? "" : track.id;
+        if (!hasQualityNames && !resolveAttempted
+                && !trackId.equals(qualityResolveAttemptedTrackId)) {
+            if (qualityResolvingTrackIds.contains(trackId)) {
+                // 正常等待中：只提示状态，不重复发请求，也不设超时误判失败，
+                // 等解析回调回来再进面板或报失败。
+                Notify.show("正在获取音质…");
+                return;
+            }
+            qualityResolvingTrackIds.add(trackId);
             Notify.show("正在获取音质…");
             Task.execute(() -> {
+                boolean failed;
                 try {
                     MusicT4.resolve(track);
+                    failed = false;
                 } catch (Exception ignored) {
-                    // 解析失败也继续走下面的线路/单音质提示。
+                    failed = true;
                 }
+                boolean resolveFailed = failed;
                 App.post(() -> {
+                    qualityResolvingTrackIds.remove(trackId);
                     if (isFinishing() || isDestroyed()) return;
+                    MusicTrack current = MusicPlayer.current();
+                    // 解析期间已切歌：不把旧歌的面板/失败提示盖到新歌上；
+                    // 切回旧歌时 refresh 已清尝试记录，可重新试。
+                    if (current == null || !trackId.equals(current.id == null ? "" : current.id)) return;
+                    qualityResolveAttemptedTrackId = trackId;
+                    qualityResolveFailed = resolveFailed;
                     refreshQuality();
-                    showT4QualityDialog(track);
+                    showT4QualityDialog(track, true);
                 });
             });
             return;
         }
         if (track.t4FlagNames == null || track.t4FlagNames.size() <= 1) {
+            if (!hasQualityNames && qualityResolveFailed
+                    && trackId.equals(qualityResolveAttemptedTrackId)) {
+                // 解析失败且没有可进的线路面板：明确失败，不再自动重试，
+                // 同一首歌再点也只重复这句提示、不发请求，切歌后才可再试。
+                Notify.show("获取音质失败，当前无法切换音质");
+                return;
+            }
             String only = track.t4QualityNames != null && !track.t4QualityNames.isEmpty()
                     ? cleanQualityLabel(track.t4QualityNames.get(0))
                     : track.t4FlagNames != null && !track.t4FlagNames.isEmpty() ? cleanQualityLabel(track.t4FlagNames.get(0)) : "";

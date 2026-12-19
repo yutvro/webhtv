@@ -83,6 +83,12 @@ public class MusicFragment extends BaseFragment {
 
     private boolean loading;
     private boolean loadingMore;
+    // 加载更多独立代次：每轮一个 token，取消/超时/切分类/切源/onResume 都递增作废，
+    // 迟到回调凭 token 失效被丢弃，不会误清新一轮的 loadingMore。
+    private int loadingMoreGeneration;
+    private Runnable loadingMoreTimeout;
+    private boolean resumed;
+    private static final long LOADING_MORE_TIMEOUT_MS = 30_000L;
     private boolean homeLoaded;
     private int page = 1;
     private int pageCount = 1;
@@ -90,6 +96,8 @@ public class MusicFragment extends BaseFragment {
     private String searchKeyword = "";
     private int generation;
     // 空/失败自动重试与默认分类回退（不缓存空结果，避免切回来永远空白）。
+    // autoAdvanceCategory 只由初始自动加载（loadHome 首个分类及其自动往后找）置位；
+    // 手动点分类/搜索/本地页签/程序恢复一律清掉，空/失败只显示可重试，不自动跳下一分类。
     private int autoRetryCount;
     private boolean autoAdvanceCategory;
     private Runnable retryAction;
@@ -229,7 +237,12 @@ public class MusicFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        resumed = true;
         if (binding == null) return;
+        // 从播放页等处返回：上一轮加载更多若还没回来直接作废清标志（页码未推进，
+        // 末行再向下会重试同一页），不让 loadingMore 卡死把向下键变死键进不了迷你条。
+        // 若回调已在离开期间完成并追加，这里只是无副作用地递增代次。
+        cancelLoadingMore();
         ensureT4Site();
         refreshSource();
         // 配置可能刚导入/切换：源变了或还没加载过就刷新首页内容。
@@ -260,6 +273,7 @@ public class MusicFragment extends BaseFragment {
 
     @Override
     public void onPause() {
+        resumed = false;
         // 离开音乐页（切页签/进播放页）不拦截返回键，回来 onResume 再恢复。
         if (backCallback != null) backCallback.setEnabled(false);
         super.onPause();
@@ -268,6 +282,7 @@ public class MusicFragment extends BaseFragment {
     @Override
     public void onDestroyView() {
         generation++;
+        cancelLoadingMore();
         if (binding != null && focusTracker != null) {
             binding.getRoot().getViewTreeObserver().removeOnGlobalFocusChangeListener(focusTracker);
         }
@@ -456,7 +471,9 @@ public class MusicFragment extends BaseFragment {
         if (binding == null) return;
         generation++;
         loading = false;
-        loadingMore = false;
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         homeLoaded = false;
         categories = new ArrayList<>();
         vods.clear();
@@ -573,6 +590,10 @@ public class MusicFragment extends BaseFragment {
 
     private void showFavorites() {
         generation++;
+        loading = false;
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         retryAction = null;
         mode = Mode.FAVORITES;
         updateChrome();
@@ -586,6 +607,10 @@ public class MusicFragment extends BaseFragment {
 
     private void showRecent() {
         generation++;
+        loading = false;
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         retryAction = null;
         mode = Mode.RECENT;
         updateChrome();
@@ -601,6 +626,10 @@ public class MusicFragment extends BaseFragment {
     /** 已下载页：本地文件列表，点击跳播放页离线播放（队列为已下载列表），长按多选批量删除。 */
     private void showDownloaded() {
         generation++;
+        loading = false;
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         retryAction = null;
         mode = Mode.DOWNLOADED;
         updateChrome();
@@ -659,7 +688,9 @@ public class MusicFragment extends BaseFragment {
         mode = Mode.BROWSE;
         generation++;
         loading = false;
-        loadingMore = false;
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 5));
         binding.recycler.setAdapter(playlistAdapter);
@@ -711,8 +742,11 @@ public class MusicFragment extends BaseFragment {
         }
         Site target = site;
         int token = ++generation;
+        cancelLoadingMore();
         loading = true;
         autoRetryCount = 0;
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         retryAction = this::loadHome;
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Task.execute(() -> {
@@ -728,9 +762,8 @@ public class MusicFragment extends BaseFragment {
                     homeLoaded = !categories.isEmpty() || !homeList.isEmpty();
                     buildCategories();
                     if (!categories.isEmpty()) {
-                        // 默认选第一个有内容的分类（歌单优先），空分类自动往后找。
-                        autoAdvanceCategory = true;
-                        selectCategory(0);
+                        // 初始自动加载：默认选第一个有内容的分类（歌单优先），空分类自动往后找。
+                        selectCategory(0, false, true);
                     } else if (!homeList.isEmpty()) {
                         currentTid = "";
                         searchKeyword = "";
@@ -781,8 +814,7 @@ public class MusicFragment extends BaseFragment {
                     homeLoaded = !categories.isEmpty() || !homeList.isEmpty();
                     buildCategories();
                     if (!categories.isEmpty()) {
-                        autoAdvanceCategory = true;
-                        selectCategory(0);
+                        selectCategory(0, false, true);
                     } else if (!homeList.isEmpty()) {
                         currentTid = "";
                         searchKeyword = "";
@@ -835,7 +867,7 @@ public class MusicFragment extends BaseFragment {
             Class type = categories.get(i);
             int index = i;
             com.google.android.material.button.MaterialButton button = chip(type.getTypeName());
-            button.setOnClickListener(view -> selectCategory(index, true));
+            button.setOnClickListener(view -> selectCategory(index, true, false));
             categoryButtons.add(button);
             binding.categories.addView(button);
         }
@@ -847,26 +879,34 @@ public class MusicFragment extends BaseFragment {
         ensureVisibleFocus();
     }
 
+    /** 程序恢复（回浏览/退搜索）：不自动播、不自动跳下一分类，空/失败显示可重试。 */
     private void selectCategory(int index) {
-        selectCategory(index, false);
+        selectCategory(index, false, false);
     }
 
-    private void selectCategory(int index, boolean autoPlay) {
+    /**
+     * @param autoPlay         加载成功后是否直接播放（只有手动点分类为 true）
+     * @param allowAutoAdvance 空/失败是否自动往后找分类（只有初始自动加载为 true；
+     *                         手动点分类在初始加载窗口内介入时也由此清掉自动推进）
+     */
+    private void selectCategory(int index, boolean autoPlay, boolean allowAutoAdvance) {
         if (index < 0 || index >= categories.size()) return;
+        cancelLoadingMore();
         // 从收藏/最近/已下载点分类也要回首页：先切浏览模式+网格，
         // 否则 loadCategory 回调因 mode 不是 BROWSE 被丢弃，首页空白，
         // 还得再点一次本地页签才能回来。
         if (mode != Mode.BROWSE) {
             mode = Mode.BROWSE;
             loading = false;
-            loadingMore = false;
             updateChrome();
             binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 5));
             binding.recycler.setAdapter(playlistAdapter);
         }
         autoRetryCount = 0;
+        autoAdvanceCategory = allowAutoAdvance;
         autoPlayCategory = autoPlay;
-        retryAction = () -> selectCategory(index, autoPlay);
+        // 点「点击重试」是手动重试本分类：成功照常按 autoPlay 处理，但不再自动跳下一分类。
+        retryAction = () -> selectCategory(index, autoPlay, false);
         searchKeyword = "";
         currentTid = categories.get(index).getTypeId();
         page = 1;
@@ -885,45 +925,73 @@ public class MusicFragment extends BaseFragment {
 
     private void loadCategory(boolean more) {
         Site target = site;
-        if (target == null) return;
+        if (target == null) {
+            if (more) cancelLoadingMore();
+            return;
+        }
         int token = more ? generation : ++generation;
-        if (more) loadingMore = true;
-        else {
+        int moreToken = more ? beginLoadingMore() : 0;
+        if (!more) {
+            cancelLoadingMore();
             loading = true;
             setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String tid = currentTid;
-        String requestPage = String.valueOf(page);
+        // 页码成功才推进：more 请求 page+1 但不预先改 page，失败/超时/取消下次重试同一页。
+        int requestPage = more ? page + 1 : page;
         Task.execute(() -> {
             try {
-                Result result = SiteApi.categoryContent(target.getKey(), tid, requestPage, false, new HashMap<>());
+                Result result = SiteApi.categoryContent(target.getKey(), tid, String.valueOf(requestPage), false, new HashMap<>());
                 App.post(() -> {
-                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                    // 迟到回调（已被取消/超时/新一轮取代）直接丢弃，不误清新一轮标志。
+                    if (more && moreToken != loadingMoreGeneration) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) {
+                        if (more) finishLoadingMore(moreToken);
+                        return;
+                    }
+                    if (more) finishLoadingMore(moreToken);
                     loading = false;
-                    loadingMore = false;
-                    pageCount = Math.max(page, result.getPageCount());
                     List<Vod> list = result.getList() == null ? new ArrayList<>() : result.getList();
-                    if (!more && list.isEmpty()) {
+                    if (more) {
+                        if (list.isEmpty()) {
+                            // 空页视为到末尾：不推进页码，末行向下可进迷你条，不反复重试空页。
+                            pageCount = page;
+                            return;
+                        }
+                        page = requestPage;
+                        pageCount = Math.max(page, result.getPageCount());
+                        autoAdvanceCategory = false;
+                        showVods(list, true);
+                        return;
+                    }
+                    pageCount = Math.max(page, result.getPageCount());
+                    if (list.isEmpty()) {
                         handleEmptyCategory();
                         return;
                     }
                     autoAdvanceCategory = false;
-                    showVods(list, more);
-                    if (!more && autoPlayCategory) {
+                    showVods(list, false);
+                    if (autoPlayCategory) {
                         autoPlayCategory = false;
                         playCategoryTracks(new ArrayList<>(list), token);
                     }
                 });
             } catch (Exception e) {
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (more && moreToken != loadingMoreGeneration) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) {
+                        if (more) finishLoadingMore(moreToken);
+                        return;
+                    }
+                    if (more) finishLoadingMore(moreToken);
                     loading = false;
-                    loadingMore = false;
+                    // more 失败 page 未推进，下次向下/滚动重试同一页，不跳页。
                     if (more) Notify.show(getString(R.string.music_t4_load_failed, messageOf(e)));
                     else if (autoRetryCount < 1) {
                         autoRetryCount++;
                         loadCategory(false);
                     } else if (!advanceCategory()) {
+                        autoPlayCategory = false;
                         setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
                     }
                 });
@@ -931,17 +999,25 @@ public class MusicFragment extends BaseFragment {
         });
     }
 
-    /** 分类空结果：先自动重试一次，再自动切下一个分类，都不行给点击重试。不缓存空。 */
+    /**
+     * 分类空结果：先自动重试一次本分类；只有初始自动加载才再自动切下一个分类，
+     * 手动点/程序恢复的分类停在本分类显示空状态可点击重试，不自动跳、不自动播下一分类。
+     * 不缓存空。
+     */
     private void handleEmptyCategory() {
         if (autoRetryCount < 1) {
             autoRetryCount++;
             loadCategory(false);
             return;
         }
+        boolean wasAutoAdvance = autoAdvanceCategory;
         if (advanceCategory()) return;
+        autoPlayCategory = false;
         vods.clear();
         playlistAdapter.setItems(new ArrayList<>());
-        setRetryStatus("源加载失败：各分类暂无内容，可点右上角切换数据源");
+        setRetryStatus(wasAutoAdvance
+                ? "源加载失败：各分类暂无内容，可点右上角切换数据源"
+                : "该分类暂无内容，可点右上角切换数据源");
     }
 
     private boolean advanceCategory() {
@@ -951,10 +1027,12 @@ public class MusicFragment extends BaseFragment {
             if (categories.get(i).getTypeId().equals(currentTid)) current = i;
         }
         if (current >= 0 && current + 1 < categories.size()) {
-            selectCategory(current + 1, autoPlayCategory);
+            // 自动往后找只发生在初始自动加载，永不自动播放找到的分类。
+            selectCategory(current + 1, false, true);
             return true;
         }
         autoAdvanceCategory = false;
+        autoPlayCategory = false;
         return false;
     }
 
@@ -969,8 +1047,10 @@ public class MusicFragment extends BaseFragment {
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 5));
         binding.recycler.setAdapter(playlistAdapter);
+        cancelLoadingMore();
         autoRetryCount = 0;
         autoAdvanceCategory = false;
+        autoPlayCategory = false;
         retryAction = this::startSearch;
         searchKeyword = keyword;
         currentTid = "";
@@ -982,37 +1062,63 @@ public class MusicFragment extends BaseFragment {
 
     private void loadSearch(boolean more) {
         Site target = site;
-        if (target == null) return;
+        if (target == null) {
+            if (more) cancelLoadingMore();
+            return;
+        }
         int token = more ? generation : ++generation;
-        if (more) loadingMore = true;
-        else {
+        int moreToken = more ? beginLoadingMore() : 0;
+        if (!more) {
+            cancelLoadingMore();
             loading = true;
             setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         }
         String keyword = searchKeyword;
-        String requestPage = String.valueOf(page);
+        // 页码成功才推进：more 请求 page+1 但不预先改 page，失败/超时/取消下次重试同一页。
+        int requestPage = more ? page + 1 : page;
         Task.execute(() -> {
             try {
-                Result result = SiteApi.searchContent(target, keyword, false, requestPage);
+                Result result = SiteApi.searchContent(target, keyword, false, String.valueOf(requestPage));
                 App.post(() -> {
-                    if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                    // 迟到回调（已被取消/超时/新一轮取代）直接丢弃，不误清新一轮标志。
+                    if (more && moreToken != loadingMoreGeneration) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) {
+                        if (more) finishLoadingMore(moreToken);
+                        return;
+                    }
+                    if (more) finishLoadingMore(moreToken);
                     loading = false;
-                    loadingMore = false;
-                    pageCount = Math.max(page, result.getPageCount());
                     List<Vod> list = result.getList() == null ? new ArrayList<>() : result.getList();
-                    if (!more && list.isEmpty() && autoRetryCount < 1) {
+                    if (more) {
+                        if (list.isEmpty()) {
+                            // 空页视为到末尾：不推进页码，末行向下可进迷你条，不反复重试空页。
+                            pageCount = page;
+                            return;
+                        }
+                        page = requestPage;
+                        pageCount = Math.max(page, result.getPageCount());
+                        showVods(list, true);
+                        return;
+                    }
+                    pageCount = Math.max(page, result.getPageCount());
+                    if (list.isEmpty() && autoRetryCount < 1) {
                         autoRetryCount++;
                         loadSearch(false);
                         return;
                     }
-                    showVods(list, more);
-                    if (!more && list.isEmpty()) setRetryStatus(getString(R.string.music_empty));
+                    showVods(list, false);
+                    if (list.isEmpty()) setRetryStatus(getString(R.string.music_empty));
                 });
             } catch (Exception e) {
                 App.post(() -> {
-                    if (binding == null || token != generation) return;
+                    if (more && moreToken != loadingMoreGeneration) return;
+                    if (binding == null || token != generation || mode != Mode.BROWSE) {
+                        if (more) finishLoadingMore(moreToken);
+                        return;
+                    }
+                    if (more) finishLoadingMore(moreToken);
                     loading = false;
-                    loadingMore = false;
+                    // more 失败 page 未推进，下次向下/滚动重试同一页，不跳页。
                     if (more) Notify.show(getString(R.string.music_t4_search_failed, messageOf(e)));
                     else if (autoRetryCount < 1) {
                         autoRetryCount++;
@@ -1028,9 +1134,56 @@ public class MusicFragment extends BaseFragment {
     private void loadMore() {
         if (loading || loadingMore) return;
         if (TextUtils.isEmpty(searchKeyword) && TextUtils.isEmpty(currentTid)) return;
-        page++;
+        if (page >= pageCount) return;
+        // 不预先 page++：请求 page+1，成功回调才把 page 推进到该页；
+        // 失败/超时/取消 page 不动，下次重试同一页，不跳过一页。
         if (!TextUtils.isEmpty(searchKeyword)) loadSearch(true);
         else loadCategory(true);
+    }
+
+    /** 开始一轮加载更多：发新 token 并挂超时看门狗，返回 token 供回调核对。 */
+    private int beginLoadingMore() {
+        cancelLoadingMoreTimeout();
+        int token = ++loadingMoreGeneration;
+        loadingMore = true;
+        Runnable timeout = () -> {
+            if (token != loadingMoreGeneration) return;
+            // 超时视为本轮失败：清标志并作废 token，迟到回调被丢弃；
+            // page 从未推进，下次向下/滚动重试同一页。
+            loadingMoreGeneration++;
+            loadingMore = false;
+            loadingMoreTimeout = null;
+            if (resumed && binding != null && mode == Mode.BROWSE) {
+                Notify.show("加载更多超时，可再次向下重试");
+            }
+        };
+        loadingMoreTimeout = timeout;
+        App.post(timeout, LOADING_MORE_TIMEOUT_MS);
+        return token;
+    }
+
+    /** 本轮加载更多正常结束（成功/失败）：只清自己这一轮，迟到回调返回 false 不动新一轮。 */
+    private boolean finishLoadingMore(int token) {
+        if (token != loadingMoreGeneration) return false;
+        loadingMoreGeneration++;
+        loadingMore = false;
+        cancelLoadingMoreTimeout();
+        return true;
+    }
+
+    /**
+     * 作废在途加载更多并清标志：onResume 返回、切分类/搜索/本地页签/切源、
+     * 进播放页、销毁视图等路径统一走这里，迟到回调凭 token 失效被丢弃。
+     */
+    private void cancelLoadingMore() {
+        loadingMoreGeneration++;
+        loadingMore = false;
+        cancelLoadingMoreTimeout();
+    }
+
+    private void cancelLoadingMoreTimeout() {
+        if (loadingMoreTimeout != null) App.removeCallbacks(loadingMoreTimeout);
+        loadingMoreTimeout = null;
     }
 
     private void showVods(List<Vod> list, boolean append) {
@@ -1064,6 +1217,11 @@ public class MusicFragment extends BaseFragment {
         Vod target = null;
         for (Vod vod : vods) if (vod.getId().equals(item.id)) target = vod;
         if (target == null || site == null) return;
+        // 手动点歌单介入：作废在途加载更多/分类自动推进，回来不卡标志、不自动跳分类。
+        cancelLoadingMore();
+        loading = false;
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Site targetSite = site;
         int token = ++generation;
@@ -1139,6 +1297,8 @@ public class MusicFragment extends BaseFragment {
     private void playAndOpen(List<MusicTrack> list, int position) {
         if (list == null || list.isEmpty() || binding == null) return;
         if (position < 0 || position >= list.size()) return;
+        // 进播放页前作废在途加载更多，返回时标志已清、页码未推进可重试同一页。
+        cancelLoadingMore();
         tracks = list;
         MusicPlayer.play(list, position);
         startActivity(new Intent(requireContext(), MusicPlayerActivity.class));
@@ -1315,6 +1475,9 @@ public class MusicFragment extends BaseFragment {
 
     /** 退出搜索结果态：清关键词回浏览网格，焦点回搜索框。 */
     private void exitSearch() {
+        cancelLoadingMore();
+        autoAdvanceCategory = false;
+        autoPlayCategory = false;
         searchKeyword = "";
         binding.searchInput.setText("");
         updateCategoryStyles();
