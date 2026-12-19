@@ -15,6 +15,7 @@ import com.fongmi.android.tv.utils.ImgUtil;
 public class MusicMiniBar implements MusicPlayer.Listener {
 
     private final ViewMusicMiniBinding binding;
+    private Runnable onHiddenListener;
 
     public MusicMiniBar(ViewMusicMiniBinding binding) {
         this.binding = binding;
@@ -23,7 +24,7 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         binding.play.setFocusable(true);
         binding.next.setFocusable(true);
         // 迷你条内左右移焦链：整条（OK 进播放页）↔ 播放/暂停 ↔ 下一首，两端自锁不丢焦；
-        // 上下由 MusicFragment 拦截（向上回列表原位置），这里先自锁防焦点乱跳进网格。
+        // 上下由 MusicFragment 焦点图拦截（向上回原位置、向下自锁），这里先自锁防框架焦点乱跳。
         binding.getRoot().setNextFocusLeftId(binding.getRoot().getId());
         binding.getRoot().setNextFocusRightId(binding.play.getId());
         binding.play.setNextFocusLeftId(binding.getRoot().getId());
@@ -63,6 +64,11 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         return focus == binding.getRoot() || focus == binding.play || focus == binding.next;
     }
 
+    /** 迷你条由可见变隐藏（停播）时回调，宿主借此把焦点救回列表。 */
+    public void setOnHiddenListener(Runnable listener) {
+        this.onHiddenListener = listener;
+    }
+
     public void release() {
         MusicPlayer.removeListener(this);
     }
@@ -74,8 +80,12 @@ public class MusicMiniBar implements MusicPlayer.Listener {
 
     private void refresh() {
         MusicTrack track = MusicPlayer.current();
+        boolean wasVisible = binding.getRoot().getVisibility() == View.VISIBLE;
         binding.getRoot().setVisibility(track == null ? View.GONE : View.VISIBLE);
-        if (track == null) return;
+        if (track == null) {
+            if (wasVisible && onHiddenListener != null) onHiddenListener.run();
+            return;
+        }
         binding.title.setText(track.name);
         binding.artist.setText(track.subtitle()); // 加载时不显示「正在解析…」文字
         binding.play.setIconResource(MusicPlayer.isPlaying() ? R.drawable.ic_music_pause : R.drawable.ic_music_play);

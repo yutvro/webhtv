@@ -41,10 +41,10 @@ public class MusicActivity extends BaseActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // 菜单键直达迷你条等焦点捷径由 fragment 先处理，未消费再走默认（返回逐级等）。
+        // 遥控焦点图（方向/菜单/迷你条与搜索态返回）由 fragment 先处理，未消费再走默认逐级返回。
         androidx.fragment.app.Fragment fragment =
                 getSupportFragmentManager().findFragmentById(container.getId());
-        if (fragment instanceof MusicFragment music && music.handleMiniBarKey(event)) return true;
+        if (fragment instanceof MusicFragment music && music.handleFocusKey(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 

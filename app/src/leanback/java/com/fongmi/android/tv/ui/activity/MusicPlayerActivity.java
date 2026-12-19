@@ -137,6 +137,15 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricAdapter = new MusicLyricAdapter();
         binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
         binding.lyrics.setAdapter(lyricAdapter);
+        // 歌词区/舞台/标题只展示不聚焦：挡住后代焦点，遥控路径只走显式焦点图，
+        // 不会被歌词行或唱片吞掉（触摸点击切换歌词不受影响）。
+        binding.lyrics.setFocusable(false);
+        binding.lyrics.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        binding.stage.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        binding.lyricEmpty.setFocusable(false);
+        binding.lyricLine.setFocusable(false);
+        binding.title.setFocusable(false);
+        binding.artist.setFocusable(false);
         lyricAdapter.refreshStyle();
         rotation = ObjectAnimator.ofFloat(binding.disc, View.ROTATION, 0f, 360f);
         rotation.setDuration(24000);
@@ -174,6 +183,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.title.setOnLongClickListener(view -> { showMoreMenu(); return true; });
         binding.lyricsBtn.setOnClickListener(view -> toggleLyrics());
         binding.quality.setOnClickListener(view -> showQualityDialog());
+        // 歌单胶囊与底行歌单键同一入口，遥控可达、OK 打开播放列表。
+        binding.queuePosition.setOnClickListener(view -> showQueue());
         binding.download.setOnClickListener(view -> downloadCurrent());
         binding.timer.setOnClickListener(view -> MusicSheets.showTimer(this, this::refreshTimerLabel));
         binding.skip.setOnClickListener(view -> MusicSheets.showSkip(this));
@@ -253,6 +264,14 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         int keyCode = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         View focus = getCurrentFocus();
+        // 焦点丢失/落在隐藏或不可聚焦控件时，方向键先救回播放键并吞掉这一次，
+        // 不让遥控出现按了没反应的死键（面板打开时按键走面板窗口，不进这里）。
+        boolean dpad = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (dpad && !isValidFocus(focus)) {
+            if (down) binding.play.requestFocus();
+            return true;
+        }
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
@@ -298,26 +317,68 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         return super.dispatchKeyEvent(event);
     }
 
+    /** 焦点是否可用：存在、可见、可聚焦、可用，缺一即视为丢失需救援。 */
+    private boolean isValidFocus(View focus) {
+        return focus != null && focus.isShown() && focus.isFocusable() && focus.isEnabled();
+    }
+
+    /** 面板/弹窗关闭后焦点回打开它的按钮；打开者已隐藏则回播放键。 */
+    private void restoreFocus(View opener) {
+        View target = isValidFocus(opener) ? opener : binding.play;
+        target.post(() -> {
+            if (isValidFocus(target)) target.requestFocus();
+        });
+    }
+
     /**
-     * 显式焦点图（A1）：
-     *   close <-> styleSwitch
+     * 显式焦点图（三样式共用骨架，封面多一行收藏/更多）：
+     *   close <-> styleSwitch            （顶行，两端自锁、上自锁）
      *     |           |
-     *     +--(下)--> seek <--(下)-- quality（上回 styleSwitch）
-     *                  |  ^（底行任意键上回 seek；seek 左右=快退/快进，上离开，下到 play）
+     *   quality <-> queuePosition        （音质/歌单胶囊，两端自锁）
+     *     |           |                    封面：下到 favoriteCover/moreCover
+     *   [favoriteCover <-> moreCover]    （仅全屏封面，两端自锁）
+     *     \         /
+     *        seek                        （左右=快退/快进10秒，上回胶囊行，下到 play）
+     *          |
      *   mode <-> previous <-> play <-> next <-> queue <-> favorite <-> lyricsBtn
-     *        <-> download <-> skip <-> lyricStyle <-> timer（两端自锁不丢焦）
-     * 全屏封面时功能行隐藏：queue 右自锁，favoriteCover <-> moreCover，下到 seek。
-     * 切样式后若焦点落在被隐藏的行里，救回播放键，避免焦点丢失。
+     *        <-> download <-> skip <-> lyricStyle <-> timer
+     *                                      （底行两端自锁，上回 seek，下自锁；
+     *                                        封面功能行隐藏，queue 右自锁）
+     * 歌词区/舞台不可聚焦且挡后代焦点，不吞焦点、不挡路径。
+     * previousFocusId 为切换样式前（隐藏发生前）的焦点：落在新样式隐藏行时
+     * 映射到等价可见控件（收藏<->封面收藏、功能胶囊->封面更多、封面更多->歌单），
+     * 不等系统在隐藏时把焦点乱甩到首个控件；焦点本就可见则原地不动。
      */
-    private void setupFocusGraph(boolean cover) {
-        binding.close.setNextFocusDownId(cover ? R.id.favoriteCover : R.id.seek);
-        binding.styleSwitch.setNextFocusDownId(cover ? R.id.moreCover : R.id.quality);
-        binding.quality.setNextFocusUpId(R.id.styleSwitch);
+    private void setupFocusGraph(boolean cover, int previousFocusId) {
+        // 顶行 <-> 胶囊行：左右对位（close<->quality、styleSwitch<->queuePosition）。
+        binding.close.setNextFocusLeftId(R.id.close);
+        binding.close.setNextFocusRightId(R.id.styleSwitch);
+        binding.close.setNextFocusUpId(R.id.close);
+        binding.close.setNextFocusDownId(R.id.quality);
+        binding.styleSwitch.setNextFocusLeftId(R.id.close);
+        binding.styleSwitch.setNextFocusRightId(R.id.styleSwitch);
+        binding.styleSwitch.setNextFocusUpId(R.id.styleSwitch);
+        binding.styleSwitch.setNextFocusDownId(R.id.queuePosition);
+        binding.quality.setNextFocusLeftId(R.id.quality);
+        binding.quality.setNextFocusRightId(R.id.queuePosition);
+        binding.quality.setNextFocusUpId(R.id.close);
         binding.quality.setNextFocusDownId(cover ? R.id.favoriteCover : R.id.seek);
-        binding.favoriteCover.setNextFocusUpId(R.id.close);
-        binding.moreCover.setNextFocusUpId(R.id.styleSwitch);
+        binding.queuePosition.setNextFocusLeftId(R.id.quality);
+        binding.queuePosition.setNextFocusRightId(R.id.queuePosition);
+        binding.queuePosition.setNextFocusUpId(R.id.styleSwitch);
+        binding.queuePosition.setNextFocusDownId(cover ? R.id.moreCover : R.id.seek);
+        // 全屏封面收藏/更多行：上回胶囊行，下到进度条。
+        binding.favoriteCover.setNextFocusLeftId(R.id.favoriteCover);
+        binding.favoriteCover.setNextFocusRightId(R.id.moreCover);
+        binding.favoriteCover.setNextFocusUpId(R.id.quality);
         binding.favoriteCover.setNextFocusDownId(R.id.seek);
+        binding.moreCover.setNextFocusLeftId(R.id.favoriteCover);
+        binding.moreCover.setNextFocusRightId(R.id.moreCover);
+        binding.moreCover.setNextFocusUpId(R.id.queuePosition);
         binding.moreCover.setNextFocusDownId(R.id.seek);
+        // 进度条左右被快退/快进占用（dispatchKeyEvent），显式自锁防几何甩焦；上下离开。
+        binding.seek.setNextFocusLeftId(R.id.seek);
+        binding.seek.setNextFocusRightId(R.id.seek);
         binding.seek.setNextFocusUpId(cover ? R.id.favoriteCover : R.id.quality);
         binding.seek.setNextFocusDownId(R.id.play);
         View[] bottom = {binding.mode, binding.previous, binding.play, binding.next, binding.queue,
@@ -335,23 +396,27 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             bottom[i].setNextFocusRightId(right);
         }
         if (cover) binding.queue.setNextFocusRightId(R.id.queue);
-        binding.close.setNextFocusLeftId(R.id.close);
-        binding.close.setNextFocusRightId(R.id.styleSwitch);
-        binding.close.setNextFocusUpId(R.id.close);
-        binding.styleSwitch.setNextFocusLeftId(R.id.close);
-        binding.styleSwitch.setNextFocusRightId(R.id.styleSwitch);
-        binding.styleSwitch.setNextFocusUpId(R.id.styleSwitch);
-        binding.quality.setNextFocusLeftId(R.id.quality);
-        binding.quality.setNextFocusRightId(R.id.quality);
-        binding.favoriteCover.setNextFocusLeftId(R.id.favoriteCover);
-        binding.favoriteCover.setNextFocusRightId(R.id.moreCover);
-        binding.moreCover.setNextFocusLeftId(R.id.favoriteCover);
-        binding.moreCover.setNextFocusRightId(R.id.moreCover);
-        // seek 左右被快退/快进占用，显式自锁防系统几何把焦点甩走；上下离开。
-        binding.seek.setNextFocusLeftId(R.id.seek);
-        binding.seek.setNextFocusRightId(R.id.seek);
-        View focus = getCurrentFocus();
-        if (focus == null || !focus.isShown()) binding.play.post(() -> binding.play.requestFocus());
+        // 焦点救援：先按切换前焦点映射隐藏行，再兜底播放键。
+        View rescue = rescueTarget(previousFocusId, cover);
+        if (rescue != null) {
+            if (getCurrentFocus() != rescue) rescue.post(() -> rescue.requestFocus());
+        } else if (!isValidFocus(getCurrentFocus())) {
+            binding.play.post(() -> binding.play.requestFocus());
+        }
+    }
+
+    /** 切换样式后原焦点落在隐藏行时的等价可见控件；原焦点仍可见返回 null（不动）。 */
+    private View rescueTarget(int previousFocusId, boolean cover) {
+        if (cover) {
+            if (previousFocusId == R.id.favorite) return binding.favoriteCover;
+            if (previousFocusId == R.id.lyricsBtn || previousFocusId == R.id.download
+                    || previousFocusId == R.id.skip || previousFocusId == R.id.lyricStyle
+                    || previousFocusId == R.id.timer) return binding.moreCover;
+        } else {
+            if (previousFocusId == R.id.favoriteCover) return binding.favorite;
+            if (previousFocusId == R.id.moreCover) return binding.queue;
+        }
+        return null;
     }
 
     @Override
@@ -359,10 +424,19 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         super.onResume();
         handler.post(ticker);
         refresh();
-        // A4：从面板/弹窗回来焦点若已丢失或落在隐藏控件，救回播放键。
+        // 从面板/弹窗/后台回来焦点若已丢失或落在隐藏控件，救回播放键；有效焦点不抢。
         if (binding != null) binding.play.post(() -> {
-            View focus = getCurrentFocus();
-            if (focus == null || !focus.isShown() || !focus.isFocusable()) binding.play.requestFocus();
+            if (!isValidFocus(getCurrentFocus())) binding.play.requestFocus();
+        });
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // 面板关闭、切回前台时窗口焦点回来：焦点环必须落在可见控件上。
+        // 面板 dismiss 的回焦 post 在先执行，这里只兜底仍无效的情况，不抢有效焦点。
+        if (hasFocus && binding != null) binding.play.post(() -> {
+            if (!isValidFocus(getCurrentFocus())) binding.play.requestFocus();
         });
     }
 
@@ -389,6 +463,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void applyStyle() {
         boolean cover = style == STYLE_COVER;
         boolean turntable = style == STYLE_TURNTABLE;
+        // 隐藏行之前先记焦点：控件 GONE 后系统可能已把焦点甩走，事后无从判断原位置。
+        View focusBefore = getCurrentFocus();
+        int previousFocusId = focusBefore == null ? View.NO_ID : focusBefore.getId();
         binding.root.setBackgroundResource(R.drawable.shape_music_light_player_bg);
         binding.coverBg.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.coverFull.setVisibility(View.GONE);
@@ -483,7 +560,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             binding.coverFull.setVisibility(View.GONE);
             binding.coverBg.setVisibility(View.GONE);
         }
-        setupFocusGraph(cover);
+        setupFocusGraph(cover, previousFocusId);
         updateRotation();
     }
 
@@ -917,11 +994,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     /** 音质选择底部 sheet：浅色圆角、拖动条、HQ 标题、两列白胶囊，选中蓝底白字、未选白底深字。 */
     private void showQualitySheet(String[] names, int checked, java.util.function.IntConsumer onPick) {
+        // 打开者（音质胶囊，或封面更多菜单里的音质项对应的更多键）关闭后回焦。
+        View current = getCurrentFocus();
+        View opener = isValidFocus(current) ? current : binding.quality;
         BottomSheetDialog dialog = new BottomSheetDialog(this);
+        dialog.setOnDismissListener(d -> restoreFocus(opener));
         View root = getLayoutInflater().inflate(R.layout.dialog_music_quality, null);
         root.setBackgroundResource(R.drawable.shape_music_light_player_sheet);
         recolorSheetText(root);
         GridLayout grid = root.findViewById(R.id.qualityGrid);
+        View[] options = new View[names.length];
         for (int i = 0; i < names.length; i++) {
             int which = i;
             boolean selected = i == checked;
@@ -933,6 +1015,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             option.setBackgroundResource(selected ? R.drawable.shape_music_light_player_quality_option_selected : R.drawable.shape_music_light_player_quality_option);
             // TV：音质项可聚焦，foreground 焦点框叠在描边背景上，OK 选择、返回关闭。
             option.setFocusable(true);
+            option.setId(View.generateViewId());
+            options[i] = option;
             option.setForeground(getDrawable(R.drawable.selector_music_light_player_focus));
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
             params.width = 0;
@@ -946,6 +1030,17 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 onPick.accept(which);
             });
             grid.addView(option);
+        }
+        // 两列网格显式焦点：左右同行、上下同列，四边自锁不丢焦。
+        for (int i = 0; i < options.length; i++) {
+            int left = i % 2 == 0 ? i : i - 1;
+            int right = i % 2 == 1 || i + 1 >= options.length ? i : i + 1;
+            int up = i < 2 ? i : i - 2;
+            int down = i + 2 < options.length ? i + 2 : i;
+            options[i].setNextFocusLeftId(options[left].getId());
+            options[i].setNextFocusRightId(options[right].getId());
+            options[i].setNextFocusUpId(options[up].getId());
+            options[i].setNextFocusDownId(options[down].getId());
         }
         dialog.setContentView(root);
         dialog.setOnShowListener(d -> {
@@ -1350,7 +1445,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     /** 全屏封面 ··· 菜单：收纳功能行入口。 */
     private void showMoreMenu() {
         String[] items = {"定时关闭", "跳过片头片尾", "歌词样式", "音质选择", "下载歌曲"};
-        new MaterialAlertDialogBuilder(this)
+        View current = getCurrentFocus();
+        View opener = isValidFocus(current) ? current : binding.moreCover;
+        androidx.appcompat.app.AlertDialog menu = new MaterialAlertDialogBuilder(this)
                 .setItems(items, (dialog, which) -> {
                     switch (which) {
                         case 0 -> MusicSheets.showTimer(this, this::refreshTimerLabel);
@@ -1364,6 +1461,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     }
                 })
                 .show();
+        menu.setOnDismissListener(dialog -> restoreFocus(opener));
     }
 
     private void showQueue() {

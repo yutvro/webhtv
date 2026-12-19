@@ -47,7 +47,7 @@
                 android:contentDescription="返回"
                 android:focusable="true"
                 android:foreground="@drawable/selector_music_light_player_focus"
-                android:nextFocusDown="@id/seek"
+                android:nextFocusDown="@id/quality"
                 android:nextFocusRight="@id/styleSwitch"
                 android:padding="10dp"
                 android:src="@drawable/ic_music_chevron_down" />
@@ -74,7 +74,7 @@
                 android:contentDescription="切换播放样式"
                 android:focusable="true"
                 android:foreground="@drawable/selector_music_light_player_focus"
-                android:nextFocusDown="@id/quality"
+                android:nextFocusDown="@id/queuePosition"
                 android:nextFocusLeft="@id/close"
                 android:padding="9dp"
                 android:src="@drawable/ic_music_disc" />
@@ -100,6 +100,7 @@
                     android:layout_weight="1"
                     android:clipChildren="false"
                     android:clipToPadding="false"
+                    android:descendantFocusability="blocksDescendants"
                     android:focusable="false">
 
                     <ImageView
@@ -245,6 +246,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
+                    android:descendantFocusability="blocksDescendants"
                     android:focusable="false"
                     android:paddingTop="105dp"
                     android:paddingBottom="105dp" />
@@ -267,6 +269,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:focusable="false"
                     android:gravity="center_vertical"
                     android:maxLines="2"
                     android:textColor="#1B1D22"
@@ -296,7 +299,8 @@
                         android:minWidth="118dp"
                         android:minHeight="0dp"
                         android:nextFocusDown="@id/seek"
-                        android:nextFocusUp="@id/styleSwitch"
+                        android:nextFocusRight="@id/queuePosition"
+                        android:nextFocusUp="@id/close"
                         android:paddingStart="20dp"
                         android:paddingEnd="20dp"
                         android:text="自动"
@@ -319,8 +323,15 @@
                         android:layout_width="wrap_content"
                         android:layout_height="44dp"
                         android:background="@drawable/shape_music_light_player_pill"
+                        android:clickable="true"
+                        android:contentDescription="播放列表"
                         android:elevation="2dp"
+                        android:focusable="true"
+                        android:foreground="@drawable/selector_music_light_player_focus"
                         android:gravity="center"
+                        android:nextFocusDown="@id/seek"
+                        android:nextFocusLeft="@id/quality"
+                        android:nextFocusUp="@id/styleSwitch"
                         android:minWidth="118dp"
                         android:paddingStart="20dp"
                         android:paddingEnd="20dp"
@@ -385,6 +396,7 @@
                     android:foreground="@drawable/selector_music_light_player_focus"
                     android:nextFocusDown="@id/seek"
                     android:nextFocusRight="@id/moreCover"
+                    android:nextFocusUp="@id/quality"
                     android:padding="12dp"
                     android:src="@drawable/ic_music_favorite" />
 
@@ -399,6 +411,7 @@
                     android:foreground="@drawable/selector_music_light_player_focus"
                     android:nextFocusDown="@id/seek"
                     android:nextFocusLeft="@id/favoriteCover"
+                    android:nextFocusUp="@id/queuePosition"
                     android:padding="12dp"
                     android:src="@drawable/ic_music_more" />
             </LinearLayout>

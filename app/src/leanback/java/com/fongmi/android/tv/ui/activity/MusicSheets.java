@@ -35,6 +35,7 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -310,12 +311,50 @@ public final class MusicSheets {
         return null;
     }
 
+    /** 面板打开前的活动焦点（打开它的按钮），关闭时回焦到它。 */
+    private static View captureOpener(Activity activity) {
+        View focus = activity.getCurrentFocus();
+        return focus != null && focus.isShown() && focus.isFocusable() ? focus : null;
+    }
+
+    private static void restoreFocus(Activity activity, View opener) {
+        if (opener == null || activity.isFinishing() || activity.isDestroyed()) return;
+        opener.post(() -> {
+            if (opener.isShown() && opener.isFocusable()) opener.requestFocus();
+        });
+    }
+
+    private static int ensureId(View view) {
+        if (view.getId() == View.NO_ID) view.setId(View.generateViewId());
+        return view.getId();
+    }
+
+    /** 显式四向焦点（传自身即该方向自锁，不靠几何猜测）。 */
+    private static void wire(View view, View left, View right, View up, View down) {
+        view.setNextFocusLeftId(ensureId(left));
+        view.setNextFocusRightId(ensureId(right));
+        view.setNextFocusUpId(ensureId(up));
+        view.setNextFocusDownId(ensureId(down));
+    }
+
+    /** 单列面板显式上下链：首项上自锁、末项下自锁、左右自锁。 */
+    private static void wireVertical(List<View> views) {
+        for (int i = 0; i < views.size(); i++) {
+            View view = views.get(i);
+            wire(view, view, view,
+                    i == 0 ? view : views.get(i - 1),
+                    i == views.size() - 1 ? view : views.get(i + 1));
+        }
+    }
+
     static BottomSheetDialog sheet(Activity activity, View content) {
         return sheet(activity, content, null);
     }
 
     static BottomSheetDialog sheet(Activity activity, View content, View initialFocus) {
+        View opener = captureOpener(activity);
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
+        dialog.setOnDismissListener(d -> restoreFocus(activity, opener));
         // TV 面板限高 88% 屏高，内容超高时靠焦点移动滚动（双向），面板本身不拖拽。
         CustomNestedScrollView scroll = new CustomNestedScrollView(activity);
         scroll.setBackgroundResource(R.drawable.shape_music_sheet_bg);
@@ -373,6 +412,7 @@ public final class MusicSheets {
     // ---------- 播放列表 sheet ----------
 
     public static void showQueue(Activity activity) {
+        View opener = captureOpener(activity);
         List<MusicTrack> queue = MusicPlayer.queue();
         int current = MusicPlayer.index();
         final boolean[] reversed = {Prefers.getBoolean("music_queue_reversed", false)};
@@ -383,6 +423,7 @@ public final class MusicSheets {
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView sort = text(activity, "", ACCENT, 15, false);
         makeFocusable(sort);
+        ensureId(sort);
         sort.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
         header.addView(title);
         header.addView(sort);
@@ -413,8 +454,10 @@ public final class MusicSheets {
                 activeItem[0] = null;
                 if (queue.isEmpty()) {
                     list.addView(text(activity, "播放列表为空", SUB, 15, false));
+                    wire(sort, sort, sort, sort, sort);
                     return;
                 }
+                List<View> items = new ArrayList<>();
                 for (int i = 0; i < queue.size(); i++) {
                     int index = reversed[0] ? queue.size() - 1 - i : i;
                     MusicTrack track = queue.get(index);
@@ -449,11 +492,22 @@ public final class MusicSheets {
                         item.addView(eq);
                     }
                     makeFocusable(item);
+                    ensureId(item);
+                    items.add(item);
                     item.setOnClickListener(view -> {
                         MusicPlayer.playAt(index);
                         if (holder[0] != null) holder[0].dismiss();
                     });
                     list.addView(item);
+                }
+                // 显式链：正/倒序 <-> 首项 <-> ... <-> 末项，左右自锁、两端自锁；
+                // 焦点移动时 NestedScrollView 自动滚动跟随，上下都能滚到头。
+                wire(sort, sort, sort, sort, items.get(0));
+                for (int i = 0; i < items.size(); i++) {
+                    View item = items.get(i);
+                    wire(item, item, item,
+                            i == 0 ? sort : items.get(i - 1),
+                            i == items.size() - 1 ? item : items.get(i + 1));
                 }
             }
         };
@@ -466,6 +520,7 @@ public final class MusicSheets {
         render.run();
 
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
+        dialog.setOnDismissListener(d -> restoreFocus(activity, opener));
         dialog.setContentView(scroll);
         dialog.setOnShowListener(d -> {
             FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
@@ -539,6 +594,7 @@ public final class MusicSheets {
 
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
         final View[] initialFocus = new View[1];
+        List<View> chain = new ArrayList<>();
         String[] labels = {"播完当前曲目", "10 分钟", "15 分钟", "20 分钟", "30 分钟", "45 分钟", "60 分钟", "90 分钟", "自定义时间"};
         int[] minutes = {0, 10, 15, 20, 30, 45, 60, 90, -1};
         for (int i = 0; i < labels.length; i++) {
@@ -575,6 +631,7 @@ public final class MusicSheets {
                     showCustomTimer(activity, onChange);
                 }
             });
+            chain.add(item);
             root.addView(item);
             if (i < labels.length - 1) root.addView(divider(activity));
         }
@@ -590,10 +647,13 @@ public final class MusicSheets {
             if (onChange != null) onChange.run();
         });
         root.addView(cancel);
+        chain.add(cancel);
+        wireVertical(chain);
         holder[0] = sheet(activity, root, initialFocus[0]);
     }
 
     private static void showCustomTimer(Activity activity, Runnable onChange) {
+        View opener = captureOpener(activity);
         EditText input = new EditText(activity);
         input.setHint("输入分钟数");
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -603,7 +663,7 @@ public final class MusicSheets {
         input.setBackground(rounded(CARD, 14, activity));
         int padding = dp(activity, 16);
         input.setPadding(padding, padding, padding, padding);
-        new MaterialAlertDialogBuilder(activity)
+        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
                 .setTitle("自定义定时")
                 .setView(input)
                 .setPositiveButton("确定", (dialog, which) -> {
@@ -618,6 +678,7 @@ public final class MusicSheets {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+        dialog.setOnDismissListener(d -> restoreFocus(activity, opener));
     }
 
     // ---------- 跳过片头片尾 sheet ----------
@@ -680,10 +741,12 @@ public final class MusicSheets {
 
         LinearLayout chips = row(activity);
         chips.setPadding(0, dp(activity, 14), 0, dp(activity, 6));
-        chips.addView(chip(activity, "片头15s", false, view -> setSkip(bars, valueLabels, values, 0, 15)));
-        chips.addView(chip(activity, "片头30s", false, view -> setSkip(bars, valueLabels, values, 0, 30)));
-        chips.addView(chip(activity, "片尾10s", false, view -> setSkip(bars, valueLabels, values, 1, 10)));
-        chips.addView(chip(activity, "片尾20s", false, view -> setSkip(bars, valueLabels, values, 1, 20)));
+        TextView[] chipViews = {
+                chip(activity, "片头15s", false, view -> setSkip(bars, valueLabels, values, 0, 15)),
+                chip(activity, "片头30s", false, view -> setSkip(bars, valueLabels, values, 0, 30)),
+                chip(activity, "片尾10s", false, view -> setSkip(bars, valueLabels, values, 1, 10)),
+                chip(activity, "片尾20s", false, view -> setSkip(bars, valueLabels, values, 1, 20))};
+        for (TextView chipView : chipViews) chips.addView(chipView);
         root.addView(chips);
 
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
@@ -717,7 +780,19 @@ public final class MusicSheets {
         actions.addView(clear);
         actions.addView(save);
         root.addView(actions);
-        holder[0] = sheet(activity, root);
+        // 显式链：片头滑杆 <-> 片尾滑杆 <-> 快捷胶囊行 <-> 清除/保存；
+        // 滑杆左右调秒数（SeekBar 自带），上下离开不被吞。
+        wire(bars[0], bars[0], bars[0], bars[0], bars[1]);
+        wire(bars[1], bars[1], bars[1], bars[0], chipViews[0]);
+        for (int i = 0; i < chipViews.length; i++) {
+            wire(chipViews[i],
+                    i == 0 ? chipViews[i] : chipViews[i - 1],
+                    i == chipViews.length - 1 ? chipViews[i] : chipViews[i + 1],
+                    bars[1], i < 2 ? clear : save);
+        }
+        wire(clear, clear, save, chipViews[0], clear);
+        wire(save, clear, save, chipViews[chipViews.length - 1], save);
+        holder[0] = sheet(activity, root, bars[0]);
     }
 
     private static String skipText(int seconds) {
@@ -742,49 +817,57 @@ public final class MusicSheets {
         root.addView(text(activity, "歌词样式", TEXT, 20, true));
 
         root.addView(sectionLabel(activity, "高亮颜色"));
-        root.addView(colorRow(activity, style.highlightColor, color -> {
+        LinearLayout highlightRow = colorRow(activity, style.highlightColor, color -> {
             style.highlightColor = color;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
+        });
+        root.addView(highlightRow);
         root.addView(sectionLabel(activity, "非高亮颜色"));
-        root.addView(colorRow(activity, style.normalColor, color -> {
+        LinearLayout normalRow = colorRow(activity, style.normalColor, color -> {
             style.normalColor = color;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
+        });
+        root.addView(normalRow);
 
-        root.addView(sliderRow(activity, "高亮字号", style.highlightSize, 14, 28, value -> {
+        LinearLayout highlightSizeRow = sliderRow(activity, "高亮字号", style.highlightSize, 14, 28, value -> {
             style.highlightSize = value;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
-        root.addView(sliderRow(activity, "非高亮字号", style.normalSize, 12, 24, value -> {
+        });
+        root.addView(highlightSizeRow);
+        LinearLayout normalSizeRow = sliderRow(activity, "非高亮字号", style.normalSize, 12, 24, value -> {
             style.normalSize = value;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
-        root.addView(sliderRow(activity, "行间距", style.lineSpacing, 0, 24, value -> {
+        });
+        root.addView(normalSizeRow);
+        LinearLayout spacingRow = sliderRow(activity, "行间距", style.lineSpacing, 0, 24, value -> {
             style.lineSpacing = value;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
+        });
+        root.addView(spacingRow);
 
-        root.addView(switchRow(activity, "高亮加粗", style.highlightBold, checked -> {
+        LinearLayout highlightBoldRow = switchRow(activity, "高亮加粗", style.highlightBold, checked -> {
             style.highlightBold = checked;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
-        root.addView(switchRow(activity, "非高亮加粗", style.normalBold, checked -> {
+        });
+        root.addView(highlightBoldRow);
+        LinearLayout normalBoldRow = switchRow(activity, "非高亮加粗", style.normalBold, checked -> {
             style.normalBold = checked;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
-        root.addView(switchRow(activity, "逐字渲染", style.wordByWord, checked -> {
+        });
+        root.addView(normalBoldRow);
+        LinearLayout wordRow = switchRow(activity, "逐字渲染", style.wordByWord, checked -> {
             style.wordByWord = checked;
             saveLyricStyle(style);
             if (onApply != null) onApply.run();
-        }));
+        });
+        root.addView(wordRow);
 
         root.addView(sectionLabel(activity, "对齐方式"));
         LinearLayout aligns = row(activity);
@@ -820,7 +903,45 @@ public final class MusicSheets {
             if (holder[0] != null) holder[0].dismiss();
         });
         root.addView(reset);
-        holder[0] = sheet(activity, root);
+        // 显式链：高亮色点行 <-> 非高亮色点行（同列对位）<-> 三滑杆 <-> 三开关
+        // <-> 对齐胶囊 <-> 恢复默认；滑杆左右调值、开关 OK 切换，上下离开不被吞。
+        View[] sliders = {highlightSizeRow.getChildAt(1), normalSizeRow.getChildAt(1), spacingRow.getChildAt(1)};
+        View[] switches = {highlightBoldRow.getChildAt(1), normalBoldRow.getChildAt(1), wordRow.getChildAt(1)};
+        for (int i = 0; i < highlightRow.getChildCount(); i++) {
+            View dot = highlightRow.getChildAt(i);
+            View below = normalRow.getChildAt(Math.min(i, normalRow.getChildCount() - 1));
+            wire(dot,
+                    i == 0 ? dot : highlightRow.getChildAt(i - 1),
+                    i == highlightRow.getChildCount() - 1 ? dot : highlightRow.getChildAt(i + 1),
+                    dot, below);
+        }
+        for (int i = 0; i < normalRow.getChildCount(); i++) {
+            View dot = normalRow.getChildAt(i);
+            View above = highlightRow.getChildAt(Math.min(i, highlightRow.getChildCount() - 1));
+            wire(dot,
+                    i == 0 ? dot : normalRow.getChildAt(i - 1),
+                    i == normalRow.getChildCount() - 1 ? dot : normalRow.getChildAt(i + 1),
+                    above, sliders[0]);
+        }
+        for (int i = 0; i < sliders.length; i++) {
+            wire(sliders[i], sliders[i], sliders[i],
+                    i == 0 ? normalRow.getChildAt(0) : sliders[i - 1],
+                    i == sliders.length - 1 ? switches[0] : sliders[i + 1]);
+        }
+        for (int i = 0; i < switches.length; i++) {
+            wire(switches[i], switches[i], switches[i],
+                    i == 0 ? sliders[sliders.length - 1] : switches[i - 1],
+                    i == switches.length - 1 ? aligns.getChildAt(0) : switches[i + 1]);
+        }
+        for (int i = 0; i < aligns.getChildCount(); i++) {
+            View chipView = aligns.getChildAt(i);
+            wire(chipView,
+                    i == 0 ? chipView : aligns.getChildAt(i - 1),
+                    i == aligns.getChildCount() - 1 ? chipView : aligns.getChildAt(i + 1),
+                    switches[switches.length - 1], reset);
+        }
+        wire(reset, reset, reset, aligns.getChildAt(0), reset);
+        holder[0] = sheet(activity, root, highlightRow.getChildAt(0));
     }
 
     private interface IntCallback {
@@ -954,9 +1075,16 @@ public final class MusicSheets {
             if (currentTab[0] == 0) renderEffectOverview(activity, content, available, render[0]);
             else if (currentTab[0] == 1) renderEffectPresets(activity, content, render[0]);
             else renderEqualizer(activity, content, available);
+            // 重渲染会销毁原聚焦项（切 tab/选预设/拨开关）：焦点丢了就救回当前 tab，
+            // 不让面板里出现方向键无反应。
+            if (holder[0] != null && holder[0].isShowing() && root.findFocus() == null
+                    && tabs.getChildCount() > currentTab[0]) {
+                View tab = tabs.getChildAt(currentTab[0]);
+                tab.post(() -> tab.requestFocus());
+            }
         };
         render[0].run();
-        holder[0] = sheet(activity, root);
+        holder[0] = sheet(activity, root, tabs.getChildCount() > 0 ? tabs.getChildAt(0) : null);
     }
 
     private static LinearLayout effectCard(Activity activity, String title, String body) {

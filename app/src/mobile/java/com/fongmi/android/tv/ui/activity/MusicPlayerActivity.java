@@ -20,6 +20,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 
@@ -97,6 +98,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private boolean failStopToastShown;
     private String lyricTrackId = "";
     private List<MusicLyric> lyricItems;
+    // 已滚动到的歌词行，换行才滚一次，ticker 重复回调不重触发 smoothScroll。
+    private int scrolledLyricLine = -1;
+    // 用户手动滑动歌词期间暂停自动跟随，松手停稳后再等一会儿才恢复，不抢滚。
+    private boolean lyricUserScrolling;
+    private long lyricFollowResumeAt;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -117,6 +123,18 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricAdapter = new MusicLyricAdapter();
         binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
         binding.lyrics.setAdapter(lyricAdapter);
+        // 只认手指拖动（DRAGGING），程序 smoothScroll 是 SETTLING，不会误暂停跟随。
+        binding.lyrics.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    lyricUserScrolling = true;
+                } else if (newState == RecyclerView.SCROLL_STATE_IDLE && lyricUserScrolling) {
+                    lyricUserScrolling = false;
+                    lyricFollowResumeAt = System.currentTimeMillis() + 3000;
+                }
+            }
+        });
         lyricAdapter.refreshStyle();
         rotation = ObjectAnimator.ofFloat(binding.disc, View.ROTATION, 0f, 360f);
         rotation.setDuration(24000);
@@ -140,6 +158,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换，不显示样式字样。
             // 歌词模式下按样式键先退出歌词再轮换，保证按钮永远能切回去（封面模式无功能行）。
             lyricsVisible = false;
+            scrolledLyricLine = -1;
             style = (style + 1) % 3;
             Prefers.put(KEY_STYLE, style);
             applyStyle();
@@ -172,6 +191,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.skip.setOnClickListener(view -> MusicSheets.showSkip(this));
         binding.lyricStyle.setOnClickListener(view -> MusicSheets.showLyricStyle(this, () -> {
             lyricAdapter.refreshStyle();
+            scrolledLyricLine = -1;
             refreshProgress();
         }));
         binding.play.setOnClickListener(view -> {
@@ -592,9 +612,39 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.duration.setText(MusicTrackAdapter.format(duration));
         int line = lyricAdapter.updatePosition(position);
         updateLyricLine(position);
-        if (lyricsVisible && line >= 0) binding.lyrics.smoothScrollToPosition(line);
+        if (lyricsVisible && line >= 0) scrollLyricTo(line);
         handleSkipIntroOutro(position, duration);
         updateRotation();
+    }
+
+    /**
+     * 只在换行时平滑滚一次，当前行停在歌词区约 2/5 高度处固定不动。
+     * 旧实现 ticker 每 300ms 无条件 smoothScrollToPosition，动画被反复重启，
+     * 表现为上下跳动。行未变直接返回；手动滑动/暂停跟随期间、或列表未布局好时
+     * 不记账，下个 ticker 再试，恢复跟随后滚到当时当前行。
+     */
+    private void scrollLyricTo(int line) {
+        if (line == scrolledLyricLine || binding == null) return;
+        if (lyricUserScrolling || System.currentTimeMillis() < lyricFollowResumeAt) return;
+        if (binding.lyrics.getHeight() <= 0
+                || !(binding.lyrics.getLayoutManager() instanceof LinearLayoutManager)) return;
+        scrolledLyricLine = line;
+        LinearSmoothScroller scroller = new LinearSmoothScroller(this) {
+            @Override
+            public int calculateDyToMakeVisible(View view, int snapPreference) {
+                // 目标：当前行顶边落在歌词区 2/5 高度（返回值=目标位置-当前顶边，
+                // 与 LinearSmoothScroller SNAP_TO_START 的 boxStart-childStart 同号）。
+                return binding.lyrics.getHeight() * 2 / 5 - view.getTop();
+            }
+
+            @Override
+            protected float calculateSpeedPerPixel(android.util.DisplayMetrics displayMetrics) {
+                // 比默认慢一倍，一行距离约 300ms 内滑完，不抢 ticker 节奏。
+                return 50f / displayMetrics.densityDpi;
+            }
+        };
+        scroller.setTargetPosition(line);
+        binding.lyrics.getLayoutManager().startSmoothScroll(scroller);
     }
 
     /** 唱片下方当前歌词一行；无歌词留白（高度固定）。 */
@@ -687,6 +737,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
+        scrolledLyricLine = -1;
+        lyricUserScrolling = false;
+        lyricFollowResumeAt = 0;
         applyLyricsVisibility();
         updateRotation();
         refreshProgress();
@@ -1113,6 +1166,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void loadLyrics(MusicTrack track) {
+        scrolledLyricLine = -1;
+        lyricUserScrolling = false;
+        lyricFollowResumeAt = 0;
         lyricTrackId = track.id;
         lyricItems = null;
         binding.lyricLine.setText("");
@@ -1162,6 +1218,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                         case 2 -> MusicSheets.showSkip(this);
                         case 3 -> MusicSheets.showLyricStyle(this, () -> {
                             lyricAdapter.refreshStyle();
+                            scrolledLyricLine = -1;
                             refreshProgress();
                         });
                         case 4 -> showQualityDialog();
