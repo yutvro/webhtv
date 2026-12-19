@@ -7,7 +7,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.LinearInterpolator;
@@ -79,6 +81,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private MusicLyricAdapter lyricAdapter;
     private ObjectAnimator rotation;
     private boolean lyricsVisible;
+    private boolean coverPlaceholderNeeded;
     private boolean seeking;
     private Boolean tonearmDown;
     private boolean downloading;
@@ -135,13 +138,28 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.close.setOnClickListener(view -> finish());
         binding.styleSwitch.setOnClickListener(view -> {
             // 黑胶 -> 唱机 -> 全屏封面 三种样式轮换，不显示样式字样。
+            // 歌词模式下按样式键先退出歌词再轮换，保证按钮永远能切回去（封面模式无功能行）。
+            lyricsVisible = false;
             style = (style + 1) % 3;
             Prefers.put(KEY_STYLE, style);
             applyStyle();
+            updateRotation();
         });
         binding.stage.setOnClickListener(view -> toggleLyrics());
         binding.turntable.setOnClickListener(view -> toggleLyrics());
-        binding.lyrics.setOnClickListener(view -> toggleLyrics());
+        // 歌词 RecyclerView 铺满舞台且消费触摸滚动，setOnClickListener 点不回去；
+        // 用单击手势切回（不拦截事件，上下滚动看歌词不受影响，滑动不会误触发）。
+        GestureDetector lyricTap = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onSingleTapUp(MotionEvent e) {
+                toggleLyrics();
+                return false;
+            }
+        });
+        binding.lyrics.setOnTouchListener((view, event) -> {
+            lyricTap.onTouchEvent(event);
+            return false;
+        });
         binding.lyricEmpty.setOnClickListener(view -> toggleLyrics());
         binding.favorite.setOnClickListener(view -> toggleFavorite());
         binding.favoriteCover.setOnClickListener(view -> toggleFavorite());
@@ -236,9 +254,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.artist.setVisibility(cover ? View.GONE : View.VISIBLE);
         binding.styleSwitch.setImageResource(cover ? R.drawable.ic_music_image : R.drawable.ic_music_disc);
         binding.coverFade.setVisibility(cover ? View.VISIBLE : View.GONE);
-        binding.turntable.setVisibility(cover || lyricsVisible ? View.GONE : View.VISIBLE);
         binding.disc.setVisibility(View.VISIBLE);
-        binding.coverPlaceholder.setVisibility(cover || lyricsVisible ? View.GONE : binding.coverPlaceholder.getVisibility());
+        applyLyricsVisibility();
         if (!cover) binding.turntable.bringToFront();
         binding.turntableBase.setVisibility(turntable ? View.VISIBLE : View.GONE);
         binding.turntableMark.setVisibility(turntable ? View.VISIBLE : View.GONE);
@@ -454,6 +471,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         if (binding == null) return;
         String name = track == null || track.name == null ? "" : track.name.trim();
         binding.coverPlaceholder.setText(name.isEmpty() ? "♪" : name.substring(0, 1));
+        coverPlaceholderNeeded = show;
         boolean visible = show && style != STYLE_COVER && !lyricsVisible;
         binding.coverPlaceholder.setVisibility(visible ? View.VISIBLE : View.GONE);
         binding.cover.setVisibility(show ? View.INVISIBLE : View.VISIBLE);
@@ -669,13 +687,23 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
-        binding.turntable.setVisibility(lyricsVisible || style == STYLE_COVER ? View.GONE : View.VISIBLE);
-        if (lyricsVisible) binding.coverPlaceholder.setVisibility(View.GONE);
-        boolean hasLyrics = lyricAdapter.getItemCount() > 0;
-        binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
-        binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
+        applyLyricsVisibility();
         updateRotation();
         refreshProgress();
+    }
+
+    /**
+     * 舞台模式唯一渲染入口：黑胶/唱机（turntable）/ 全屏封面（coverBg 由 applyStyle 管）/
+     * 歌词三者互斥且可逆。任何入口（舞台点击、歌词区单击、功能行歌词键、样式键、
+     * 封面菜单歌词项）只改 lyricsVisible/style 后调这里，避免各处 visibility 不一致切不回去。
+     */
+    private void applyLyricsVisibility() {
+        boolean hasLyrics = lyricAdapter != null && lyricAdapter.getItemCount() > 0;
+        binding.turntable.setVisibility(lyricsVisible || style == STYLE_COVER ? View.GONE : View.VISIBLE);
+        binding.lyrics.setVisibility(lyricsVisible && hasLyrics ? View.VISIBLE : View.GONE);
+        binding.lyricEmpty.setVisibility(lyricsVisible && !hasLyrics ? View.VISIBLE : View.GONE);
+        binding.coverPlaceholder.setVisibility(
+                coverPlaceholderNeeded && !lyricsVisible && style != STYLE_COVER ? View.VISIBLE : View.GONE);
     }
 
     private void toggleFavorite() {
@@ -1089,7 +1117,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         lyricItems = null;
         binding.lyricLine.setText("");
         lyricAdapter.setItems(null);
-        if (lyricsVisible) toggleLyricsVisibilityOnly();
+        applyLyricsVisibility();
         // T4/本地歌曲站源无歌词字段，按歌名+歌手去公开接口匹配并缓存。
         Task.execute(() -> {
             try {
@@ -1100,23 +1128,17 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (!track.id.equals(lyricTrackId)) return;
                     lyricItems = lyrics;
                     lyricAdapter.setItems(lyrics);
-                    if (lyricsVisible) toggleLyricsVisibilityOnly();
+                    applyLyricsVisibility();
                     refreshProgress();
                 });
             } catch (Exception e) {
                 App.post(() -> {
                     if (!track.id.equals(lyricTrackId)) return;
                     lyricAdapter.setItems(null);
-                    if (lyricsVisible) toggleLyricsVisibilityOnly();
+                    applyLyricsVisibility();
                 });
             }
         });
-    }
-
-    private void toggleLyricsVisibilityOnly() {
-        boolean hasLyrics = lyricAdapter.getItemCount() > 0;
-        binding.lyrics.setVisibility(hasLyrics ? View.VISIBLE : View.GONE);
-        binding.lyricEmpty.setVisibility(hasLyrics ? View.GONE : View.VISIBLE);
     }
 
     private void refreshMode() {
@@ -1131,18 +1153,19 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     /** 全屏封面 ··· 菜单：收纳功能行入口。 */
     private void showMoreMenu() {
-        String[] items = {"定时关闭", "跳过片头片尾", "歌词样式", "音质选择", "下载歌曲"};
+        String[] items = {"歌词", "定时关闭", "跳过片头片尾", "歌词样式", "音质选择", "下载歌曲"};
         new MaterialAlertDialogBuilder(this)
                 .setItems(items, (dialog, which) -> {
                     switch (which) {
-                        case 0 -> MusicSheets.showTimer(this, this::refreshTimerLabel);
-                        case 1 -> MusicSheets.showSkip(this);
-                        case 2 -> MusicSheets.showLyricStyle(this, () -> {
+                        case 0 -> toggleLyrics();
+                        case 1 -> MusicSheets.showTimer(this, this::refreshTimerLabel);
+                        case 2 -> MusicSheets.showSkip(this);
+                        case 3 -> MusicSheets.showLyricStyle(this, () -> {
                             lyricAdapter.refreshStyle();
                             refreshProgress();
                         });
-                        case 3 -> showQualityDialog();
-                        case 4 -> downloadCurrent();
+                        case 4 -> showQualityDialog();
+                        case 5 -> downloadCurrent();
                     }
                 })
                 .show();

@@ -133,6 +133,7 @@ public class MusicFragment extends BaseFragment {
             public void handleOnBackPressed() {
                 if (mode == Mode.DOWNLOADED && downloadAdapter.isSelecting()) {
                     downloadAdapter.setSelecting(false);
+                    restoreFocus(firstGridItemOrTab(Mode.DOWNLOADED));
                 } else {
                     showBrowse();
                 }
@@ -166,6 +167,8 @@ public class MusicFragment extends BaseFragment {
             return false;
         });
         binding.status.setOnClickListener(view -> {
+            // A4：本地页签的空状态文案不是重试入口，OK 不触发旧 retryAction。
+            if (mode == Mode.FAVORITES || mode == Mode.RECENT || mode == Mode.DOWNLOADED) return;
             if (retryAction != null) retryAction.run();
         });
         binding.detailBack.setOnClickListener(view -> showBrowse());
@@ -175,9 +178,15 @@ public class MusicFragment extends BaseFragment {
         binding.clearRecent.setOnClickListener(view -> {
             MusicRecent.clear();
             if (mode == Mode.RECENT) showRecent();
+            // A4：清空后按钮本身隐藏，焦点救回「最近」页签，不消失。
+            restoreFocus(tabButton(Mode.RECENT));
         });
         binding.downloadSelectAll.setOnClickListener(view -> downloadAdapter.selectAll());
-        binding.downloadCancel.setOnClickListener(view -> downloadAdapter.setSelecting(false));
+        binding.downloadCancel.setOnClickListener(view -> {
+            downloadAdapter.setSelecting(false);
+            // A4：多选栏隐藏后焦点救回已下载列表首项（空则页签）。
+            restoreFocus(firstGridItemOrTab(Mode.DOWNLOADED));
+        });
         binding.downloadDelete.setOnClickListener(view -> confirmDeleteDownloads());
         binding.recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
@@ -200,15 +209,16 @@ public class MusicFragment extends BaseFragment {
         Site current = MusicT4.currentSite();
         boolean siteChanged = current != null && !current.isEmpty()
                 && (site == null || !current.getKey().equals(site.getKey()));
-        if (siteChanged || (!homeLoaded && hasAudioSite())) {
+        if (siteChanged) {
             site = current;
-            if (mode == Mode.BROWSE || mode == Mode.DETAIL) {
-                mode = Mode.BROWSE;
-                updateChrome();
-                loadHome();
-            } else {
-                homeLoaded = false;
-            }
+            // A2：源变了当前页签必须刷新/明确重载，本地页签也不能留旧网格。
+            refreshAfterSiteChange();
+        } else if (!homeLoaded && hasAudioSite()
+                && (mode == Mode.BROWSE || mode == Mode.DETAIL)) {
+            site = current;
+            mode = Mode.BROWSE;
+            updateChrome();
+            loadHome();
         } else if (mode == Mode.FAVORITES) {
             showFavorites();
         } else if (mode == Mode.RECENT) {
@@ -217,6 +227,8 @@ public class MusicFragment extends BaseFragment {
             showDownloaded();
         }
         updateChrome();
+        // A4：从播放页返回已下载等页签，焦点丢失/落在隐藏控件时救回可见控件。
+        ensureVisibleFocus();
     }
 
     @Override
@@ -278,20 +290,9 @@ public class MusicFragment extends BaseFragment {
         root.setOrientation(LinearLayout.VERTICAL);
         android.graphics.drawable.GradientDrawable sheetBg = new android.graphics.drawable.GradientDrawable();
         sheetBg.setColor(0xFFFFF7F0);
-        sheetBg.setCornerRadii(new float[]{24 * density, 24 * density, 24 * density, 24 * density, 0, 0, 0, 0});
+        sheetBg.setCornerRadius(24 * density);
         root.setBackground(sheetBg);
-        root.setPadding((int) (20 * density), (int) (10 * density), (int) (20 * density), (int) (20 * density));
-        // 顶部拖拽条（羊壳式 bottom sheet）
-        android.view.View handle = new android.view.View(requireContext());
-        android.graphics.drawable.GradientDrawable handleBg = new android.graphics.drawable.GradientDrawable();
-        handleBg.setColor(0xFFD8C4B8);
-        handleBg.setCornerRadius(3 * density);
-        handle.setBackground(handleBg);
-        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams((int) (44 * density), (int) (5 * density));
-        handleParams.gravity = android.view.Gravity.CENTER_HORIZONTAL;
-        handleParams.bottomMargin = (int) (14 * density);
-        handle.setLayoutParams(handleParams);
-        root.addView(handle);
+        root.setPadding((int) (24 * density), (int) (22 * density), (int) (24 * density), (int) (24 * density));
 
         LinearLayout header = new LinearLayout(requireContext());
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -310,46 +311,113 @@ public class MusicFragment extends BaseFragment {
         header.addView(count);
         root.addView(header);
 
-        com.google.android.material.bottomsheet.BottomSheetDialog dialog =
-                new com.google.android.material.bottomsheet.BottomSheetDialog(requireContext());
-
+        // B1：居中大弹窗。旧 BottomSheetDialog 未展开时只露底部一条，TV 上看不见；
+        // 这里用居中 Dialog 定宽高，上下选、OK 确认、返回关闭，焦点落当前源。
+        android.app.Dialog dialog = new MaterialAlertDialogBuilder(requireContext(),
+                R.style.ThemeOverlay_WebHTV_LightDialog).create();
+        java.util.List<LinearLayout> rows = new java.util.ArrayList<>();
+        LinearLayout selectedRow = null;
         if (t4Sites.isEmpty()) {
             android.widget.TextView empty = new android.widget.TextView(requireContext());
             empty.setText(R.string.music_t4_no_site);
             empty.setTextColor(0xFF7A675C);
-            empty.setTextSize(15);
+            empty.setTextSize(16);
+            empty.setFocusable(true);
             empty.setPadding(0, (int) (20 * density), 0, (int) (8 * density));
             root.addView(empty);
+            empty.post(empty::requestFocus);
         }
         for (Site item : t4Sites) {
             boolean selected = item.getKey().equals(MusicT4.siteKey());
-            root.addView(sourceRow(MusicT4.displayName(item), "网络源", selected, density, view -> {
+            LinearLayout row = sourceRow(MusicT4.displayName(item), "网络源", selected, density, view -> {
                 dialog.dismiss();
                 switchSite(item);
-            }));
+            });
+            rows.add(row);
+            if (selected) selectedRow = row;
+            root.addView(row);
         }
-
+        // 上下显式链，两端自锁，焦点不跑出弹窗。
+        for (int i = 0; i < rows.size(); i++) {
+            rows.get(i).setId(View.generateViewId());
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            rows.get(i).setNextFocusUpId(rows.get(Math.max(0, i - 1)).getId());
+            rows.get(i).setNextFocusDownId(rows.get(Math.min(rows.size() - 1, i + 1)).getId());
+            rows.get(i).setNextFocusLeftId(rows.get(i).getId());
+            rows.get(i).setNextFocusRightId(rows.get(i).getId());
+        }
         android.widget.ScrollView scroll = new android.widget.ScrollView(requireContext());
+        scroll.setFocusable(false);
+        scroll.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         scroll.addView(root);
         dialog.setContentView(scroll);
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-        }
+        dialog.setOnDismissListener(d -> {
+            // A4：弹窗关闭后焦点回源药丸（切源刷新不抢焦点时仍可见）。
+            if (binding != null) restoreFocus(binding.source);
+        });
         dialog.show();
+        if (dialog.getWindow() != null) {
+            android.view.Window window = dialog.getWindow();
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+            int width = Math.min((int) (760 * density), metrics.widthPixels * 72 / 100);
+            int height = metrics.heightPixels * 82 / 100;
+            window.setLayout(width, height);
+            window.setGravity(android.view.Gravity.CENTER);
+        }
+        LinearLayout focusRow = selectedRow != null ? selectedRow
+                : rows.isEmpty() ? null : rows.get(0);
+        if (focusRow != null) focusRow.post(focusRow::requestFocus);
     }
 
-    /** 首页内切换源：药丸更新，分类+网格直接刷新，不跳下一层。 */
+    /** 首页内切换源：药丸更新，当前页签网格刷新/重载，不跳下一层（A2）。 */
     private void switchSite(Site item) {
         if (item == null) return;
-        boolean same = site != null && item.getKey().equals(site.getKey());
         MusicT4.setT4Site(item);
         site = item;
         refreshSource();
-        mode = Mode.BROWSE;
         searchKeyword = "";
         if (binding != null) binding.searchInput.setText("");
-        updateChrome();
-        if (!same || !homeLoaded) loadHome();
+        refreshAfterSiteChange();
+    }
+
+    /**
+     * A2 刷新矩阵（切源/配置换源后）：
+     * - 收藏/最近/已下载：留在当前页签，本地列表立即重读刷新；旧源分类/歌单
+     *   失效清空（只留本地页签），离开本地页签回浏览时按新源 loadHome；
+     * - 浏览/详情：回浏览网格，adapter 切回歌单并按新源明确重载。
+     * 旧实现强制 mode=BROWSE 却不换 adapter，本地网格残留且同源时不重载。
+     */
+    private void refreshAfterSiteChange() {
+        if (binding == null) return;
+        generation++;
+        loading = false;
+        loadingMore = false;
+        homeLoaded = false;
+        categories = new ArrayList<>();
+        vods.clear();
+        currentTid = "";
+        if (mode == Mode.FAVORITES) {
+            buildCategories();
+            showFavorites();
+        } else if (mode == Mode.RECENT) {
+            buildCategories();
+            showRecent();
+        } else if (mode == Mode.DOWNLOADED) {
+            buildCategories();
+            showDownloaded();
+        } else {
+            mode = Mode.BROWSE;
+            updateChrome();
+            binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 5));
+            binding.recycler.setAdapter(playlistAdapter);
+            playlistAdapter.setItems(new ArrayList<>());
+            buildCategories();
+            loadHome();
+        }
+        ensureVisibleFocus();
     }
 
     private LinearLayout sourceRow(String name, String sub, boolean selected, float density,
@@ -402,7 +470,6 @@ public class MusicFragment extends BaseFragment {
         row.setForeground(androidx.core.content.ContextCompat.getDrawable(
                 requireContext(), R.drawable.selector_music_light_focus));
         if (click != null) row.setOnClickListener(click);
-        if (selected) row.post(row::requestFocus);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowParams.topMargin = (int) (8 * density);
@@ -444,6 +511,7 @@ public class MusicFragment extends BaseFragment {
 
     private void showFavorites() {
         generation++;
+        retryAction = null;
         mode = Mode.FAVORITES;
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 2));
@@ -455,6 +523,7 @@ public class MusicFragment extends BaseFragment {
 
     private void showRecent() {
         generation++;
+        retryAction = null;
         mode = Mode.RECENT;
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 2));
@@ -468,6 +537,7 @@ public class MusicFragment extends BaseFragment {
     /** 已下载页：本地文件列表，点击跳播放页离线播放（队列为已下载列表），长按多选批量删除。 */
     private void showDownloaded() {
         generation++;
+        retryAction = null;
         mode = Mode.DOWNLOADED;
         updateChrome();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 2));
@@ -479,6 +549,8 @@ public class MusicFragment extends BaseFragment {
                 downloadAdapter.setItems(list);
                 refreshDownloadBar();
                 setStatus(list.isEmpty() ? getString(R.string.music_downloaded_empty) : "");
+                // A4：删除/返回后列表重建，焦点丢失时救回首项或已下载页签。
+                ensureVisibleFocus();
             });
         });
     }
@@ -507,6 +579,7 @@ public class MusicFragment extends BaseFragment {
                     App.post(() -> {
                         if (binding == null) return;
                         downloadAdapter.setSelecting(false);
+                        restoreFocus(firstGridItemOrTab(Mode.DOWNLOADED));
                         Notify.show(getString(R.string.music_deleted, count));
                         if (mode == Mode.DOWNLOADED) showDownloaded();
                     });
@@ -681,6 +754,11 @@ public class MusicFragment extends BaseFragment {
 
     private void setRetryStatus(String text) {
         setStatus(text + "\n点击重试");
+        // 只有可重试的失败文案可聚焦，OK 才有动作（A4）。
+        if (binding != null) {
+            binding.status.setFocusable(true);
+            binding.status.setClickable(true);
+        }
     }
 
     private void buildCategories() {
@@ -700,7 +778,10 @@ public class MusicFragment extends BaseFragment {
         updateCategoryStyles();
         // 重建页签会带走旧焦点：无焦点时落到第一个分类页签。
         if (binding != null) binding.getRoot().post(() -> {
-            if (binding != null && binding.getRoot().findFocus() == null) requestInitialFocus();
+            if (binding == null) return;
+            View focus = binding.getRoot().findFocus();
+            // A4：旧页签被 removeAllViews 带走时 findFocus 可能指向已脱离/隐藏控件。
+            if (focus == null || !focus.isShown() || !focus.isAttachedToWindow()) requestInitialFocus();
         });
     }
 
@@ -1130,6 +1211,61 @@ public class MusicFragment extends BaseFragment {
         if (binding == null) return;
         binding.status.setText(text);
         binding.status.setVisibility(TextUtils.isEmpty(text) ? View.GONE : View.VISIBLE);
+        // A4：普通空状态文案不可聚焦/不可点，空收藏按 OK 无旧动作；
+        // 可重试文案由 setRetryStatus 再打开聚焦。
+        binding.status.setFocusable(false);
+        binding.status.setClickable(false);
+    }
+
+    // ---------- A4 焦点恢复 ----------
+
+    private com.google.android.material.button.MaterialButton tabButton(Mode target) {
+        Mode[] modes = {Mode.FAVORITES, Mode.RECENT, Mode.DOWNLOADED};
+        for (int i = 0; i < modes.length && i < tabButtons.size(); i++) {
+            if (modes[i] == target) return tabButtons.get(i);
+        }
+        return null;
+    }
+
+    /** 网格首项（已布局时）或对应本地页签，作为操作后焦点落点。 */
+    private View firstGridItemOrTab(Mode target) {
+        if (binding != null) {
+            RecyclerView.ViewHolder holder = binding.recycler.findViewHolderForAdapterPosition(0);
+            if (holder != null && holder.itemView.isShown()) return holder.itemView;
+        }
+        com.google.android.material.button.MaterialButton tab = tabButton(target);
+        return tab != null ? tab : binding == null ? null : binding.source;
+    }
+
+    /** post 到下一帧再落焦，等显隐/adapter 变更完成；目标不可见则退到页签/源药丸。 */
+    private void restoreFocus(View target) {
+        if (binding == null) return;
+        binding.getRoot().post(() -> {
+            if (binding == null) return;
+            if (target != null && target.isShown() && target.isFocusable()) {
+                target.requestFocus();
+                return;
+            }
+            ensureVisibleFocusNow();
+        });
+    }
+
+    private void ensureVisibleFocus() {
+        if (binding == null) return;
+        binding.getRoot().post(this::ensureVisibleFocusNow);
+    }
+
+    /** 当前焦点有效则不动；丢失/隐藏/脱离时落到当前页签或初始焦点。 */
+    private void ensureVisibleFocusNow() {
+        if (binding == null) return;
+        View focus = binding.getRoot().findFocus();
+        if (focus != null && focus.isShown() && focus.isAttachedToWindow() && focus.isFocusable()) return;
+        View target = null;
+        if (mode == Mode.FAVORITES || mode == Mode.RECENT || mode == Mode.DOWNLOADED) {
+            target = firstGridItemOrTab(mode);
+        }
+        if (target != null && target.isShown()) target.requestFocus();
+        else requestInitialFocus();
     }
 
     private static String messageOf(Exception e) {

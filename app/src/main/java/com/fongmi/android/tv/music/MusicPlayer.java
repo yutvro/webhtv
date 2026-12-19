@@ -60,6 +60,16 @@ public final class MusicPlayer {
         send(playing ? MusicService.ACTION_PAUSE : MusicService.ACTION_RESUME);
     }
 
+    /**
+     * 确认退出 App 时停音乐：停播放器、停服务、清通知，并把状态置为已停止。
+     * 只在退出确认路径调用；切后台/返回桌面不调用，后台播放不受影响。
+     * 服务未运行时是无操作，不会为了停止而启动服务。
+     */
+    public static void stop() {
+        MusicService.stopForExit(App.get());
+        update(false, false, positionMs(), durationMs(), "");
+    }
+
     public static synchronized void next() {
         advance(true);
     }

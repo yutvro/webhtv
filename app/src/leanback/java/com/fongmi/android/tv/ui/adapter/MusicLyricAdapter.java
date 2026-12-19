@@ -125,9 +125,13 @@ public class MusicLyricAdapter extends RecyclerView.Adapter<MusicLyricAdapter.Ho
             int maxWidth = holder.itemView.getWidth() > 0
                     ? holder.itemView.getWidth() - holder.itemView.getPaddingLeft() - holder.itemView.getPaddingRight()
                     : textWidth;
+            // B3：扫光重绑每秒数次，宽度没变就不 setLayoutParams，避免反复 requestLayout 抖动。
             ViewGroup.LayoutParams params = underline.getLayoutParams();
-            params.width = Math.max(1, Math.min(textWidth, maxWidth));
-            underline.setLayoutParams(params);
+            int width = Math.max(1, Math.min(textWidth, maxWidth));
+            if (params.width != width) {
+                params.width = width;
+                underline.setLayoutParams(params);
+            }
             underline.setVisibility(View.VISIBLE);
         } else {
             underline.setVisibility(View.GONE);

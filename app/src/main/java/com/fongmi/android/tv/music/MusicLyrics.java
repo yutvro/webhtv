@@ -32,8 +32,11 @@ import okhttp3.Response;
 
 /**
 * T4 音频站歌曲歌词：站源 detail/playerContent 没有歌词字段，
-* 按歌名+歌手去公开歌词接口匹配（LRCLIB 优先，网易云/QQ 兜底），
-* 结果缓存到 Path.tv()/music/lyrics/，下载音乐离线也能显示。
+* 按歌名+歌手去公开歌词接口匹配（LRCLIB 优先，网易云/QQ 兜底）。
+* A3：歌手已知时歌手必须匹配（同名不同唱直接淘汰），歌手未知时须歌名
+* 精确+时长吻合；只有高置信结果才缓存，低置信不落盘。
+* 缓存放在 Path.cache()/lyrics/music/（设置页「清理缓存」覆盖 lyrics 目录），
+* 配错可清缓存纠正；旧 Path.tv()/music/lyrics/ 缓存不再读取。
 * 必须后台线程调用；匹配不到返回空列表，不抛错。
 */
 public final class MusicLyrics {
@@ -53,12 +56,47 @@ if (title.isEmpty()) return new ArrayList<>();
 File cache = cacheFile(title, artist);
 List<MusicLyric> cached = parse(read(cache));
 if (!cached.isEmpty()) return cached;
-String lrc = fromLrcLib(title, artist, track.durationMs);
-if (lrc.isEmpty()) lrc = fromPlatform("wy", title, artist);
-if (lrc.isEmpty()) lrc = fromPlatform("tx", title, artist);
-List<MusicLyric> lyrics = parse(lrc);
-if (!lyrics.isEmpty()) write(cache, lrc);
+deleteLegacyCache(title, artist);
+Match match = fromLrcLib(title, artist, track.durationMs);
+if (match == null) match = fromPlatform("wy", title, artist, track.durationMs);
+if (match == null) match = fromPlatform("tx", title, artist, track.durationMs);
+if (match == null) return new ArrayList<>();
+List<MusicLyric> lyrics = parse(match.lrc);
+// 低置信只本次显示、不缓存，下次仍可重新匹配纠正。
+if (!lyrics.isEmpty() && match.confident) write(cache, match.lrc);
 return lyrics;
+}
+
+/** 删掉本首歌的缓存并重新匹配（配错时纠正入口）。后台线程调用。 */
+public static List<MusicLyric> refresh(MusicTrack track) {
+if (track != null) {
+String[] query = titleArtist(track);
+try {
+Files.deleteIfExists(cacheFile(query[0], query[1]).toPath());
+} catch (Exception ignored) {
+}
+}
+return load(track);
+}
+
+/** 清空全部音乐歌词缓存（只删 cache/lyrics/music 下文件）。后台线程调用。 */
+public static void clearCache() {
+File[] files = cacheDir().listFiles();
+if (files == null) return;
+for (File file: files) if (file.isFile()) file.delete();
+}
+
+/** 一次匹配结果：confident 才允许落盘缓存。 */
+private static final class Match {
+final String lrc;
+final int score;
+final boolean confident;
+
+Match(String lrc, int score, boolean confident) {
+this.lrc = lrc;
+this.score = score;
+this.confident = confident;
+}
 }
 
 /** 歌名清洗：集名常是「歌名 - 专辑」，歌手在 actor；也兼容「歌手 - 歌名」。 */
@@ -79,80 +117,118 @@ title = title.replaceAll("(?i)\\s*[\\(\\[]", "").trim();
 return new String[]{title, singer};
 }
 
-private static String fromLrcLib(String title, String artist, long durationMs) {
+private static Match fromLrcLib(String title, String artist, long durationMs) {
 try {
 HttpUrl.Builder builder = HttpUrl.parse("https://lrclib.net/api/search").newBuilder()
 .addQueryParameter("q", artist.isEmpty()? title: title + " " + artist);
 Request request = new Request.Builder().url(builder.build())
 .header("User-Agent", "WebHTV Lyrics/1.0").build();
 try (Response response = CLIENT.newCall(request).execute()) {
-if (!response.isSuccessful() || response.body() == null) return "";
+if (!response.isSuccessful() || response.body() == null) return null;
 JsonArray array = JsonParser.parseString(response.body().string()).getAsJsonArray();
-String best = "";
-int bestScore = 0;
+Match best = null;
 for (JsonElement element: array) {
 if (!element.isJsonObject()) continue;
 JsonObject item = element.getAsJsonObject();
 String synced = string(item, "syncedLyrics");
 if (synced.isEmpty()) continue;
-int score = score(title, artist, string(item, "trackName"), string(item, "artistName"));
-if (durationMs > 0 && item.has("duration")) {
-double diff = Math.abs(item.get("duration").getAsDouble() * 1000 - durationMs);
-if (diff < 3000) score += 20;
-else if (diff > 30000) score -= 20;
+long candDurationMs = item.has("duration") && !item.get("duration").isJsonNull()
+? (long) (item.get("duration").getAsDouble() * 1000) : 0;
+int score = score(title, artist, string(item, "trackName"),
+string(item, "artistName"), durationMs, candDurationMs);
+if (score < 0) continue;
+boolean confident = confident(title, artist, string(item, "trackName"),
+string(item, "artistName"), durationMs, candDurationMs);
+if (best == null || score > best.score) best = new Match(synced, score, confident);
 }
-if (score > bestScore) {
-bestScore = score;
-best = synced;
-}
-}
-return bestScore >= 50? best: "";
+return best;
 }
 } catch (Exception e) {
-return "";
+return null;
 }
 }
 
-private static String fromPlatform(String platform, String title, String artist) {
+private static Match fromPlatform(String platform, String title, String artist, long durationMs) {
 try {
 MusicApi api = MusicPlatforms.api(platform);
 List<MusicTrack> results = api.search(artist.isEmpty()? title: title + " " + artist);
 MusicTrack best = null;
-int bestScore = 0;
+int bestScore = -1;
 for (MusicTrack item: results == null? new ArrayList<MusicTrack>(): results) {
-int score = score(title, artist, clean(item.name), clean(item.singer));
+int score = score(title, artist, clean(item.name), clean(item.singer),
+durationMs, item.durationMs);
 if (score > bestScore) {
 bestScore = score;
 best = item;
 }
 }
-if (best == null || bestScore < 50) return "";
+if (best == null) return null;
 List<MusicLyric> lyrics = api.lyrics(best.id);
-if (lyrics == null || lyrics.isEmpty()) return "";
+if (lyrics == null || lyrics.isEmpty()) return null;
 StringBuilder sb = new StringBuilder();
 for (MusicLyric line: lyrics) {
 sb.append(String.format(Locale.US, "[%02d:%02d.%03d]%s\n",
 line.timeMs / 60000, line.timeMs / 1000 % 60, line.timeMs % 1000, line.text));
 }
-return sb.toString();
+return new Match(sb.toString(), bestScore,
+confident(title, artist, clean(best.name), clean(best.singer), durationMs, best.durationMs));
 } catch (Exception e) {
-return "";
+return null;
 }
 }
 
-private static int score(String title, String artist, String candTitle, String candArtist) {
+/**
+* A3 匹配门槛（-1=淘汰）：
+* - 歌名须精确，或一方包含另一方且长度比 >= 0.6；
+* - 歌手已知时歌手必须匹配（精确或包含），同名不同唱直接淘汰，
+*   不再靠歌名 60 分单独过线（旧阈值 50 即此漏洞）；
+* - 歌手未知时只认歌名精确 + 时长差 <= 3 秒，无时长证据不匹配；
+* - 双方时长差 > 30 秒视为不同版本淘汰，<= 3 秒加分。
+*/
+private static int score(String title, String artist, String candTitle, String candArtist,
+long durationMs, long candDurationMs) {
 String t = normalize(title), ct = normalize(candTitle);
-int score = 0;
-if (!t.isEmpty() && t.equals(ct)) score += 60;
-else if (!t.isEmpty() && (ct.contains(t) || t.contains(ct))) score += 35;
+if (t.isEmpty() || ct.isEmpty()) return -1;
+boolean titleExact = t.equals(ct);
+if (!titleExact && !containsStrong(t, ct)) return -1;
+boolean durationClose = durationMs > 0 && candDurationMs > 0
+&& Math.abs(durationMs - candDurationMs) <= 3000;
+if (durationMs > 0 && candDurationMs > 0
+&& Math.abs(durationMs - candDurationMs) > 30000) return -1;
+int score = titleExact? 60: 35;
 if (!artist.isEmpty()) {
 String a = normalize(artist), ca = normalize(candArtist);
+if (ca.isEmpty()) return -1;
 if (a.equals(ca)) score += 40;
-else if (!ca.isEmpty() && (ca.contains(a) || a.contains(ca))) score += 20;
+else if (containsStrong(a, ca)) score += 20;
+else return -1;
 } else {
-score += 10;
+if (!titleExact || !durationClose) return -1;
+score += 20;
 }
+if (durationClose) score += 20;
 return score;
+}
+
+/** 高置信才缓存：歌手精确，或歌名精确+歌手包含，或歌名精确+时长吻合。 */
+private static boolean confident(String title, String artist, String candTitle, String candArtist,
+long durationMs, long candDurationMs) {
+String t = normalize(title), ct = normalize(candTitle);
+boolean titleExact = !t.isEmpty() && t.equals(ct);
+boolean durationClose = durationMs > 0 && candDurationMs > 0
+&& Math.abs(durationMs - candDurationMs) <= 3000;
+if (artist.isEmpty()) return titleExact && durationClose;
+String a = normalize(artist), ca = normalize(candArtist);
+if (a.equals(ca)) return titleExact || containsStrong(t, ct);
+return titleExact && containsStrong(a, ca);
+}
+
+/** 一方包含另一方且短/长 >= 0.6，防弱包含误配。 */
+private static boolean containsStrong(String a, String b) {
+if (a.isEmpty() || b.isEmpty()) return false;
+String shorter = a.length() <= b.length()? a: b;
+String longer = a.length() <= b.length()? b: a;
+return longer.contains(shorter) && shorter.length() * 5 >= longer.length() * 3;
 }
 
 static List<MusicLyric> parse(String text) {
@@ -176,10 +252,25 @@ list.sort(Comparator.comparingLong(item -> item.timeMs));
 return list;
 }
 
-private static File cacheFile(String title, String artist) {
-File dir = new File(new File(Path.tv(), "music"), "lyrics");
+private static File cacheDir() {
+File dir = new File(new File(Path.cache(), "lyrics"), "music");
 if (!dir.exists()) dir.mkdirs();
-return new File(dir, md5(normalize(title) + "|" + normalize(artist)) + ".lrc");
+return dir;
+}
+
+private static File cacheFile(String title, String artist) {
+// v2 前缀：旧低门槛缓存即使被拷回来也不会被读到。
+return new File(cacheDir(), "v2_" + md5(normalize(title) + "|" + normalize(artist)) + ".lrc");
+}
+
+/** 旧缓存目录里本首歌的那一个文件顺手删掉（只删单文件，不扫目录）。 */
+private static void deleteLegacyCache(String title, String artist) {
+try {
+File legacy = new File(new File(new File(Path.tv(), "music"), "lyrics"),
+md5(normalize(title) + "|" + normalize(artist)) + ".lrc");
+if (legacy.isFile()) legacy.delete();
+} catch (Exception ignored) {
+}
 }
 
 private static String read(File file) {

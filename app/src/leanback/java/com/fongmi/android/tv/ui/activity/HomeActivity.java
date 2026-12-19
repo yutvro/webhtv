@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.SearchManager;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Process;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
@@ -46,10 +47,10 @@ import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.service.DLNARendererService;
-import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.adapter.BaseDiffCallback;
 import com.fongmi.android.tv.ui.adapter.TypeAdapter;
@@ -74,12 +75,12 @@ import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.UrlUtil;
-import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Json;
+import com.github.catvod.utils.Prefers;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.common.collect.Lists;
 import com.google.gson.JsonObject;
@@ -824,8 +825,15 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void confirmExitHome() {
-        if (PlaybackService.isRunning()) Util.moveToBackground(this);
-        else super.onBackInvoked();
+        // 用户已确认退出：停音乐、保存状态、结束任务后杀进程，不再退到后台续播。
+        // 正常切后台/返回桌面不走这里，后台播放不受影响。
+        MusicPlayer.stop();
+        // Prefers 写入全是 apply() 异步落盘；同步 commit 一个时间戳，
+        // 把排在前面的配置/最近播放等写入一并刷到磁盘，避免杀进程丢失。
+        Prefers.getPrefers().edit().putLong("last_exit_at", System.currentTimeMillis()).commit();
+        finishAndRemoveTask();
+        // 留一点时间给 onDestroy 清理和已排队的异步写入（历史/下载记录），再杀进程。
+        App.post(() -> Process.killProcess(Process.myPid()), 300);
     }
 
     @Override

@@ -61,6 +61,24 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     private static final String CHANNEL_ID = "music_playback";
     private static final int NOTIFICATION_ID = 7311;
 
+    /** 当前运行实例；退出 App 时靠它同步停播放器/清通知，不等 onDestroy 派发。 */
+    private static volatile MusicService instance;
+
+    public static boolean isRunning() {
+        return instance != null;
+    }
+
+    /**
+     * 确认退出 App 时停音乐：同步停播放器、撤前台通知、stopSelf，再 stopService 兜底。
+     * 服务未运行时不做任何事（不会为了停止而把服务启起来）。
+     * 必须在杀进程前调用：本服务是 START_STICKY，不先显式停掉，进程被杀后系统会把它拉起。
+     */
+    public static void stopForExit(Context context) {
+        MusicService service = instance;
+        if (service != null) service.shutdown();
+        if (context != null) context.stopService(new Intent(context, MusicService.class));
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
     private MediaSession mediaSession;
@@ -83,6 +101,7 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         createChannel();
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         player = new ExoPlayer.Builder(this).build();
@@ -116,8 +135,15 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForegroundNotification();
         String action = intent == null ? ACTION_RESUME : intent.getAction();
+        // 停止命令先处理，不要先把前台通知重新挂上去再撤。
+        if (ACTION_STOP.equals(action)) {
+            shutdown();
+            return START_NOT_STICKY;
+        }
+        // shutdown 后、onDestroy 前又收到播放命令时重新认领实例，保证前台通知能挂上。
+        instance = this;
+        startForegroundNotification();
         if (ACTION_PLAY.equals(action)) playCurrent();
         else if (ACTION_PAUSE.equals(action)) pause();
         else if (ACTION_RESUME.equals(action)) resume();
@@ -128,9 +154,6 @@ public class MusicService extends Service implements Player.Listener, AudioManag
             publish();
         } else if (ACTION_SPEED.equals(action)) {
             if (player != null) player.setPlaybackSpeed(intent.getFloatExtra(EXTRA_SPEED, 1f));
-        } else if (ACTION_STOP.equals(action)) {
-            stopPlayback();
-            stopSelf();
         }
         return START_STICKY;
     }
@@ -143,8 +166,13 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     @Override
     public void onDestroy() {
+        if (instance == this) instance = null;
         handler.removeCallbacks(progress);
         generation++;
+        // 兜底清通知：无论走 shutdown、stopService 还是系统销毁，都不留音乐通知。
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(NOTIFICATION_ID);
         if (mediaSession != null) {
             mediaSession.release();
             mediaSession = null;
@@ -274,10 +302,24 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         startForegroundNotification();
     }
 
-    private void stopPlayback() {
+    /**
+     * 同步停掉音乐并结束服务：作废未完成的地址解析、停播放器、放弃音频焦点、
+     * 撤前台通知、stopSelf。先摘 instance，封面加载/播放状态等异步回调就不会再把通知挂回来。
+     */
+    private void shutdown() {
+        if (instance == this) instance = null;
         generation++;
-        if (player != null) player.stop();
+        resumeAfterFocus = false;
+        if (player != null) {
+            player.stop();
+            player.clearMediaItems();
+        }
+        abandonFocus();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(NOTIFICATION_ID);
         MusicPlayer.update(false, false, position(), duration(), "");
+        stopSelf();
     }
 
     private boolean requestFocus() {
@@ -332,6 +374,8 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     }
 
     private void startForegroundNotification() {
+        // 已 shutdown/销毁后，封面加载等异步回调不许再把通知挂回来。
+        if (instance != this) return;
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         else startForeground(NOTIFICATION_ID, notification);

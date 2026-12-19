@@ -5,6 +5,7 @@ import android.app.SearchManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Process;
 import android.text.TextUtils;
 import android.view.MenuItem;
 import android.view.View;
@@ -29,10 +30,10 @@ import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.event.StateEvent;
 import com.fongmi.android.tv.impl.Callback;
+import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.receiver.ShortcutReceiver;
 import com.fongmi.android.tv.server.Server;
-import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.FragmentStateManager;
@@ -48,10 +49,10 @@ import com.fongmi.android.tv.utils.MobileWindow;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.UrlUtil;
-import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.WebHomeChromeStartup;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.github.catvod.net.OkHttp;
+import com.github.catvod.utils.Prefers;
 import com.google.android.material.navigation.NavigationBarView;
 import com.google.gson.JsonObject;
 
@@ -436,9 +437,20 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         } else if (mManager.isVisible(1)) {
             change(0);
         } else if (mManager.canBack(0)) {
-            if (PlaybackService.isRunning()) Util.moveToBackground(this);
-            else super.onBackInvoked();
+            exitApp();
         }
+    }
+
+    private void exitApp() {
+        // 手机端没有退出确认框，首页根部按返回即退出：停音乐、保存状态、结束任务后杀进程，
+        // 不再退到后台续播。正常切后台/返回桌面不走这里，后台播放不受影响。
+        MusicPlayer.stop();
+        // Prefers 写入全是 apply() 异步落盘；同步 commit 一个时间戳，
+        // 把排在前面的配置/最近播放等写入一并刷到磁盘，避免杀进程丢失。
+        Prefers.getPrefers().edit().putLong("last_exit_at", System.currentTimeMillis()).commit();
+        finishAndRemoveTask();
+        // 留一点时间给 onDestroy 清理和已排队的异步写入（历史/下载记录），再杀进程。
+        App.post(() -> Process.killProcess(Process.myPid()), 300);
     }
 
     @Override

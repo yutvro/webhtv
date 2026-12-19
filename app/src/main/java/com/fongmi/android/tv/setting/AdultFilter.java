@@ -111,6 +111,57 @@ public class AdultFilter {
             "(?i)(?<![a-z0-9])(se|seqing|sejie|semei|seyou|sewang|huang|huangse|huangwang|fuli|fulishe|chengren|luoluo|luoti|meinv|youhuo|qingse|qingqu|heisi|lvmao|tanhua|madou|caoliu|av|jav|porn|sex|adult|hentai|xxx|r18)(?![a-z0-9])");
     private static final Pattern SCRIPT_API = Pattern.compile("(?i)\\.(py|js)([?#;]|$)");
 
+    // 音乐站专用明确成人词：只拦无歧义的成人词，不用视频最严规则的单字/泛词。
+    // 泛词会误杀正常音乐：「欧美女」含子串「美女」，歌名含吻/睡/浪/潮/性感等也常见。
+    // 真成人站仍由站名/key/api 明确词 + 成人域名 + 脚本站拼音整站拦截（见 isAdultSite）。
+    private static final String[] MUSIC_EXPLICIT_KEYWORDS = {
+            "成人", "色情", "情色", "伦理片", "伦理剧", "番号", "无码", "有码", "无修正",
+            "裸体", "裸聊", "裸露", "全裸", "半裸", "性爱", "做爱", "自慰", "手淫",
+            "口交", "肛交", "性交", "性奴", "18禁", "十八禁", "三级片", "艳情", "淫", "嫖",
+            "援交", "约炮", "黄片", "黄站", "黄色视频", "激情视频", "激情电影", "激情直播",
+            "女优", "男优", "里番", "h漫", "h动画", "草榴", "色花堂", "麻豆", "探花",
+            "情趣", "黑丝", "绿帽", "大洋马", "偷拍", "迷奸", "强奸", "轮奸", "乱伦",
+            "卖淫", "脱衣", "裸播", "福利姬", "福利社", "福利堂", "深夜福利", "福利专区",
+            "porn", "hentai", "xxx", "sexvideo", "adultvideo", "adultzone", "onlyfans",
+            "spankbang", "brazzers", "xvideos", "xnxx", "pornhub", "chaturbate"
+    };
+
+    // 正常音乐歌手分类（整名匹配）：欧美女/华语女/华语男/日韩女歌手等必须放行，
+    // 不能因「欧美女」含「美女」子串被杀。整名锚定，成人分类名拼凑（如欧美女优）不命中。
+    private static final Pattern MUSIC_CATEGORY = Pattern.compile(
+            "^(华语|欧美|日韩|港台|内地|大陆|韩国|日本|台湾|香港)?(男|女)(歌手|歌星|艺人)?$");
+
+    /**
+     * 音乐站判定：key 以 Music 开头（MusicAi* 等），或站名含音乐/电台/舞曲/音频；听书排除。
+     * 比 MusicT4.isAudioSite 少裸「听」：视频站名带听（如好听影视）不能因此被放松过滤，
+     * 易听/酷听等真音乐站靠 Music key 与站名「音乐」仍命中。
+     */
+    public static boolean isMusicSite(Site site) {
+        if (site == null) return false;
+        String name = site.getName();
+        if (name != null && name.contains("听书")) return false;
+        String key = site.getKey();
+        if (key != null && key.regionMatches(true, 0, "Music", 0, 5)) return true;
+        if (name == null || name.isEmpty()) return false;
+        for (String keyword : new String[]{"音乐", "电台", "舞曲", "音频"}) if (name.contains(keyword)) return true;
+        return false;
+    }
+
+    public static boolean isMusicCategoryName(String name) {
+        return name != null && MUSIC_CATEGORY.matcher(name.trim()).matches();
+    }
+
+    /** 音乐内容只匹配明确成人词，不匹配单字/泛词与英文泛词（hot/girl/teen 等）。 */
+    public static boolean matchesExplicit(String... texts) {
+        if (texts == null) return false;
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) continue;
+            String lower = text.toLowerCase(Locale.ROOT);
+            for (String keyword : MUSIC_EXPLICIT_KEYWORDS) if (lower.contains(keyword)) return true;
+        }
+        return false;
+    }
+
     public static boolean isAdultUrl(String url) {
         if (url == null || url.isEmpty()) return false;
         String lower = url.toLowerCase(Locale.ROOT);
@@ -141,7 +192,10 @@ public class AdultFilter {
         if (!isEnabled() || items == null) return items;
         List<History> list = new ArrayList<>();
         for (History item : items) {
-            if (item != null && !matches(item.getVodName(), item.getVodFlag(), item.getVodRemarks(), item.getKey())
+            // 音乐站历史（key 以站点 key 开头，MusicAi* 等）只查明确成人词，避免歌名泛词误杀。
+            boolean music = item != null && item.getKey() != null && item.getKey().regionMatches(true, 0, "Music", 0, 5);
+            if (item != null && !(music ? matchesExplicit(item.getVodName(), item.getVodFlag(), item.getVodRemarks())
+                    : matches(item.getVodName(), item.getVodFlag(), item.getVodRemarks(), item.getKey()))
                     && !isAdultUrl(item.getVodPic()) && !isAdultUrl(item.getEpisodeUrl())) list.add(item);
         }
         return list;
@@ -151,7 +205,9 @@ public class AdultFilter {
         if (!isEnabled() || items == null) return items;
         List<Keep> list = new ArrayList<>();
         for (Keep item : items) {
-            if (item != null && !matches(item.getVodName(), item.getSiteName(), item.getKey())
+            boolean music = item != null && item.getKey() != null && item.getKey().regionMatches(true, 0, "Music", 0, 5);
+            if (item != null && !(music ? matchesExplicit(item.getVodName(), item.getSiteName())
+                    : matches(item.getVodName(), item.getSiteName(), item.getKey()))
                     && !isAdultUrl(item.getVodPic())) list.add(item);
         }
         return list;
@@ -173,11 +229,17 @@ public class AdultFilter {
     }
 
     public static boolean isAdultSite(Site site) {
+        if (site == null) return false;
+        // 音乐站整站只按明确成人词 + 成人域名 + 脚本站拼音拦：站名/api 含 hot/girl/美女等
+        // 泛词不能整站误杀；真成人站（成人/色情/无码/porn 域名等）仍整站拦截。
+        if (isMusicSite(site)) return matchesExplicit(site.getName(), site.getKey(), site.getApi())
+                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
+                || (isScriptSite(site) && matchesPinyin(site));
         // ext 只查域名（isAdultUrl），不做关键词子串匹配：ext 地址/配置内容含 hot 等
         // 泛词子串会误杀整站；站名/key/api 关键词与 ext 成人域名仍照拦。
-        return site != null && (matches(site.getName(), site.getKey(), site.getApi())
+        return matches(site.getName(), site.getKey(), site.getApi())
                 || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
-                || (isScriptSite(site) && matchesPinyin(site)));
+                || (isScriptSite(site) && matchesPinyin(site));
     }
 
     public static List<Site> filterSites(List<Site> sites) {
@@ -187,20 +249,34 @@ public class AdultFilter {
         return items;
     }
 
-    /** 过滤一个 Result 的分类、影片列表和每部影片的播放线路（详情）。 */
+    /** 无站点上下文时按视频最严规则过滤。 */
     public static Result filter(Result result) {
+        return filter(result, null);
+    }
+
+    /**
+     * 过滤一个 Result 的分类、影片列表和每部影片的播放线路（详情）。
+     * 音乐站（MusicAi* 等音频站）分类/歌单/歌曲只查明确成人词：欧美女/华语女/华语男等
+     * 正常音乐分类与含吻/睡/浪等泛词的歌名不得被视频规则误杀；视频站规则不变。
+     */
+    public static Result filter(Result result, Site site) {
         if (!isEnabled() || result == null) return result;
+        boolean music = isMusicSite(site);
         List<Class> types = new ArrayList<>();
         for (Class type : result.getTypes()) {
             // 分类只匹配名称，不匹配 typeId：豆瓣等站 type_id 是 hot_gaia/tv_hot
             // 这类含 hot 子串的英文标识，匹配 id 会误删正常分类；名称含成人词仍拦。
-            if (type != null && !matches(type.getTypeName())) types.add(type);
+            if (type == null) continue;
+            boolean adult = music
+                    ? !isMusicCategoryName(type.getTypeName()) && matchesExplicit(type.getTypeName())
+                    : matches(type.getTypeName());
+            if (!adult) types.add(type);
         }
         result.setTypes(types);
         List<Vod> list = new ArrayList<>();
         for (Vod vod : result.getList()) {
-            if (vod == null || isAdultVod(vod)) continue;
-            filterFlags(vod);
+            if (vod == null || isAdultVod(vod, music)) continue;
+            filterFlags(vod, music);
             list.add(vod);
         }
         result.setList(list);
@@ -208,16 +284,29 @@ public class AdultFilter {
     }
 
     public static boolean isAdultVod(Vod vod) {
-        return vod != null && (matches(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
-                || isAdultUrl(vod.getPic()));
+        return isAdultVod(vod, false);
+    }
+
+    public static boolean isAdultVod(Vod vod, boolean music) {
+        if (vod == null) return false;
+        if (music) return matchesExplicit(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
+                || isAdultUrl(vod.getPic());
+        return matches(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
+                || isAdultUrl(vod.getPic());
     }
 
     /** 隐藏成人线路名（如「成人专区」「AV线路」），其余线路保留。 */
     public static void filterFlags(Vod vod) {
+        filterFlags(vod, false);
+    }
+
+    public static void filterFlags(Vod vod, boolean music) {
         if (!isEnabled() || vod == null) return;
         List<Flag> flags = new ArrayList<>();
         for (Flag flag : vod.getFlags()) {
-            if (flag != null && !matches(flag.getShow(), flag.getFlag()) && !flag.getEpisodes().stream().anyMatch(ep -> ep != null && isAdultUrl(ep.getUrl()))) flags.add(flag);
+            if (flag == null) continue;
+            boolean adult = music ? matchesExplicit(flag.getShow(), flag.getFlag()) : matches(flag.getShow(), flag.getFlag());
+            if (!adult && !flag.getEpisodes().stream().anyMatch(ep -> ep != null && isAdultUrl(ep.getUrl()))) flags.add(flag);
         }
         vod.setFlags(flags);
     }

@@ -19,6 +19,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 
@@ -103,6 +104,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private boolean failStopToastShown;
     private String lyricTrackId = "";
     private List<MusicLyric> lyricItems;
+    // B3：已滚动到的歌词行，换行才滚一次，ticker 重复回调不重触发 smoothScroll。
+    private int scrolledLyricLine = -1;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -176,6 +179,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.skip.setOnClickListener(view -> MusicSheets.showSkip(this));
         binding.lyricStyle.setOnClickListener(view -> MusicSheets.showLyricStyle(this, () -> {
             lyricAdapter.refreshStyle();
+            scrolledLyricLine = -1;
             refreshProgress();
         }));
         binding.play.setOnClickListener(view -> togglePlay());
@@ -237,8 +241,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     /**
      * TV 遥控器：
      * - OK/回车触发当前聚焦按钮（默认分发）；焦点在进度条或无焦点时 OK 播放/暂停；
-     * - 左右键：焦点在进度条/播放键时快退/快进 10 秒，其他焦点正常移焦点
-     *   （上一首/下一首经上行左右移再下达，媒体键也可直达）；
+     * - 左右键：只有焦点在进度条时快退/快进 10 秒（媒体快退/快进键也可直达），
+     *   播放键在内的底行左右键一律移焦点，上一首/下一首/6 胶囊全可达；
      * - 上下键正常移焦点（显式焦点图见布局与 setupFocusGraph）；
      * - 媒体键播放/暂停/上一首/下一首/快退/快进/停止；
      * - 返回键不拦截：面板打开时面板先关，播放页上由 BaseActivity 退出播放页。
@@ -252,7 +256,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (focus == binding.seek || focus == binding.play) {
+                if (focus == binding.seek) {
                     if (down) seekBy(keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
                     return true;
                 }
@@ -295,11 +299,14 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     /**
-     * 显式焦点图：顶行（返回/样式）-> 音质胶囊 -> 进度条 -> 底行
-     * （模式/上一首/播放/下一首/列表/6 功能胶囊）上下贯通，底行左右链式移动；
-     * 播放键与进度条左右键被快退/快进占用（dispatchKeyEvent 拦截），
-     * 上一首/下一首经模式/列表键左右到达。全屏封面时功能行隐藏，
-     * 封面歌名行收藏/更多接入，列表键右不再进功能行。
+     * 显式焦点图（A1）：
+     *   close <-> styleSwitch
+     *     |           |
+     *     +--(下)--> seek <--(下)-- quality（上回 styleSwitch）
+     *                  |  ^（底行任意键上回 seek；seek 左右=快退/快进，上离开，下到 play）
+     *   mode <-> previous <-> play <-> next <-> queue <-> favorite <-> lyricsBtn
+     *        <-> download <-> skip <-> lyricStyle <-> timer（两端自锁不丢焦）
+     * 全屏封面时功能行隐藏：queue 右自锁，favoriteCover <-> moreCover，下到 seek。
      * 切样式后若焦点落在被隐藏的行里，救回播放键，避免焦点丢失。
      */
     private void setupFocusGraph(boolean cover) {
@@ -320,7 +327,29 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             view.setNextFocusUpId(R.id.seek);
             view.setNextFocusDownId(view.getId());
         }
-        binding.queue.setNextFocusRightId(cover ? R.id.queue : R.id.favorite);
+        // 底行左右显式链：不依赖几何猜测，播放键左右直达上一首/下一首。
+        for (int i = 0; i < bottom.length; i++) {
+            int left = i == 0 ? bottom[i].getId() : bottom[i - 1].getId();
+            int right = i == bottom.length - 1 ? bottom[i].getId() : bottom[i + 1].getId();
+            bottom[i].setNextFocusLeftId(left);
+            bottom[i].setNextFocusRightId(right);
+        }
+        if (cover) binding.queue.setNextFocusRightId(R.id.queue);
+        binding.close.setNextFocusLeftId(R.id.close);
+        binding.close.setNextFocusRightId(R.id.styleSwitch);
+        binding.close.setNextFocusUpId(R.id.close);
+        binding.styleSwitch.setNextFocusLeftId(R.id.close);
+        binding.styleSwitch.setNextFocusRightId(R.id.styleSwitch);
+        binding.styleSwitch.setNextFocusUpId(R.id.styleSwitch);
+        binding.quality.setNextFocusLeftId(R.id.quality);
+        binding.quality.setNextFocusRightId(R.id.quality);
+        binding.favoriteCover.setNextFocusLeftId(R.id.favoriteCover);
+        binding.favoriteCover.setNextFocusRightId(R.id.moreCover);
+        binding.moreCover.setNextFocusLeftId(R.id.favoriteCover);
+        binding.moreCover.setNextFocusRightId(R.id.moreCover);
+        // seek 左右被快退/快进占用，显式自锁防系统几何把焦点甩走；上下离开。
+        binding.seek.setNextFocusLeftId(R.id.seek);
+        binding.seek.setNextFocusRightId(R.id.seek);
         View focus = getCurrentFocus();
         if (focus == null || !focus.isShown()) binding.play.post(() -> binding.play.requestFocus());
     }
@@ -330,6 +359,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         super.onResume();
         handler.post(ticker);
         refresh();
+        // A4：从面板/弹窗回来焦点若已丢失或落在隐藏控件，救回播放键。
+        if (binding != null) binding.play.post(() -> {
+            View focus = getCurrentFocus();
+            if (focus == null || !focus.isShown() || !focus.isFocusable()) binding.play.requestFocus();
+        });
     }
 
     @Override
@@ -707,9 +741,37 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     ? (float) (position - startMs) / (float) (endMs - startMs) : 0f);
         }
         updateLyricLine(position);
-        if (lyricsVisible && line >= 0) binding.lyrics.smoothScrollToPosition(line);
+        if (lyricsVisible && line >= 0) scrollLyricTo(line);
         handleSkipIntroOutro(position, duration);
         updateRotation();
+    }
+
+    /**
+     * B3：只在换行时平滑滚一次，当前行停在歌词区约 2/5 高度处固定不动。
+     * 旧实现 ticker 每 300ms 无条件 smoothScrollToPosition，动画被反复重启，
+     * 表现为上下跳动。行未变直接返回；列表未布局好时不记账，下个 ticker 再试。
+     */
+    private void scrollLyricTo(int line) {
+        if (line == scrolledLyricLine || binding == null) return;
+        if (binding.lyrics.getHeight() <= 0
+                || !(binding.lyrics.getLayoutManager() instanceof LinearLayoutManager)) return;
+        scrolledLyricLine = line;
+        LinearSmoothScroller scroller = new LinearSmoothScroller(this) {
+            @Override
+            protected int calculateDyToMakeVisible(View view, int snapPreference) {
+                // 目标：当前行顶边落在歌词区 2/5 高度（返回值=目标位置-当前顶边，
+                // 与 LinearSmoothScroller SNAP_TO_START 的 boxStart-childStart 同号）。
+                return binding.lyrics.getHeight() * 2 / 5 - view.getTop();
+            }
+
+            @Override
+            protected float calculateSpeedPerPixel(android.util.DisplayMetrics displayMetrics) {
+                // 比默认慢一倍，一行距离约 300ms 内滑完，不抢 ticker 节奏。
+                return 50f / displayMetrics.densityDpi;
+            }
+        };
+        scroller.setTargetPosition(line);
+        binding.lyrics.getLayoutManager().startSmoothScroll(scroller);
     }
 
     /** 唱片下方当前歌词一行；无歌词留白（高度固定）。 */
@@ -802,6 +864,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void toggleLyrics() {
         lyricsVisible = !lyricsVisible;
+        scrolledLyricLine = -1;
         updateLyricsPanel();
         refreshProgress();
     }
@@ -1234,6 +1297,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private void loadLyrics(MusicTrack track) {
+        scrolledLyricLine = -1;
         lyricTrackId = track.id;
         lyricItems = null;
         binding.lyricLine.setText("");

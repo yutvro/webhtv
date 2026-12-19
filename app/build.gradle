@@ -2,17 +2,15 @@ plugins {
     alias libs.plugins.android.application
 }
 
-def localProps = new Properties()
-def localPropsFile = rootProject.file('local.properties')
-if (localPropsFile.exists()) {
-    localPropsFile.withInputStream {
-        localProps.load(it)
-    }
-}
-def hasReleaseSigning = localProps['storeFile'] && localProps['keyAlias'] && localProps['storePassword']
-def releaseKeyPassword = localProps['keyPassword'] ?: localProps['storePassword']
 def fastRelease = (project.findProperty('fastRelease') ?: 'false').toString().toBoolean()
-def buildTimestamp = new Date().format('yyyyMMddHHmm', TimeZone.getTimeZone('Asia/Shanghai'))
+def buildNow = new Date()
+def buildTimestamp = buildNow.format('yyyyMMddHHmm', TimeZone.getTimeZone('Asia/Shanghai'))
+// versionCode 用 epoch 分钟：每分钟递增，同日连续构建也是升级包，可直接覆盖安装。
+// 旧值 yyyyMMdd（如 20261219）同日全相同，安装器不认作更新，常被迫先卸载；
+// yyyyMMddHHmm 是 12 位数，超 int 上限 2147483647，不能直接用。
+// epoch 分钟 2026-12 约 29960790，大于旧 yyyyMMdd，首个新包对已装旧包仍是升级而非降级；
+// int 溢出要到约 6055 年。versionName 与 versionCode 取同一时刻，避免跨分钟/跨日不一致。
+def buildVersionCode = buildNow.time.intdiv(60000L).toInteger()
 def buildTime = fastRelease ? "fast-${buildTimestamp}" : buildTimestamp
 def releaseTag = (System.getenv('WEBHTV_RELEASE_TAG') ?: '').replace('\\', '\\\\').replace('"', '\\"')
 def apkSuffix = (System.getenv('WEBHTV_APK_SUFFIX') ?: '').replaceAll('[^A-Za-z0-9._-]', '')
@@ -42,9 +40,9 @@ android {
         applicationId "com.yutvro.yingshi"
         minSdk libs.versions.minSdk.get().toInteger()
         targetSdk libs.versions.targetSdk.get().toInteger()
-        // 浮光掠影自有版本：v1.0.0 + 构建日期，versionCode 用日期保证可覆盖升级
-        versionCode new Date().format('yyyyMMdd', TimeZone.getTimeZone('Asia/Shanghai')).toInteger()
-        versionName "1.0.0-" + new Date().format('yyyyMMddHHmm', TimeZone.getTimeZone('Asia/Shanghai'))
+        // 版本：versionName 1.0.0-yyyyMMddHHmm（Asia/Shanghai），versionCode epoch 分钟保证每次构建递增
+        versionCode buildVersionCode
+        versionName "1.0.0-" + buildTimestamp
         buildConfigField "String", "BUILD_TIME", "\"${buildTime}\""
         buildConfigField "String", "BUILD_TAG", "\"${releaseTag}\""
         buildConfigField "String", "GIT_REVISION", "\"${gitRevision}\""
@@ -96,20 +94,15 @@ android {
     // ASS rendering is part of normal builds; package the matching prebuilt ABI.
     sourceSets.main.jniLibs.srcDir(rootProject.file('third_party/exo-ass-native/prebuilt'))
 
+    // 所有构建类型统一用仓库内固定 keystore 签名（debug.keystore.b64 解码，见下方 decodeDebugKeystore）。
+    // 以前 release 在存在 local.properties 时会改用另一把钥匙，与 debug 包签名不一致，
+    // 混装时报签名冲突、必须卸载重装；个人自用包统一签名才能保证任意新包覆盖旧包。
     signingConfigs {
         debug {
             storeFile debugKeystoreFile
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
-        }
-        release {
-            if (hasReleaseSigning) {
-                storeFile file(localProps['storeFile'])
-                keyAlias localProps['keyAlias']
-                keyPassword releaseKeyPassword
-                storePassword localProps['storePassword']
-            }
         }
     }
 
@@ -120,7 +113,7 @@ android {
         release {
             minifyEnabled = !fastRelease
             shrinkResources = !fastRelease
-            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            signingConfig = signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'proguard-rules-media.pro'
         }
     }
