@@ -1307,6 +1307,26 @@ public class PlayerManager implements ParseCallback {
         player.seekTo(time);
     }
 
+    /** Filtered-timeline ad splice points (EXO/IJK); empty for MPV or unknown. */
+    public java.util.List<Long> getAdSplicePointsMs() {
+        return engine == null ? java.util.List.of() : engine.getAdSplicePointsMs();
+    }
+
+    /**
+     * Seek over the mixed-frame region at an ad splice. Deliberately not
+     * {@link #seekTo}: no user-seek side effects (network-protection reset,
+     * profile invalidation); the last programme frame stays on screen.
+     */
+    public void seekOverAdSplice(long time) {
+        if (isIjk()) {
+            long now = SystemClock.elapsedRealtime();
+            ijkRealtimeRecoveryController.onUserSeek(playbackAutoSession, now);
+            ijkDecodePressureController.onUserSeek(playbackAutoSession, now);
+        }
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("ad-splice", "seek-over from=%d to=%d kernel=%d", getPosition(), time, playerType);
+        player.seekTo(time);
+    }
+
     public long getTextOffsetMs() {
         if (player.isCommandAvailable(Player.COMMAND_GET_TEXT_OFFSET)) return player.getTextOffsetMs();
         return 0;

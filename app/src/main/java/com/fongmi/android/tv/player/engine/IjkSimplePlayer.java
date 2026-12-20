@@ -292,6 +292,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         }
     }
 
+    List<Long> adSplicePointsMs() {
+        return hlsProxy.adSplicePointsMs();
+    }
+
     Long getLiveLagLowerBoundSnapshot() {
         MpvHlsProxy.LiveLagSnapshot snapshot = hlsProxy.liveLagSnapshot(
                 getNativeBufferedDurationSnapshot());

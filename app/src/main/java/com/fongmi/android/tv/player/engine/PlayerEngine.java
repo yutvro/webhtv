@@ -108,6 +108,11 @@ public interface PlayerEngine {
         return PlayerCacheState.empty();
     }
 
+    /** Filtered-timeline ad splice points for the boundary seek-over; empty when unknown. */
+    default List<Long> getAdSplicePointsMs() {
+        return Collections.emptyList();
+    }
+
     default String getRenderDiagnostics() {
         return "";
     }

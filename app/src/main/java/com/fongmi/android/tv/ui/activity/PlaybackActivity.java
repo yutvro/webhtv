@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.IBinder;
 import android.util.Log;
 import android.view.SurfaceView;
@@ -37,6 +39,7 @@ import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.player.PlaybackAutoContext;
 import com.fongmi.android.tv.player.PlaybackTelemetry;
+import com.fongmi.android.tv.player.AdSpliceSkipPolicy;
 import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.engine.PlaySpec;
 import com.fongmi.android.tv.player.exo.ExoOutputModeManager;
@@ -47,6 +50,7 @@ import com.fongmi.android.tv.setting.PlaybackPerformanceSetting;
 import com.fongmi.android.tv.player.exo.ass.ExoAssSession;
 import com.fongmi.android.tv.player.exo.subtitle.ExoSubtitleSession;
 import com.fongmi.android.tv.setting.PlayerSetting;
+import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.dialog.DiscMenuDialog;
 import com.fongmi.android.tv.ui.custom.CustomSeekView;
@@ -75,6 +79,28 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     private ExoSubtitleSession attachedSubtitleSession;
     private final com.fongmi.android.tv.player.SurfaceDiagnosticCollector surfaceDiagnostics =
             new com.fongmi.android.tv.player.SurfaceDiagnosticCollector();
+
+    // EXO/IJK ad-splice seek-over: poll position and seek past the mixed-frame
+    // region at each cut, keeping the last programme frame (no black overlay).
+    private final AdSpliceSkipPolicy adSpliceSkipPolicy = new AdSpliceSkipPolicy();
+    private final Handler adSpliceHandler = new Handler(Looper.getMainLooper());
+    private final Runnable adSpliceRunnable = new Runnable() {
+        @Override
+        public void run() {
+            pollAdSplice();
+            adSpliceHandler.postDelayed(this, 40);
+        }
+    };
+
+    private void pollAdSplice() {
+        if (mService == null || !isOwner() || !Setting.isAdblock()) return;
+        if (!player().isExo() && !player().isIjk()) return;
+        if (player().getPlaybackState() != Player.STATE_READY) return;
+        long target = adSpliceSkipPolicy.poll(
+                player().getPosition(), player().getDuration(),
+                player().isPlaying(), player().getAdSplicePointsMs());
+        if (target >= 0) player().seekOverAdSplice(target);
+    }
 
     protected MediaController controller() {
         return mController;
@@ -879,6 +905,8 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     @Override
     protected void onResume() {
         super.onResume();
+        adSpliceHandler.removeCallbacks(adSpliceRunnable);
+        adSpliceHandler.post(adSpliceRunnable);
         if (mService != null) {
             mService.setPlaybackForeground(true);
             if (isOwner()) player().setDanmakuForeground(true);
@@ -902,6 +930,8 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
 
     @Override
     protected void onStop() {
+        // Stop in onStop, not onPause, so PiP playback still seeks over splices.
+        adSpliceHandler.removeCallbacks(adSpliceRunnable);
         if (mService != null) {
             mService.setPlaybackForeground(false);
             if (isOwner()) player().setDanmakuForeground(false);
@@ -921,6 +951,8 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     @Override
     protected void onDestroy() {
         surfaceDiagnostics.unbind();
+        adSpliceHandler.removeCallbacks(adSpliceRunnable);
+        adSpliceSkipPolicy.reset();
         detachAssSurface();
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "activity destroy beforeRelease %s", lifecycleState());
         restoreExoOutputMode();
