@@ -2,7 +2,11 @@ package androidx.media3.mpvplayer;
 
 /** Associates a native clipping EOF with one ad boundary, never the real file end. */
 final class MpvHlsAdBoundaryState {
-    private static final long LAST_FRAME_TOLERANCE_MS = 250;
+    // The clip end is armed a few frames before the nominal ad start (see
+    // MpvPlayer.HLS_AD_BOUNDARY_LEAD_MS), and EOF reports the last output
+    // frame's PTS, one more frame before that. Accept that whole window,
+    // but still reject an unrelated early EOF far from the boundary.
+    private static final long LAST_FRAME_TOLERANCE_MS = 450;
 
     private HlsAdTimeline.Range range;
     private long pendingTargetMs = -1;

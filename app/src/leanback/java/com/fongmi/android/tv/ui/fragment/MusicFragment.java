@@ -103,6 +103,11 @@ public class MusicFragment extends BaseFragment {
     private Runnable retryAction;
     // 用户点分类页签时置位：分类歌曲加载完直接进播放页播第一首，队列为该分类全部歌曲。
     private boolean autoPlayCategory;
+    // 播放意图代次：点分类/歌单的异步加载凭此 token 决定能否进播放页。
+    // onPause（返回离开/进播放页）递增作废，迟到回调丢弃，不再把用户拽进新播放页叠旧页；
+    // 新一次点击发新 token，旧回调同样失效。只作废播放意图，不丢弃分类列表本身的加载结果。
+    private int playIntentGeneration;
+    private int categoryPlayToken;
     // 跳迷你条前的焦点（菜单键/顶行上/网格末行下进入时保存，返回/菜单/上键恢复原位置）。
     private View focusBeforeMini;
     private int focusBeforeMiniPosition = RecyclerView.NO_POSITION;
@@ -274,6 +279,9 @@ public class MusicFragment extends BaseFragment {
     @Override
     public void onPause() {
         resumed = false;
+        // 离开音乐页即取消未完成的「加载完进播放页」意图：迟到回调凭 token 失效被丢弃。
+        playIntentGeneration++;
+        autoPlayCategory = false;
         // 离开音乐页（切页签/进播放页）不拦截返回键，回来 onResume 再恢复。
         if (backCallback != null) backCallback.setEnabled(false);
         super.onPause();
@@ -905,6 +913,8 @@ public class MusicFragment extends BaseFragment {
         autoRetryCount = 0;
         autoAdvanceCategory = allowAutoAdvance;
         autoPlayCategory = autoPlay;
+        // 手动点分类发新播放意图 token；非自动播的切换作废旧意图，旧分类迟到回调不能再开播放页。
+        categoryPlayToken = ++playIntentGeneration;
         // 点「点击重试」是手动重试本分类：成功照常按 autoPlay 处理，但不再自动跳下一分类。
         retryAction = () -> selectCategory(index, autoPlay, false);
         searchKeyword = "";
@@ -973,7 +983,10 @@ public class MusicFragment extends BaseFragment {
                     showVods(list, false);
                     if (autoPlayCategory) {
                         autoPlayCategory = false;
-                        playCategoryTracks(new ArrayList<>(list), token);
+                        // 分类列表照常显示；只有仍在音乐页且播放意图未被作废才继续汇总进播放页。
+                        if (resumed && categoryPlayToken == playIntentGeneration) {
+                            playCategoryTracks(new ArrayList<>(list), token, categoryPlayToken);
+                        }
                     }
                 });
             } catch (Exception e) {
@@ -1225,6 +1238,7 @@ public class MusicFragment extends BaseFragment {
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
         Site targetSite = site;
         int token = ++generation;
+        int playToken = ++playIntentGeneration;
         String id = target.getId();
         Vod fallback = target;
         Task.execute(() -> {
@@ -1232,6 +1246,8 @@ public class MusicFragment extends BaseFragment {
                 Result result = SiteApi.detailContent(targetSite.getKey(), id);
                 App.post(() -> {
                     if (binding == null || token != generation) return;
+                    // 已返回离开/进了播放页/点了别的：迟到结果丢弃，不叠开新播放页。
+                    if (!resumed || playToken != playIntentGeneration) return;
                     Vod detail = result.getVod();
                     if (detail == null || TextUtils.isEmpty(detail.getName())) detail = fallback;
                     String cover = !TextUtils.isEmpty(detail.getPic()) ? detail.getPic() : fallback.getPic();
@@ -1246,6 +1262,7 @@ public class MusicFragment extends BaseFragment {
             } catch (Exception e) {
                 App.post(() -> {
                     if (binding == null || token != generation) return;
+                    if (!resumed || playToken != playIntentGeneration) return;
                     setRetryStatus(getString(R.string.music_t4_load_failed, messageOf(e)));
                 });
             }
@@ -1256,7 +1273,7 @@ public class MusicFragment extends BaseFragment {
      * 点分类直接播放：逐个拉该分类歌单详情，汇总全部歌曲为播放队列，
      * 进播放页播第一首。歌单过多时只汇总前 30 个，避免长时间等待。
      */
-    private void playCategoryTracks(List<Vod> list, int token) {
+    private void playCategoryTracks(List<Vod> list, int token, int playToken) {
         Site targetSite = site;
         if (targetSite == null || list.isEmpty()) return;
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
@@ -1278,6 +1295,8 @@ public class MusicFragment extends BaseFragment {
             }
             App.post(() -> {
                 if (binding == null || token != generation || mode != Mode.BROWSE) return;
+                // 加载期间已返回离开/进了播放页/点了别的分类：迟到汇总丢弃，不叠开新播放页。
+                if (!resumed || playToken != playIntentGeneration) return;
                 if (all.isEmpty()) {
                     setRetryStatus(getString(R.string.music_empty));
                     return;

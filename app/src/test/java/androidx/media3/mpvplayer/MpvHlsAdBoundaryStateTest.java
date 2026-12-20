@@ -20,6 +20,15 @@ public class MpvHlsAdBoundaryStateTest {
     }
 
     @Test
+    public void clipLeadEofBeforeNominalAdStartIsConsumed() {
+        // Clip end armed 160ms before the ad start; EOF reports the last
+        // output frame, roughly one frame earlier still.
+        MpvHlsAdBoundaryState state = new MpvHlsAdBoundaryState();
+        state.arm(AD);
+        assertEquals(512786, state.consumeEof(496320 - 200, false));
+    }
+
+    @Test
     public void earlyNetworkEofAndUnrelatedPositionsAreNotAds() {
         MpvHlsAdBoundaryState state = new MpvHlsAdBoundaryState();
         state.arm(AD);

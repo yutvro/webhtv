@@ -140,19 +140,51 @@ public final class MpvHlsProxy extends NanoHTTPD {
         return proxy(url, headers, url);
     }
 
+    private volatile Runnable adTimelineListener;
+
+    /** Notified (on a proxy thread) when an ad timeline may have become resolvable. */
+    void setAdTimelineListener(@Nullable Runnable listener) {
+        adTimelineListener = listener;
+    }
+
+    private void notifyAdTimelineChanged() {
+        Runnable listener = adTimelineListener;
+        if (listener != null) listener.run();
+    }
+
     HlsAdTimeline adTimeline(long selectedBitsPerSecond) {
         if (kernel != PlayerSetting.MPV || !Setting.isAdblock()) return HlsAdTimeline.NONE;
         SessionStats stats = sessionStats.get(sessionId);
         if (stats == null || !stats.vod) return HlsAdTimeline.NONE;
         return resolveAdTimeline(stats.directAdTimeline, stats.adTimelines,
-                selectedBitsPerSecond, stats.variants.size());
+                selectedBitsPerSecond, stats.variants.size(), stats.selectedVariant);
     }
 
     static HlsAdTimeline resolveAdTimeline(
             @Nullable HlsAdTimeline direct,
             Map<HlsPlaylistRewriter.Variant, HlsAdTimeline> variants,
             long selectedBitsPerSecond, int declaredVariantCount) {
+        return resolveAdTimeline(direct, variants, selectedBitsPerSecond,
+                declaredVariantCount, null);
+    }
+
+    static HlsAdTimeline resolveAdTimeline(
+            @Nullable HlsAdTimeline direct,
+            Map<HlsPlaylistRewriter.Variant, HlsAdTimeline> variants,
+            long selectedBitsPerSecond, int declaredVariantCount,
+            @Nullable HlsPlaylistRewriter.Variant requestedVariant) {
         if (direct != null) return direct;
+        // The demuxer only ever fetched one rendition playlist, and it is the
+        // one it asked for most recently: that rendition is playing, so its
+        // timeline applies even before native bitrate metadata arrives.
+        // Waiting for every declared variant to be probed (or for an exact
+        // BANDWIDTH match) left the timeline unresolved while the first ad
+        // break was already on screen. With several fetched renditions the
+        // probe-versus-selected ambiguity is real, so keep the strict rules.
+        if (requestedVariant != null && variants.size() == 1) {
+            HlsAdTimeline only = variants.get(requestedVariant);
+            if (only != null) return only;
+        }
         HlsAdTimeline candidate = null;
         int matched = 0;
         for (Map.Entry<HlsPlaylistRewriter.Variant, HlsAdTimeline> entry : variants.entrySet()) {
@@ -827,6 +859,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 }
                 // Keep timestamps, implicit AES IVs, byte ranges and rendition
                 // synchronization intact; MpvPlayer skips the detected time ranges.
+                notifyAdTimelineChanged();
                 return text;
             }
             if (!TextUtils.equals(filtered, text)) {
@@ -1327,6 +1360,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
         SessionStats stats = stats(target.sessionId());
         if (!stats.recordSelectedVariant(variant)) return;
         SpiderDebug.log(TAG, "variant requested session=%d peak=%d average=%d resolution=%dx%d", target.sessionId(), variant.bandwidth(), variant.averageBandwidth(), variant.width(), variant.height());
+        notifyAdTimelineChanged();
     }
 
     private void recordItemResponse(int session, int status, String url) {

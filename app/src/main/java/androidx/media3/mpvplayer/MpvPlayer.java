@@ -97,6 +97,14 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private static final String SIZE_TAG = "MPV_SIZE";
     private static final long STATE_REFRESH_INTERVAL_MS = 1000;
     private static final long PROPERTY_EVENT_COALESCE_MS = 50;
+    // Ad ranges come from EXTINF sums; the demuxer's PTS timeline can drift a
+    // frame or two from that at a discontinuity splice. Clip output slightly
+    // before the nominal ad start and land slightly after the nominal ad end
+    // so a boundary frame of ad content is never rendered. The programme cost
+    // is at most these two windows per ad break.
+    private static final long HLS_AD_BOUNDARY_LEAD_MS = 160;
+    private static final long HLS_AD_SKIP_GUARD_MS = 80;
+    private static final long HLS_AD_SKIP_MUTE_TIMEOUT_MS = 2000;
     private static final long MAIN_THREAD_WATCHDOG_INTERVAL_MS = 500;
     private static final long MAIN_THREAD_STALL_THRESHOLD_MS = 1500;
     private static final long MAIN_THREAD_STALL_LOG_INTERVAL_MS = 5000;
@@ -190,6 +198,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private String hlsAdOriginalKeepOpenPause;
     private String hlsAdAppliedEnd;
     private boolean hlsAdBoundaryUnavailable;
+    private boolean hlsAdSkipMuted;
+    private final Runnable hlsAdSkipUnmuteRunnable = this::restoreHlsAdSkipAudio;
     private final MpvAutoCacheBaselineState autoCacheBaselineState;
     private final MpvAutoHlsBitrateState autoHlsBitrateState;
     private final MpvCacheObserverState cacheObserverState;
@@ -431,6 +441,15 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 () -> releaseInitialTrackSelectionGate("timeout");
         isoTrackMetadataReadyListener = this::onIsoTrackMetadataReady;
         hlsProxy = new MpvHlsProxy();
+        // A timeline that only becomes resolvable after load (variant playlist
+        // fetched late, rendition switch) must arm the clip boundary at once,
+        // not at the next coalesced time-pos event: that delay is exactly the
+        // one-or-two ad frames leaking at the splice.
+        hlsProxy.setAdTimelineListener(() -> mainHandler.post(() -> {
+            if (released || stopping || !fileLoaded || !currentLikelyHls) return;
+            updateHlsAdBoundary(cachedPositionMs);
+            maybeSkipHlsAd();
+        }));
         diagnostics.felBindProbe().connect(mainHandler::post, action -> {
             if (!initialized || released || nativeContextOwner != this) return false;
             if (action.equals("start") && !com.github.catvod.crawler.DebugLogStore.isEnabled()) return false;
@@ -521,6 +540,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
 
     @Override
     protected ListenableFuture<?> handleSetMediaItems(List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
+        restoreHlsAdSkipAudio();
         restoreHlsAdBoundary();
         hlsAdBoundary.clear();
         hlsAdBoundaryUnavailable = false;
@@ -725,6 +745,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 hlsProxy.cancelAutomaticPreloadForDiscontinuity();
             }
             updateHlsAdBoundary(cachedPositionMs);
+            // Silence the decoder flush: buffered ad audio must not click
+            // through while the exact seek lands past the ad break.
+            if (automaticAdSkip) muteHlsAdSkipAudio();
             seekMpv(cachedPositionMs);
             if (currentLikelyHls && playbackRestarted) requestHlsPreload(cachedPositionMs);
             if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_BUFFERING;
@@ -734,9 +757,27 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private long resolveHlsAdSeekTarget(long positionMs) {
-        return currentLikelyHls
-                ? hlsProxy.adTimeline(cachedSelectedHlsBitrate).skipTargetMs(positionMs)
-                : positionMs;
+        if (!currentLikelyHls) return positionMs;
+        long targetMs = hlsProxy.adTimeline(cachedSelectedHlsBitrate)
+                .skipTargetMs(positionMs);
+        // Land past the nominal ad end: the first retained segment can still
+        // carry a frame or two of ad tail when the splice is not frame-aligned.
+        return targetMs == positionMs ? positionMs : targetMs + HLS_AD_SKIP_GUARD_MS;
+    }
+
+    private void muteHlsAdSkipAudio() {
+        if (!initialized || hlsAdSkipMuted) return;
+        hlsAdSkipMuted = true;
+        safeSetPropertyDouble("volume", 0);
+        mainHandler.removeCallbacks(hlsAdSkipUnmuteRunnable);
+        mainHandler.postDelayed(hlsAdSkipUnmuteRunnable, HLS_AD_SKIP_MUTE_TIMEOUT_MS);
+    }
+
+    private void restoreHlsAdSkipAudio() {
+        mainHandler.removeCallbacks(hlsAdSkipUnmuteRunnable);
+        if (!hlsAdSkipMuted) return;
+        hlsAdSkipMuted = false;
+        if (initialized && !released) safeSetPropertyDouble("volume", volume * 100.0);
     }
 
     private void maybeSkipHlsAd() {
@@ -748,7 +789,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         PlaybackTrace.log("mpv-adblock", playbackTraceId,
                 "skip from=%d to=%d ranges=%d timeline=source detector=exo-hls",
                 cachedPositionMs, targetMs, timeline.ranges().size());
-        seekToPosition(targetMs, true);
+        seekToPosition(targetMs + HLS_AD_SKIP_GUARD_MS, true);
     }
 
     private void updateHlsAdBoundary(long positionMs) {
@@ -793,7 +834,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     throw new IllegalStateException("clip lifecycle options rejected");
                 }
             }
-            String end = String.format(Locale.US, "%.3f", next.startMs() / SECONDS_TO_MS);
+            // Stop output a few frames before the nominal ad start. A frame
+            // whose PTS sits just before the EXTINF boundary can already be
+            // ad content when the splice drifted; ending exactly at the
+            // boundary lets that frame render for its full duration.
+            long clipEndMs = Math.max(0, next.startMs() - HLS_AD_BOUNDARY_LEAD_MS);
+            String end = String.format(Locale.US, "%.3f", clipEndMs / SECONDS_TO_MS);
             if (mpvSetPropertyString("file-local-options/end", end) < 0) {
                 throw new IllegalStateException("clip end rejected");
             }
@@ -830,7 +876,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             else markPlaybackEnded("adblock:terminal-boundary");
             return true;
         }
-        seekToPosition(target, true);
+        seekToPosition(target + HLS_AD_SKIP_GUARD_MS, true);
         return true;
     }
 
@@ -2635,6 +2681,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     seekPositionState.begin(
                             targetPositionMs, SystemClock.elapsedRealtime());
                     boolean loadedAtTarget = loadStartPositionMs == targetPositionMs;
+                    cachedPositionMs = targetPositionMs;
                     if (!loadedAtTarget) {
                         seekMpv(targetPositionMs);
                     } else if (shouldCollectDebugDetails()) {
@@ -2642,9 +2689,25 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                                 "initial seek embedded target=%d observed=%d",
                                 targetPositionMs, cachedPositionMs);
                     }
+                } else {
+                    // No resume seek: a pre-roll ad starts at position 0 and
+                    // previously relied on the clip boundary's EOF, by which
+                    // time the first ad frame had already rendered. Skip it
+                    // now, while native playback is still paused from load.
+                    long targetPositionMs = resolveHlsAdSeekTarget(cachedPositionMs);
+                    if (targetPositionMs != cachedPositionMs) {
+                        PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                                "pre-roll skip from=%d to=%d phase=file-loaded-paused",
+                                cachedPositionMs, targetPositionMs);
+                        resetCacheTimelineForSeek(targetPositionMs);
+                        seekPositionState.begin(
+                                targetPositionMs, SystemClock.elapsedRealtime());
+                        cachedPositionMs = targetPositionMs;
+                        seekMpv(targetPositionMs);
+                    }
                 }
                 loadStartPositionMs = C.TIME_UNSET;
-                updateHlsAdBoundary(resolveHlsAdSeekTarget(cachedPositionMs));
+                updateHlsAdBoundary(cachedPositionMs);
                 safeSetPropertyBoolean("pause", shouldPauseNativePlayback());
                 updatePreloadCacheOverlay();
                 startStateRefresh();
@@ -2653,6 +2716,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 hlsAdBoundary.playbackRestarted(doubleSecondsToMs(
                         doubleProperty("playback-time", cachedPositionMs / SECONDS_TO_MS), cachedPositionMs));
                 playbackRestarted = true;
+                restoreHlsAdSkipAudio();
+                // Arm/skip at the restart itself instead of waiting for the
+                // first coalesced time-pos: if this restart landed inside an
+                // ad (late timeline, seek into a break), every event round
+                // trip is another rendered ad frame.
+                updateHlsAdBoundary(cachedPositionMs);
+                maybeSkipHlsAd();
                 if (config.deferStartupTrackRefresh()) {
                     scheduleTrackRefresh("event=playback-restart");
                 }
@@ -3589,6 +3659,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     };
 
     private void stopInternal(boolean resetState) {
+        restoreHlsAdSkipAudio();
         restoreHlsAdBoundary();
         hlsAdBoundary.clear();
         hlsAdBoundaryUnavailable = false;

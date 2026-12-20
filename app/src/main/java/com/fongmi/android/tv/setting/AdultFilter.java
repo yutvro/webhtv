@@ -101,8 +101,11 @@ public class AdultFilter {
 
 
     // 成人域名/拼音变体（域名、pic、播放地址、.py/.js 站名）
+    // sex/jav 不做子串：java/essex 等正常主机名含该子串会误杀，改走 HOST_WORD 整词
+    // 与 sexhub/javhd 等成人复合域名子串（见下）。
     private static final String[] DOMAIN_KEYWORDS = {
-            "porn", "sex", "adult", "hentai", "jav", "avhub", "avgle", "spankbang", "8x8x",
+            "porn", "adult", "hentai", "avhub", "avgle", "sexhub", "sextube",
+            "javhub", "javhd", "javmost", "javfree", "spankbang", "8x8x",
             "brazzers", "xvideos", "xnxx", "pornhub", "onlyfans", "chaturbate", "youporn",
             "redtube", "xhamster", "missav", "jable", "javbus", "javdb", "91porn", "91cg",
             "caoliu", "sehuatang", "madou", "tanhua", "fuli", "seqing", "chengren", "huangse",
@@ -112,6 +115,15 @@ public class AdultFilter {
     private static final Pattern PINYIN = Pattern.compile(
             "(?i)(?<![a-z0-9])(se|seqing|sejie|semei|seyou|sewang|huang|huangse|huangwang|fuli|fulishe|chengren|luoluo|luoti|meinv|youhuo|qingse|qingqu|heisi|lvmao|tanhua|madou|caoliu|av|jav|porn|sex|adult|hentai|xxx|r18)(?![a-z0-9])");
     private static final Pattern SCRIPT_API = Pattern.compile("(?i)\\.(py|js)([?#;]|$)");
+
+    // 主机名专用整词：pic/集地址/播放地址的主机是基础设施，不是内容描述，
+    // 不能套视频最严规则的子串匹配——photo 含 hot、assets/class/pass 含 ass、
+    // analysis 含 anal、java 含 jav 都会误杀正常剧（如三大队封面/线路集地址）。
+    // 改为整词（以 . - 数字等非字母为界）匹配：hot/sexy123/nude/girl/ass 等主机段仍拦，
+    // teenager/hotlink 等正常复合词不拦，
+    // 成人品牌/域名子串仍由 DOMAIN_KEYWORDS 与明确词拦截，不放松真成人域名。
+    private static final Pattern HOST_WORD = Pattern.compile(
+            "(?i)(?<![a-z])(av|jav|r18|r-18|18\\+|nsfw|adult|sex|hot|babe|girl|sexy|nude|naked|teen|milf|ass|cum|xxx|erotic|uncensored|fuck|bitch|pussy|dick|cock|boobs|tits|spank|fap|anal|kink|sod|playboy|penthouse|hustler|dorcel|vivid|wicked|vixen|tushy|blacked|slayed|milfy|deeper|beeg|camgirl|webcam)(?![a-z])");
 
     // 音乐站专用明确成人词：只拦无歧义的成人词，不用视频最严规则的单字/泛词。
     // 泛词会误杀正常音乐：「欧美女」含子串「美女」，歌名含吻/睡/浪/潮/性感等也常见。
@@ -132,6 +144,21 @@ public class AdultFilter {
     // 不能因「欧美女」含「美女」子串被杀。整名锚定，成人分类名拼凑（如欧美女优）不命中。
     private static final Pattern MUSIC_CATEGORY = Pattern.compile(
             "^(华语|欧美|日韩|港台|内地|大陆|韩国|日本|台湾|香港)?(男|女)(歌手|歌星|艺人)?$");
+
+    // 演员/导演字段专用描述词（整名 token 匹配）：人名不是内容描述，单字/泛词
+    // 子串会误杀正常剧——黄飞/黄璐/黄婷（三大队）、黄觉（繁花）、黄志忠/黄力加
+    // （大队长）都因单字「黄」被杀，黄姓演员/导演极常见。故人名只查明确成人词
+    // （女优/成人/无码/番号/porn 等，见 matchesExplicit）加下表整名描述词：
+    // 成人站把「美女/少女/护士」等当演员名填时仍拦，正常人名不命中。
+    // 片名/类型/tag/remarks/线路名仍走最严子串规则，不放松。
+    private static final String[] PERSON_DESCRIPTORS = {
+            "美女", "少女", "萝莉", "熟女", "人妻", "御姐", "妹子", "小姐姐", "少妇", "学生妹",
+            "护士", "空姐", "制服", "丝袜", "内衣", "泳装", "比基尼", "模特", "主播", "网红",
+            "写真", "私房", "福利", "性感", "诱惑", "校花", "女仆", "兔女郎", "女教师", "女学生",
+            "高跟", "美乳", "巨乳", "爆乳", "翘臀", "酥胸",
+            "美女直播", "性感美女", "制服诱惑", "丝袜美女", "美女写真", "少女写真",
+            "sexy", "nude", "naked", "girl", "babe", "teen", "milf", "hot", "ass", "cum", "camgirl", "webcam"
+    };
 
     // 筛选选项专用补充词：筛选值是类型/地区/年份/排序等短标签，只删明确成人选项，
     // 不能套视频最严规则的单字/泛词（色/黄/睡/吻/hot 等会误杀正常筛选值，
@@ -164,7 +191,7 @@ public class AdultFilter {
         return name != null && MUSIC_CATEGORY.matcher(name.trim()).matches();
     }
 
-    /** 音乐内容只匹配明确成人词，不匹配单字/泛词与英文泛词（hot/girl/teen 等）。 */
+    /** 只匹配明确成人词，不匹配单字/泛词与英文泛词（hot/girl/teen 等）：音乐内容、演员/导演、主机名共用。 */
     public static boolean matchesExplicit(String... texts) {
         if (texts == null) return false;
         for (String text : texts) {
@@ -175,16 +202,37 @@ public class AdultFilter {
         return false;
     }
 
+    /** 演员/导演人名匹配：明确成人词子串 + 描述词整名 token，不用单字/泛词子串（黄姓人名误杀）。 */
+    public static boolean matchesPerson(String... texts) {
+        if (matchesExplicit(texts)) return true;
+        if (texts == null) return false;
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) continue;
+            for (String token : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
+                for (String descriptor : PERSON_DESCRIPTORS) if (token.equals(descriptor)) return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isAdultUrl(String url) {
         if (url == null || url.isEmpty()) return false;
         String lower = url.toLowerCase(Locale.ROOT);
         String host = lower;
         int scheme = host.indexOf("://");
         if (scheme >= 0) host = host.substring(scheme + 3);
-        int slash = host.indexOf('/');
-        if (slash >= 0) host = host.substring(0, slash);
+        // 只查主机名：路径/查询含成人词不算（封面/集地址路径由源站命名），
+        // 主机内也不做泛词子串（photo/assets 误杀，见 HOST_WORD）。
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                host = host.substring(0, i);
+                break;
+            }
+        }
         for (String keyword : DOMAIN_KEYWORDS) if (host.contains(keyword)) return true;
-        return matches(host) || PINYIN.matcher(host.replace('.', ' ').replace('-', ' ')).find();
+        return matchesExplicit(host) || HOST_WORD.matcher(host).find()
+                || PINYIN.matcher(host.replace('.', ' ').replace('-', ' ')).find();
     }
 
     private static boolean isScriptSite(Site site) {
@@ -208,7 +256,7 @@ public class AdultFilter {
             // 音乐站历史（key 以站点 key 开头，MusicAi* 等）只查明确成人词，避免歌名泛词误杀。
             boolean music = item != null && item.getKey() != null && item.getKey().regionMatches(true, 0, "Music", 0, 5);
             if (item != null && !(music ? matchesExplicit(item.getVodName(), item.getVodFlag(), item.getVodRemarks())
-                    : matches(item.getVodName(), item.getVodFlag(), item.getVodRemarks(), item.getKey()))
+                    : matches(item.getVodName(), item.getVodFlag(), item.getKey()) || matchesRemarks(item.getVodRemarks()))
                     && !isAdultUrl(item.getVodPic()) && !isAdultUrl(item.getEpisodeUrl())) list.add(item);
         }
         return list;
@@ -236,6 +284,26 @@ public class AdultFilter {
             if (text == null || text.isEmpty()) continue;
             String lower = text.toLowerCase(Locale.ROOT);
             for (String keyword : KEYWORDS) if (lower.contains(keyword)) return true;
+            if (WORD.matcher(lower).find()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * remarks 专用匹配：该字段多为集数状态/画质/评分，部分源填主演名，
+     * 单字泛词（黄/色/浪/睡等）子串会因黄姓主演名误杀正常剧，故单字泛词豁免；
+     * 多字成人词（美女直播/深夜福利/少女/护士/黄片/色情等）与明确单字淫/嫖仍全拦。
+     * 片名/类型/tag 不适用此豁免，仍最严。
+     */
+    public static boolean matchesRemarks(String... texts) {
+        if (texts == null) return false;
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) continue;
+            String lower = text.toLowerCase(Locale.ROOT);
+            for (String keyword : KEYWORDS) {
+                if (keyword.length() == 1 && !"淫嫖".contains(keyword)) continue;
+                if (lower.contains(keyword)) return true;
+            }
             if (WORD.matcher(lower).find()) return true;
         }
         return false;
@@ -361,7 +429,13 @@ public class AdultFilter {
         if (vod == null) return false;
         if (music) return matchesExplicit(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
                 || isAdultUrl(vod.getPic());
-        return matches(vod.getName(), vod.getTypeName(), vod.getRemarks(), vod.getTag(), vod.getActor(), vod.getDirector())
+        // 简介（vod_content）不参与判定：刑侦剧简介含强奸案/杀人等案情词不能误杀三大队。
+        // 片名/类型/tag 仍最严子串；remarks 单字泛词豁免（常填主演名/集数状态）；
+        // 演员/导演是人名，只查明确词+整名描述词（黄飞/黄璐等黄姓人名曾因单字
+        // 「黄」误杀三大队）；pic 只查主机名整词/成人域名。
+        return matches(vod.getName(), vod.getTypeName(), vod.getTag())
+                || matchesRemarks(vod.getRemarks())
+                || matchesPerson(vod.getActor(), vod.getDirector())
                 || isAdultUrl(vod.getPic());
     }
 
