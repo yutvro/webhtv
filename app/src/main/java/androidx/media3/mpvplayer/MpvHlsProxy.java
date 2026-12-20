@@ -141,6 +141,12 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     private volatile Runnable adTimelineListener;
+    private volatile List<Long> adSplicePointsMs = List.of();
+
+    /** Filtered-timeline splice points for IJK; empty for other kernels. */
+    public List<Long> adSplicePointsMs() {
+        return kernel == PlayerSetting.IJK ? adSplicePointsMs : List.of();
+    }
 
     /** Notified (on a proxy thread) when an ad timeline may have become resolvable. */
     void setAdTimelineListener(@Nullable Runnable listener) {
@@ -292,6 +298,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     public synchronized void clear() {
+        adSplicePointsMs = List.of();
         sessions.clear();
         sessionStats.clear();
         targets.clear();
@@ -844,6 +851,9 @@ public final class MpvHlsProxy extends NanoHTTPD {
         if (kernel == PlayerSetting.MPV && !videoPlaylist) return text;
         try {
             String filtered = HlsAdsParser.process(text);
+            // Second conservative pass for gambling/pre-roll blocks the vendored
+            // detector misses; multi-signal only, see HlsAdHeuristicFilter.
+            filtered = HlsAdHeuristicFilter.filter(filtered, url);
             if (kernel == PlayerSetting.MPV) {
                 HlsAdTimeline timeline = HlsAdTimeline.from(text, filtered);
                 SessionStats stats = sessionStats.get(session);
@@ -866,6 +876,14 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 SpiderDebug.log(TAG,
                         "adblock filtered session=%d bytes=%d->%d url=%s",
                         session, text.length(), filtered.length(), shortUrl(url));
+                if (kernel == PlayerSetting.IJK) {
+                    // Splice points in the filtered timeline, used to seek over
+                    // the mixed-frame region at each cut. Only overwrite with a
+                    // non-empty result so a later audio/master playlist cannot
+                    // erase the video playlist's points.
+                    List<Long> splices = HlsAdHeuristicFilter.splicePointsMs(text, filtered);
+                    if (!splices.isEmpty()) adSplicePointsMs = splices;
+                }
             }
             return filtered;
         } catch (Throwable e) {
