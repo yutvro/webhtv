@@ -97,14 +97,35 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private static final String SIZE_TAG = "MPV_SIZE";
     private static final long STATE_REFRESH_INTERVAL_MS = 1000;
     private static final long PROPERTY_EVENT_COALESCE_MS = 50;
-    // Ad ranges come from EXTINF sums; the demuxer's PTS timeline can drift a
-    // frame or two from that at a discontinuity splice. Clip output slightly
-    // before the nominal ad start and land slightly after the nominal ad end
-    // so a boundary frame of ad content is never rendered. The programme cost
-    // is at most these two windows per ad break.
-    private static final long HLS_AD_BOUNDARY_LEAD_MS = 160;
-    private static final long HLS_AD_SKIP_GUARD_MS = 80;
+    // Ad ranges come from EXTINF sums; the demuxer's PTS timeline can drift
+    // from that at a discontinuity splice by more than a frame or two: a
+    // gambling-ad frame still rendered whole with a 160 ms clip lead, then
+    // playback paused as the skip landed. Defence is layered, earliest first,
+    // and never blacks the screen:
+    //  1. Freeze: pause on the last programme frame HLS_AD_FREEZE_LEAD_MS
+    //     before the nominal ad start, exact-seek past the break while that
+    //     frame stays on screen, resume on the landing restart. The lead
+    //     covers splice drift past the old 160 ms, the 50 ms time-pos
+    //     coalescing plus event/main-thread latency, and frames already
+    //     queued in the decoder/display pipeline; a wall-clock timer armed
+    //     HLS_AD_FREEZE_SCHEDULE_WINDOW_MS out fires the freeze even if
+    //     time-pos events stop arriving. Costs that tail of programme.
+    //  2. Native clip: a file-local end HLS_AD_BOUNDARY_LEAD_MS before the
+    //     ad start stops output in the demuxer even if the main thread stalls
+    //     past the freeze point; keep-open holds the last programme frame.
+    //     The lead stays inside MpvHlsAdBoundaryState's 450 ms EOF window
+    //     (last frame PTS is up to one frame before the clip end).
+    //  3. Reactive: a position already inside a break freezes and seeks.
+    // Landing HLS_AD_SKIP_GUARD_MS past the nominal ad end discards any ad
+    // tail carried into the first retained segment. Total programme loss per
+    // break is at most freeze lead + guard, about one second at 1x.
+    private static final long HLS_AD_FREEZE_LEAD_MS = 700;
+    private static final long HLS_AD_BOUNDARY_LEAD_MS = 320;
+    private static final long HLS_AD_SKIP_GUARD_MS = 300;
     private static final long HLS_AD_SKIP_MUTE_TIMEOUT_MS = 2000;
+    private static final long HLS_AD_FREEZE_TIMEOUT_MS = 5000;
+    private static final long HLS_AD_PRELOAD_LEAD_MS = 15000;
+    private static final long HLS_AD_FREEZE_SCHEDULE_WINDOW_MS = 4000;
     private static final long MAIN_THREAD_WATCHDOG_INTERVAL_MS = 500;
     private static final long MAIN_THREAD_STALL_THRESHOLD_MS = 1500;
     private static final long MAIN_THREAD_STALL_LOG_INTERVAL_MS = 5000;
@@ -200,6 +221,16 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private boolean hlsAdBoundaryUnavailable;
     private boolean hlsAdSkipMuted;
     private final Runnable hlsAdSkipUnmuteRunnable = this::restoreHlsAdSkipAudio;
+    private boolean hlsAdFreezeActive;
+    private HlsAdTimeline.Range hlsAdFreezeRange;
+    private long hlsAdFreezeTargetMs = -1;
+    private int hlsAdFreezeSeekAttempts;
+    private HlsAdTimeline.Range hlsAdFreezeFailedRange;
+    private HlsAdTimeline.Range hlsAdPreloadedRange;
+    private HlsAdTimeline.Range hlsAdFreezeScheduledRange;
+    private long cachedPositionUpdatedAtMs;
+    private final Runnable hlsAdFreezeTimeoutRunnable = this::onHlsAdFreezeTimeout;
+    private final Runnable hlsAdFreezeScheduleRunnable = this::onHlsAdFreezeSchedule;
     private final MpvAutoCacheBaselineState autoCacheBaselineState;
     private final MpvAutoHlsBitrateState autoHlsBitrateState;
     private final MpvCacheObserverState cacheObserverState;
@@ -540,6 +571,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
 
     @Override
     protected ListenableFuture<?> handleSetMediaItems(List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
+        releaseHlsAdFreeze("new-media", false);
+        cancelHlsAdFreezeSchedule();
+        hlsAdFreezeFailedRange = null;
+        hlsAdPreloadedRange = null;
         restoreHlsAdSkipAudio();
         restoreHlsAdBoundary();
         hlsAdBoundary.clear();
@@ -660,7 +695,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     protected ListenableFuture<?> handleSetPlayWhenReady(boolean playWhenReady) {
         this.playWhenReady = playWhenReady;
         hlsProxy.setPlaybackPaused(!playWhenReady);
+        // A pending freeze timer was timed for continuous playback; pause
+        // invalidates both it and the position extrapolation baseline.
+        cancelHlsAdFreezeSchedule();
+        cachedPositionUpdatedAtMs = SystemClock.elapsedRealtime();
         updateHlsAdBoundary(cachedPositionMs);
+        maybeSkipHlsAd();
         if (initialized && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED) {
             safeSetPropertyBoolean("pause", shouldPauseNativePlayback());
         }
@@ -721,11 +761,19 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (positionMs == C.TIME_UNSET) positionMs = 0;
         if (discMenuActive) return Futures.immediateVoidFuture();
         if (!automaticAdSkip) {
+            // A user seek abandons any freeze without resuming first: the
+            // frozen frame stays up until the seek lands, and the landing
+            // restart restores the requested pause state.
+            releaseHlsAdFreeze("user-seek", false);
+            cancelHlsAdFreezeSchedule();
+            hlsAdFreezeFailedRange = null;
+            hlsAdPreloadedRange = null;
             hlsAdSkipState.clear();
             hlsAdBoundary.clear();
         }
         positionMs = resolveHlsAdSeekTarget(Math.max(0, positionMs));
         cachedPositionMs = Math.max(0, positionMs);
+        cachedPositionUpdatedAtMs = SystemClock.elapsedRealtime();
         resetCacheTimelineForSeek(cachedPositionMs);
         if (!fileLoaded) {
             // Keep only the latest target until FILE_LOADED restores it once,
@@ -746,10 +794,19 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             }
             updateHlsAdBoundary(cachedPositionMs);
             // Silence the decoder flush: buffered ad audio must not click
-            // through while the exact seek lands past the ad break.
+            // through while the exact seek lands past the ad break. Exact
+            // (not keyframes) so the landing can never fall back onto a
+            // keyframe inside the break; the landing segment is preloaded
+            // during the approach to keep the exact decode short.
             if (automaticAdSkip) muteHlsAdSkipAudio();
-            seekMpv(cachedPositionMs);
-            if (currentLikelyHls && playbackRestarted) requestHlsPreload(cachedPositionMs);
+            // A user seek into the freeze window engages the freeze inside
+            // updateHlsAdBoundary above, which already issued its seek.
+            boolean freezeSeekAlreadyIssued = !automaticAdSkip && hlsAdFreezeActive
+                    && cachedPositionMs == hlsAdFreezeTargetMs;
+            if (!freezeSeekAlreadyIssued) {
+                seekMpv(cachedPositionMs);
+                if (currentLikelyHls && playbackRestarted) requestHlsPreload(cachedPositionMs);
+            }
             if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_BUFFERING;
         }
         invalidateState();
@@ -766,29 +823,170 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void muteHlsAdSkipAudio() {
-        if (!initialized || hlsAdSkipMuted) return;
-        hlsAdSkipMuted = true;
-        safeSetPropertyDouble("volume", 0);
+        if (!initialized) return;
+        if (!hlsAdSkipMuted) {
+            hlsAdSkipMuted = true;
+            safeSetPropertyDouble("volume", 0);
+        }
         mainHandler.removeCallbacks(hlsAdSkipUnmuteRunnable);
-        mainHandler.postDelayed(hlsAdSkipUnmuteRunnable, HLS_AD_SKIP_MUTE_TIMEOUT_MS);
+        // While frozen, the freeze timeout governs unmuting; the short mute
+        // timeout must not restore audio mid-seek.
+        if (!hlsAdFreezeActive) {
+            mainHandler.postDelayed(hlsAdSkipUnmuteRunnable, HLS_AD_SKIP_MUTE_TIMEOUT_MS);
+        }
     }
 
     private void restoreHlsAdSkipAudio() {
         mainHandler.removeCallbacks(hlsAdSkipUnmuteRunnable);
-        if (!hlsAdSkipMuted) return;
+        if (!hlsAdSkipMuted || hlsAdFreezeActive) return;
         hlsAdSkipMuted = false;
         if (initialized && !released) safeSetPropertyDouble("volume", volume * 100.0);
     }
 
+    private long hlsAdFreezeLeadMs() {
+        float speed = playbackParameters == null ? 1f : playbackParameters.speed;
+        double scale = Math.max(1.0, Math.min(1.5, speed));
+        return Math.round(HLS_AD_FREEZE_LEAD_MS * scale);
+    }
+
+    /**
+     * Pauses on the current (programme) frame and exact-seeks past the break
+     * while it stays on screen; the landing restart resumes playback. The
+     * screen is never blacked and the freeze always ends: landing, user seek,
+     * stop/new media, or the timeout below.
+     */
+    private boolean engageHlsAdFreeze(HlsAdTimeline.Range range, String reason) {
+        if (range == null || !initialized || !fileLoaded || released || stopping
+                || playbackState == Player.STATE_IDLE
+                || playbackState == Player.STATE_ENDED) return false;
+        if (hlsAdFreezeActive) return range.equals(hlsAdFreezeRange);
+        if (range.equals(hlsAdFreezeFailedRange)) return false;
+        hlsAdFreezeActive = true;
+        hlsAdFreezeRange = range;
+        hlsAdFreezeTargetMs = range.endMs() + HLS_AD_SKIP_GUARD_MS;
+        hlsAdFreezeSeekAttempts = 0;
+        cancelHlsAdFreezeSchedule();
+        // Pause first, seek second: even a delayed seek cannot let the
+        // playback clock run into the break. Mute covers the decoder flush
+        // for the same window.
+        safeSetPropertyBoolean("pause", true);
+        muteHlsAdSkipAudio();
+        mainHandler.removeCallbacks(hlsAdFreezeTimeoutRunnable);
+        mainHandler.postDelayed(hlsAdFreezeTimeoutRunnable, HLS_AD_FREEZE_TIMEOUT_MS);
+        PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                "freeze engage start=%d end=%d target=%d position=%d reason=%s",
+                range.startMs(), range.endMs(), hlsAdFreezeTargetMs,
+                cachedPositionMs, reason);
+        hlsAdFreezeSeekAttempts++;
+        seekToPosition(hlsAdFreezeTargetMs, true);
+        return true;
+    }
+
+    private void releaseHlsAdFreeze(String reason, boolean restoreNativeState) {
+        mainHandler.removeCallbacks(hlsAdFreezeTimeoutRunnable);
+        if (!hlsAdFreezeActive) return;
+        HlsAdTimeline.Range range = hlsAdFreezeRange;
+        hlsAdFreezeActive = false;
+        hlsAdFreezeRange = null;
+        hlsAdFreezeTargetMs = -1;
+        hlsAdFreezeSeekAttempts = 0;
+        PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                "freeze release start=%d end=%d position=%d reason=%s",
+                range == null ? -1 : range.startMs(),
+                range == null ? -1 : range.endMs(), cachedPositionMs, reason);
+        restoreHlsAdSkipAudio();
+        if (restoreNativeState && initialized && !released) {
+            safeSetPropertyBoolean("pause", shouldPauseNativePlayback());
+        }
+    }
+
+    private void onHlsAdFreezeTimeout() {
+        if (!hlsAdFreezeActive || released) return;
+        if (hlsAdFreezeSeekAttempts < 2 && initialized && fileLoaded && !stopping
+                && playbackState != Player.STATE_IDLE
+                && playbackState != Player.STATE_ENDED) {
+            hlsAdFreezeSeekAttempts++;
+            PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                    "freeze retry attempt=%d target=%d",
+                    hlsAdFreezeSeekAttempts, hlsAdFreezeTargetMs);
+            seekToPosition(hlsAdFreezeTargetMs, true);
+            mainHandler.postDelayed(hlsAdFreezeTimeoutRunnable, HLS_AD_FREEZE_TIMEOUT_MS);
+            return;
+        }
+        // Never freeze forever: resume from the actual position and let the
+        // native clip / reactive skip take another pass at this break, but
+        // do not freeze this same break again.
+        hlsAdFreezeFailedRange = hlsAdFreezeRange;
+        hlsAdSkipState.clear();
+        seekPositionState.clear();
+        cachedPositionMs = doubleSecondsToMs(
+                doubleProperty("playback-time", cachedPositionMs / SECONDS_TO_MS),
+                cachedPositionMs);
+        cachedPositionUpdatedAtMs = SystemClock.elapsedRealtime();
+        releaseHlsAdFreeze("timeout", true);
+        updateHlsAdBoundary(cachedPositionMs);
+        maybeSkipHlsAd();
+    }
+
+    private void scheduleHlsAdFreeze(HlsAdTimeline.Range range, long positionMs) {
+        long untilFreezeMs = range.startMs() - hlsAdFreezeLeadMs() - positionMs;
+        if (untilFreezeMs <= 0 || untilFreezeMs > HLS_AD_FREEZE_SCHEDULE_WINDOW_MS
+                || !playWhenReady || loading) return;
+        if (range.equals(hlsAdFreezeScheduledRange)) return;
+        cancelHlsAdFreezeSchedule();
+        hlsAdFreezeScheduledRange = range;
+        float speed = playbackParameters == null ? 1f
+                : Math.max(0.1f, playbackParameters.speed);
+        long delayMs = Math.max(0, Math.round(untilFreezeMs / speed)) + 20;
+        mainHandler.postDelayed(hlsAdFreezeScheduleRunnable, delayMs);
+    }
+
+    private void cancelHlsAdFreezeSchedule() {
+        mainHandler.removeCallbacks(hlsAdFreezeScheduleRunnable);
+        hlsAdFreezeScheduledRange = null;
+    }
+
+    private void onHlsAdFreezeSchedule() {
+        hlsAdFreezeScheduledRange = null;
+        if (released || stopping || !fileLoaded || !currentLikelyHls
+                || !playWhenReady || loading) return;
+        // Extrapolate from the last observed position: this timer exists for
+        // the case where time-pos events stop arriving near the boundary, so
+        // the freeze still fires inside the lead window.
+        long nowMs = SystemClock.elapsedRealtime();
+        long extrapolatedMs = cachedPositionMs;
+        if (cachedPositionUpdatedAtMs > 0 && nowMs > cachedPositionUpdatedAtMs) {
+            float speed = playbackParameters == null ? 1f
+                    : Math.max(0f, playbackParameters.speed);
+            // Cap the extrapolation: a pause or stall since the last
+            // observed position must not inflate it past the boundary.
+            long elapsedMs = Math.min(nowMs - cachedPositionUpdatedAtMs,
+                    HLS_AD_FREEZE_SCHEDULE_WINDOW_MS + 1000);
+            extrapolatedMs += Math.round(elapsedMs * speed);
+        }
+        updateHlsAdBoundary(extrapolatedMs);
+        maybeSkipHlsAd(extrapolatedMs);
+    }
+
     private void maybeSkipHlsAd() {
+        maybeSkipHlsAd(cachedPositionMs);
+    }
+
+    private void maybeSkipHlsAd(long positionMs) {
         if (!currentLikelyHls || !fileLoaded || !playbackRestarted || !playWhenReady
                 || released || stopping || eofReached || !initialized) return;
+        if (hlsAdFreezeActive) return;
         HlsAdTimeline timeline = hlsProxy.adTimeline(cachedSelectedHlsBitrate);
-        long targetMs = hlsAdSkipState.nextTargetMs(timeline, cachedPositionMs);
+        long targetMs = hlsAdSkipState.nextTargetMs(timeline, positionMs);
         if (targetMs < 0) return;
         PlaybackTrace.log("mpv-adblock", playbackTraceId,
                 "skip from=%d to=%d ranges=%d timeline=source detector=exo-hls",
-                cachedPositionMs, targetMs, timeline.ranges().size());
+                positionMs, targetMs, timeline.ranges().size());
+        // Already inside the break: freeze on the current frame first so no
+        // further ad frames render while the seek lands.
+        HlsAdTimeline.Range range = timeline.nextRange(positionMs);
+        if (range != null && range.endMs() == targetMs
+                && engageHlsAdFreeze(range, "reactive")) return;
         seekToPosition(targetMs + HLS_AD_SKIP_GUARD_MS, true);
     }
 
@@ -796,7 +994,19 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (!initialized || !fileLoaded || released || stopping) return;
         HlsAdTimeline.Range next = currentLikelyHls
                 ? hlsProxy.adTimeline(cachedSelectedHlsBitrate).nextRange(positionMs) : null;
+        if (hlsAdFreezeFailedRange != null
+                && positionMs >= hlsAdFreezeFailedRange.endMs()) {
+            hlsAdFreezeFailedRange = null;
+        }
         if (next == null) {
+            cancelHlsAdFreezeSchedule();
+            if (hlsAdFreezeActive && positionMs < hlsAdFreezeRange.endMs()) {
+                // Timeline vanished (adblock off / source changed) before the
+                // freeze seek landed: resume instead of holding the frame.
+                // The freeze seek's own inner update passes the landing
+                // target (>= end) and must not release here.
+                releaseHlsAdFreeze("timeline-gone", true);
+            }
             if (hlsAdBoundary.pending() && hlsAdOriginalEnd != null) {
                 // Lift the clip before seeking into the final programme part,
                 // but keep native looping/EOF handling held until that seek lands.
@@ -810,7 +1020,37 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             restoreHlsAdBoundary();
             return;
         }
+        // Warm the landing segment during the approach so the frozen exact
+        // seek decodes from cache instead of the network. Manual preload
+        // mode only; automatic preload already fetches ahead through the
+        // filtered playlist, and the proxy dedupes repeat requests.
+        if (!hlsAdFreezeActive
+                && positionMs >= next.startMs() - HLS_AD_PRELOAD_LEAD_MS
+                && positionMs < next.startMs()
+                && !next.equals(hlsAdPreloadedRange)) {
+            hlsAdPreloadedRange = next;
+            requestHlsPreload(next.endMs() + HLS_AD_SKIP_GUARD_MS);
+        }
+        if (!hlsAdFreezeActive && playWhenReady
+                && positionMs >= next.startMs() - hlsAdFreezeLeadMs()
+                && positionMs < next.endMs()) {
+            // Freeze before the break (or at once if already inside it).
+            // Runs even when the native clip is unavailable (user end/AB
+            // loop), and before the clip-arm early return below. On success
+            // the freeze seek's inner update has already re-armed the clip
+            // for the following break or lifted it.
+            if (engageHlsAdFreeze(next,
+                    positionMs < next.startMs() ? "approach" : "inside")) return;
+        } else if (!hlsAdFreezeActive && playWhenReady
+                && positionMs < next.startMs()) {
+            scheduleHlsAdFreeze(next, positionMs);
+        }
         if (hlsAdBoundaryUnavailable || next.equals(hlsAdBoundary.range())) return;
+        // Never arm a clip end already in the past (position inside the
+        // break, or a landing target past the next clip end): mpv would EOF
+        // at once and that EOF could be mistaken for the programme end.
+        // Freeze/reactive seek owns those positions.
+        if (positionMs >= next.startMs() - HLS_AD_BOUNDARY_LEAD_MS) return;
         try {
             if (hlsAdOriginalEnd == null) {
                 String end = stringProperty("options/end", "none");
@@ -834,10 +1074,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     throw new IllegalStateException("clip lifecycle options rejected");
                 }
             }
-            // Stop output a few frames before the nominal ad start. A frame
-            // whose PTS sits just before the EXTINF boundary can already be
-            // ad content when the splice drifted; ending exactly at the
-            // boundary lets that frame render for its full duration.
+            // Stop output before the nominal ad start. A frame whose PTS
+            // sits just before the EXTINF boundary can already be ad content
+            // when the splice drifted; ending exactly at the boundary lets
+            // that frame render for its full duration. This native boundary
+            // is the backstop if the freeze above never engaged.
             long clipEndMs = Math.max(0, next.startMs() - HLS_AD_BOUNDARY_LEAD_MS);
             String end = String.format(Locale.US, "%.3f", clipEndMs / SECONDS_TO_MS);
             if (mpvSetPropertyString("file-local-options/end", end) < 0) {
@@ -857,6 +1098,18 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private boolean handleHlsAdBoundaryEof() {
+        if (hlsAdFreezeActive) {
+            // Clip EOF while a freeze seek is in flight is the boundary
+            // doing its job, not the end of the programme.
+            if (cachedDurationMs > 0 && hlsAdFreezeTargetMs >= cachedDurationMs - 1) {
+                releaseHlsAdFreeze("terminal", false);
+                restoreHlsAdBoundary();
+                hlsAdBoundary.clear();
+                if (repeatOne) seekToPosition(0, false);
+                else markPlaybackEnded("adblock:terminal-boundary");
+            }
+            return true;
+        }
         if (hlsAdBoundary.pending()) return true;
         if (hlsAdBoundary.range() == null || !currentLikelyHls
                 || !Setting.isAdblock()) return false;
@@ -864,6 +1117,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         // playback-time is not in the coalesced time-pos cache.
         long position = doubleSecondsToMs(doubleProperty("playback-time",
                 cachedPositionMs / SECONDS_TO_MS), cachedPositionMs);
+        HlsAdTimeline.Range range = hlsAdBoundary.range();
+        if (range != null && seekPositionState.hasTarget()
+                && seekPositionState.targetPositionMs() >= range.endMs()) {
+            // A seek past this break is already in flight; its landing
+            // restart, not this EOF, decides what happens next.
+            return true;
+        }
         long target = hlsAdBoundary.consumeEof(position, seekPositionState.hasTarget());
         if (target < 0) return false;
         PlaybackTrace.log("mpv-adblock", playbackTraceId,
@@ -876,7 +1136,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             else markPlaybackEnded("adblock:terminal-boundary");
             return true;
         }
-        seekToPosition(target + HLS_AD_SKIP_GUARD_MS, true);
+        // Keep-open already holds the last programme frame; freeze-pause so
+        // it stays held for the whole seek, then resume at the landing.
+        if (range == null || !engageHlsAdFreeze(range, "clip-eof")) {
+            seekToPosition(target + HLS_AD_SKIP_GUARD_MS, true);
+        }
         return true;
     }
 
@@ -905,6 +1169,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     protected ListenableFuture<?> handleSetPlaybackParameters(PlaybackParameters playbackParameters) {
         this.playbackParameters = playbackParameters;
         if (initialized) safeSetPropertyDouble("speed", playbackParameters.speed);
+        // Freeze lead and its timer are speed-scaled; re-evaluate at once.
+        cancelHlsAdFreezeSchedule();
+        updateHlsAdBoundary(cachedPositionMs);
         invalidateState();
         return Futures.immediateVoidFuture();
     }
@@ -912,7 +1179,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     @Override
     protected ListenableFuture<?> handleSetVolume(float volume, int volumeOperationType) {
         this.volume = Math.max(0f, Math.min(1f, volume));
-        if (initialized) safeSetPropertyDouble("volume", this.volume * 100.0);
+        // While an ad skip mutes native volume, only the field moves; the
+        // unmute restores from it.
+        if (initialized && !hlsAdSkipMuted) {
+            safeSetPropertyDouble("volume", this.volume * 100.0);
+        }
         invalidateState();
         return Futures.immediateVoidFuture();
     }
@@ -2158,7 +2429,17 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         boolean stateChanged = false;
         switch (property) {
             case "time-pos", "time-pos/full" -> {
-                cachedPositionMs = stabilizedPositionMs(doubleSecondsToMs(value, cachedPositionMs));
+                long rawPositionMs = doubleSecondsToMs(value, cachedPositionMs);
+                cachedPositionMs = stabilizedPositionMs(rawPositionMs);
+                cachedPositionUpdatedAtMs = SystemClock.elapsedRealtime();
+                if (hlsAdFreezeActive && rawPositionMs >= hlsAdFreezeRange.endMs()) {
+                    // Raw position past the break only happens once the
+                    // freeze seek has landed on programme content.
+                    releaseHlsAdFreeze("landed-time-pos", true);
+                } else if (hlsAdFreezeActive && rawPositionMs
+                        < hlsAdFreezeRange.startMs() - hlsAdFreezeLeadMs() - 2000) {
+                    releaseHlsAdFreeze("seeked-back", true);
+                }
                 updateHlsAdBoundary(cachedPositionMs);
                 maybeSkipHlsAd();
             }
@@ -2450,7 +2731,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private boolean shouldPauseNativePlayback() {
-        return MpvInitialTrackSelectionPolicy.shouldPauseNativePlayback(
+        // A freeze pause is intentional: the pause-intent reconcile and every
+        // other pause reassert must hold it, not fight it.
+        return hlsAdFreezeActive || MpvInitialTrackSelectionPolicy.shouldPauseNativePlayback(
                 playWhenReady, initialTrackSelectionGateActive);
     }
 
@@ -2596,6 +2879,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         }
         switch (eventId) {
             case MPVLib.MpvEvent.MPV_EVENT_START_FILE -> {
+                releaseHlsAdFreeze("start-file", false);
+                cancelHlsAdFreezeSchedule();
+                hlsAdFreezeFailedRange = null;
+                hlsAdPreloadedRange = null;
                 hlsAdSkipState.clear();
                 hlsAdBoundary.clear();
                 androidFelActive = false;
@@ -2713,10 +3000,39 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 startStateRefresh();
             }
             case MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
-                hlsAdBoundary.playbackRestarted(doubleSecondsToMs(
-                        doubleProperty("playback-time", cachedPositionMs / SECONDS_TO_MS), cachedPositionMs));
+                long restartPositionMs = doubleSecondsToMs(
+                        doubleProperty("playback-time", cachedPositionMs / SECONDS_TO_MS), cachedPositionMs);
+                hlsAdBoundary.playbackRestarted(restartPositionMs);
                 playbackRestarted = true;
-                restoreHlsAdSkipAudio();
+                if (hlsAdFreezeActive) {
+                    if (restartPositionMs >= hlsAdFreezeRange.endMs()) {
+                        // Landing frame is programme content: unfreeze and
+                        // resume immediately below.
+                        releaseHlsAdFreeze("landed", false);
+                    } else if (hlsAdFreezeSeekAttempts < 2) {
+                        hlsAdFreezeSeekAttempts++;
+                        PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                                "freeze restart-not-landed position=%d target=%d attempt=%d",
+                                restartPositionMs, hlsAdFreezeTargetMs,
+                                hlsAdFreezeSeekAttempts);
+                        seekToPosition(hlsAdFreezeTargetMs, true);
+                        mainHandler.removeCallbacks(hlsAdFreezeTimeoutRunnable);
+                        mainHandler.postDelayed(hlsAdFreezeTimeoutRunnable,
+                                HLS_AD_FREEZE_TIMEOUT_MS);
+                    } else {
+                        PlaybackTrace.log("mpv-adblock", playbackTraceId,
+                                "freeze restart-not-landed position=%d target=%d attempt=%d",
+                                restartPositionMs, hlsAdFreezeTargetMs,
+                                hlsAdFreezeSeekAttempts);
+                    }
+                } else {
+                    restoreHlsAdSkipAudio();
+                }
+                // Reassert the requested pause state at every restart: this
+                // resumes a landed freeze (and a user seek that abandoned
+                // one) while honouring user pause, the track gate, and a
+                // freeze still in flight.
+                if (initialized) safeSetPropertyBoolean("pause", shouldPauseNativePlayback());
                 // Arm/skip at the restart itself instead of waiting for the
                 // first coalesced time-pos: if this restart landed inside an
                 // ad (late timeline, seek into a break), every event round
@@ -2813,6 +3129,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void markPlaybackEnded(String reason) {
+        releaseHlsAdFreeze("ended", false);
+        cancelHlsAdFreezeSchedule();
         if (playbackState == Player.STATE_ENDED) return;
         eofReached = true;
         loading = false;
@@ -3659,6 +3977,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     };
 
     private void stopInternal(boolean resetState) {
+        releaseHlsAdFreeze("stop", false);
+        cancelHlsAdFreezeSchedule();
+        hlsAdFreezeFailedRange = null;
+        hlsAdPreloadedRange = null;
         restoreHlsAdSkipAudio();
         restoreHlsAdBoundary();
         hlsAdBoundary.clear();
@@ -3746,6 +4068,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void releaseNativeContextLocked(String reason) {
+        releaseHlsAdFreeze("native-release", false);
+        cancelHlsAdFreezeSchedule();
         if (!initialized) return;
         boolean ownsNativeContext = nativeContextOwner == this;
         try {
@@ -4107,6 +4431,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private void refreshPlaybackState() {
         if (released || mediaItem == null || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || playerError != null) return;
         updateHlsAdBoundary(cachedPositionMs);
+        maybeSkipHlsAd();
         updatePreloadCacheOverlay();
         if (currentLikelyHls) requestHlsPreload(cachedPositionMs);
         refreshCacheState();
@@ -5630,6 +5955,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void fail(Throwable e, int errorCode) {
+        releaseHlsAdFreeze("fail", false);
+        cancelHlsAdFreezeSchedule();
         playerError = new PlaybackException(e.getMessage(), e, errorCode);
         playbackState = Player.STATE_IDLE;
         loading = false;
