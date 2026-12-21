@@ -36,7 +36,16 @@ public class Loader {
     }
 
     private String source(String api, String name) {
-        if (!api.startsWith("http")) return api;
+        if (!api.startsWith("http")) {
+            // 本地型 api 是文件绝对路径：读出明文内容，不能把路径字符串当源码执行（首行 SyntaxError）。
+            File local = new File(api);
+            if (local.isFile()) {
+                String text = Path.read(local);
+                if (TextUtils.isEmpty(text)) throw new IllegalStateException("Empty python script: " + api);
+                return text.startsWith("\uFEFF") ? text.substring(1) : text;
+            }
+            return api;
+        }
         File cache = Path.py(name);
         try (Response response = OkHttp.newCall(OkHttp.client(15000), api).execute()) {
             if (!response.isSuccessful()) throw new IllegalStateException("HTTP " + response.code());

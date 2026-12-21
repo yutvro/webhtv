@@ -15,6 +15,9 @@ def spider(cache, api, file_name=None):
 def download(path, api):
     if api.startswith('http'):
         writeFile(path, redirect(api).content)
+    elif os.path.isfile(api):
+        with open(api, 'rb') as f:
+            writeFile(path, f.read())
     else:
         writeFile(path, str.encode(api))
 
