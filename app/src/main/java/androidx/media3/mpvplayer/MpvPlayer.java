@@ -156,6 +156,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             + ",cache-secs=" + MpvStartupBufferPolicy.LIVE_CACHE_SECONDS_MAX
             + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
             + ",cache-pause-initial=no,cache-pause-wait=1";
+    // Opaque redirect endpoint (live.php?id=...): live cache caps without
+    // forcing the HLS demuxer format, since the proxy sniff may stream a
+    // progressive file through instead of a playlist.
+    private static final String LIVE_OPAQUE_LOAD_OPTIONS = "cache-secs=" + MpvStartupBufferPolicy.LIVE_CACHE_SECONDS_MAX
+            + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
+            + ",cache-pause-initial=no,cache-pause-wait=1";
     private static final String DASH_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=dash,demuxer-lavf-probesize=10485760,demuxer-lavf-analyzeduration=5";
     private static final int RECENT_LOG_LIMIT = 32;
     private static final Object NATIVE_CONTEXT_LOCK = new Object();
@@ -347,6 +353,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private boolean currentLikelyHls;
     private boolean currentLikelyDash;
     private boolean currentKnownLive;
+    private boolean currentOpaqueEndpoint;
     private boolean preloadCacheOverlayApplied;
     private boolean sawNoAvData;
     private boolean sawInvalidData;
@@ -629,6 +636,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         closeIsoSession();
         currentLikelyHls = false;
         currentLikelyDash = false;
+        currentOpaqueEndpoint = false;
         currentKnownLive = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
@@ -1953,11 +1961,19 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             if (currentIsoUri != null) {
                 currentLikelyHls = false;
                 currentLikelyDash = false;
+                currentOpaqueEndpoint = false;
                 hlsProxy.clear();
                 Log.i(TAG, "load remote optical-disc ISO session");
             } else {
                 currentLikelyHls = isLikelyHls(mediaItem, currentPlayableUri);
                 currentLikelyDash = isLikelyDash(mediaItem, currentPlayableUri);
+                // live.php?id=CCTV1 style: no HLS marker, redirect to the
+                // real playlist. Route through the proxy so the final
+                // playlist is sniffed/rewritten and every fetch (redirect,
+                // refresh, segments) carries the full session headers
+                // (source UA) on the OkHttp stack, like EXO.
+                currentOpaqueEndpoint = !currentLikelyHls && !currentLikelyDash
+                        && MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(currentPlayableUri);
             }
             PlaybackAutoContext.StreamKind requestStreamKind = resourceClassification == null
                     ? PlaybackAutoContext.StreamKind.UNKNOWN : resourceClassification.streamKind();
@@ -1977,8 +1993,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             // trust-all TLS, proxy, full session headers) that EXO uses.
             if (currentIsoUri == null
                     && (!currentKnownLive
+                    || currentOpaqueEndpoint
                     || MpvStartupBufferPolicy.hasAuthQuery(currentPlayableUri))
-                    && shouldProxyHls(currentPlayableUri, currentLikelyHls)) {
+                    && shouldProxyHls(currentPlayableUri,
+                            currentLikelyHls || currentOpaqueEndpoint)) {
                 String originalUri = currentPlayableUri;
                 currentPlayableUri = hlsProxy.proxy(
                         originalUri, headers,
@@ -4059,6 +4077,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         closeIsoSession();
         currentLikelyHls = false;
         currentLikelyDash = false;
+        currentOpaqueEndpoint = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
         hlsProxy.clear();
@@ -4165,6 +4184,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (currentLikelyHls) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(currentKnownLive ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption)});
+        } else if (currentOpaqueEndpoint) {
+            mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
+                    appendLoadOption(LIVE_OPAQUE_LOAD_OPTIONS, startOption)});
         } else if (currentLikelyDash) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(DASH_LOAD_OPTIONS, startOption)});
@@ -4771,7 +4793,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         PlaybackAutoContext.StreamKind streamKind = classification == null
                 ? PlaybackAutoContext.StreamKind.UNKNOWN : classification.streamKind();
         boolean classifiedLive = streamKind == PlaybackAutoContext.StreamKind.LIVE
-                || streamKind == PlaybackAutoContext.StreamKind.LOW_LATENCY_LIVE;
+                || streamKind == PlaybackAutoContext.StreamKind.LOW_LATENCY_LIVE
+                || currentKnownLive || currentOpaqueEndpoint;
         boolean classifiedVod = streamKind == PlaybackAutoContext.StreamKind.VOD;
         // Property-change delivery may follow FILE_LOADED, so read duration
         // synchronously when the cached value is not known yet.

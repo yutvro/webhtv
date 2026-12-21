@@ -95,6 +95,26 @@ public class MpvStartupBufferPolicyTest {
     }
 
     @Test
+    public void opaquePlaylistEndpointDetection() {
+        assertTrue(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "http://203.0.113.10:88/live.php?id=CCTV1"));
+        assertTrue(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "https://example.com/live?id=CCTV1"));
+        assertTrue(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "https://example.com/play.jsp?channel=1"));
+        // Already HLS / progressive / no query: not opaque candidates.
+        assertFalse(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "https://example.com/playlist.m3u?id=abc&tk=def"));
+        assertFalse(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "https://example.com/movie.mp4?id=abc"));
+        assertFalse(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "https://example.com/live.php"));
+        assertFalse(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(
+                "rtsp://example.com/live.php?id=1"));
+        assertFalse(MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(null));
+    }
+
+    @Test
     public void unknownDurationIsLiveAndKnownDurationIsVod() {
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, -1));
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, 0));

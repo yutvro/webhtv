@@ -571,8 +571,14 @@ public final class MpvHlsProxy extends NanoHTTPD {
         Session session = sessions.get(id);
         if (session == null || TextUtils.isEmpty(session.url)) return error(Status.NOT_FOUND, "expired playlist");
         ForegroundLease foreground = beginForegroundRequest();
-        try (foreground;
-             okhttp3.Response response = fetch(session, session.url, null, false)) {
+        boolean foregroundHandedOff = false;
+        // A seek Range on an opaque endpoint means the demuxer is reading a
+        // progressive file through us; forward it. Playlist refreshes never
+        // send Range, so this cannot truncate a playlist read.
+        String range = MpvStartupBufferPolicy.isOpaquePlaylistEndpoint(session.url)
+                ? requestHeader(httpSession, "range") : null;
+        okhttp3.Response response = fetch(session, session.url, range, false);
+        try {
             if (!response.isSuccessful()) {
                 recordPlaylistResponse(id, response.code(), session.url, null);
                 SpiderDebug.log(TAG, "playlist error session=%d code=%d url=%s", id, response.code(), shortUrl(session.url));
@@ -580,17 +586,60 @@ public final class MpvHlsProxy extends NanoHTTPD {
             }
             ResponseBody body = response.body();
             if (body == null) return error(Status.INTERNAL_ERROR, "empty playlist body");
-            String text = body.string();
-            recordPlaylistResponse(id, response.code(), session.url, text);
-            if (!looksLikePlaylist(text)) {
-                SpiderDebug.log(TAG, "invalid playlist session=%d code=%d bytes=%d url=%s", id, response.code(), text.length(), shortUrl(session.url));
-                return error(Status.BAD_REQUEST, "invalid playlist");
+            // Sniff the final (post-redirect) body: opaque endpoints such
+            // as live.php?id=CCTV1 redirect to the real playlist, but the
+            // same shape can redirect to a progressive file. Peek a bounded
+            // head; playlists are read whole and rewritten against the
+            // final URL, anything else streams through untouched with the
+            // session headers already applied by fetch().
+            InputStream in = body.byteStream();
+            byte[] head = new byte[8192];
+            int headLen = 0;
+            while (headLen < head.length) {
+                int read = in.read(head, headLen, head.length - headLen);
+                if (read < 0) break;
+                headLen += read;
+                if (new String(head, 0, headLen, StandardCharsets.UTF_8).contains("#EXTM3U")) break;
             }
-            text = applyAdblock(text, id, session.url, null, true);
-            String rewritten = rewritePlaylist(response.request().url().toString(), text, id, null);
-            byte[] data = rewritten.getBytes(StandardCharsets.UTF_8);
-            SpiderDebug.log(TAG, "playlist session=%d code=%d bytes=%d rewritten=%d url=%s", id, response.code(), text.length(), data.length, shortUrl(session.url));
-            return noCache(newFixedLengthResponse(Status.OK, MIME_M3U8, new ByteArrayInputStream(data), data.length));
+            String headText = new String(head, 0, headLen, StandardCharsets.UTF_8);
+            if (response.code() != 206 && looksLikePlaylist(headText)) {
+                java.io.ByteArrayOutputStream restOut = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) >= 0) restOut.write(buffer, 0, read);
+                byte[] rest = restOut.toByteArray();
+                String text = headText + new String(rest, StandardCharsets.UTF_8);
+                recordPlaylistResponse(id, response.code(), session.url, text);
+                text = applyAdblock(text, id, session.url, null, true);
+                String rewritten = rewritePlaylist(response.request().url().toString(), text, id, null);
+                byte[] data = rewritten.getBytes(StandardCharsets.UTF_8);
+                SpiderDebug.log(TAG, "playlist session=%d code=%d bytes=%d rewritten=%d url=%s", id, response.code(), text.length(), data.length, shortUrl(session.url));
+                return noCache(newFixedLengthResponse(Status.OK, MIME_M3U8, new ByteArrayInputStream(data), data.length));
+            }
+            String finalUrl = response.request().url().toString();
+            MediaType type = body.contentType();
+            String mime = mediaMimeFor(session.url, finalUrl, type);
+            long contentLength = body.contentLength();
+            InputStream stream = new ForegroundInputStream(
+                    new CloseResponseInputStream(
+                            new java.io.SequenceInputStream(
+                                    new ByteArrayInputStream(head, 0, headLen), in),
+                            response),
+                    foreground);
+            foregroundHandedOff = true;
+            Response result = contentLength < 0
+                    ? newChunkedResponse(streamingStatus(response, range), mime, stream)
+                    : newFixedLengthResponse(streamingStatus(response, range), mime,
+                            stream, headLen + Math.max(0, contentLength - headLen));
+            addStreamingHeaders(result, response, range);
+            SpiderDebug.log(TAG, "opaque endpoint passthrough session=%d code=%d mime=%s url=%s final=%s",
+                    id, response.code(), mime, shortUrl(session.url), shortUrl(finalUrl));
+            return result;
+        } finally {
+            if (!foregroundHandedOff) {
+                response.close();
+                foreground.close();
+            }
         }
     }
 
