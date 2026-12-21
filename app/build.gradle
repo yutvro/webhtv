@@ -167,41 +167,66 @@ def decodeIcon = tasks.register('decodeIcon') {
         def bytes = b64File.asFile.text.replaceAll('\\s', '').decodeBase64()
         new File(mipmapDir, 'ic_launcher_img.png').bytes = bytes
         def icon = javax.imageio.ImageIO.read(new ByteArrayInputStream(bytes))
-        def compose = { String dirName, String fileName, int w, int h, int iconSize, int centerY ->
+        // 把 logo 主体抠出来：从四边洪泛填充与角落底色接近的像素并置透明（羽化边缘），
+        // 电视屏幕的白色被主体包围、洪泛不到，不会被误抠；启动只显示 logo 本身，无白框
+        def bg = icon.getRGB(5, 5)
+        int iw = icon.width, ih = icon.height
+        def diffAt = { int x, int y ->
+            int rgb = icon.getRGB(x, y)
+            Math.abs(((rgb >> 16) & 0xFF) - ((bg >> 16) & 0xFF)) + Math.abs(((rgb >> 8) & 0xFF) - ((bg >> 8) & 0xFF)) + Math.abs((rgb & 0xFF) - (bg & 0xFF))
+        }
+        boolean[] flood = new boolean[iw * ih]
+        int[] stack = new int[iw * ih]
+        int sp = 0
+        for (int x = 0; x < iw; x++) { stack[sp++] = x; stack[sp++] = (ih - 1) * iw + x }
+        for (int y = 0; y < ih; y++) { stack[sp++] = y * iw; stack[sp++] = y * iw + iw - 1 }
+        while (sp > 0) {
+            int p = stack[--sp]
+            if (flood[p]) continue
+            int x = p % iw, y = p.intdiv(iw)
+            if (diffAt(x, y) > 60) continue
+            flood[p] = true
+            if (x > 0) stack[sp++] = p - 1
+            if (x < iw - 1) stack[sp++] = p + 1
+            if (y > 0) stack[sp++] = p - iw
+            if (y < ih - 1) stack[sp++] = p + iw
+        }
+        def cutout = new java.awt.image.BufferedImage(iw, ih, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        int minX = iw, minY = ih, maxX = -1, maxY = -1
+        for (int y = 0; y < ih; y++) for (int x = 0; x < iw; x++) {
+            int rgb = icon.getRGB(x, y)
+            int alpha = flood[y * iw + x] ? Math.min(255, diffAt(x, y) * 255.intdiv(60)) : 255
+            if (alpha > 128) { if (x < minX) minX = x; if (y < minY) minY = y; if (x > maxX) maxX = x; if (y > maxY) maxY = y }
+            cutout.setRGB(x, y, (alpha << 24) | (rgb & 0xFFFFFF))
+        }
+        int cropW = maxX - minX + 1, cropH = maxY - minY + 1
+        def compose = { String dirName, String fileName, int w, int h, int logoH, int centerY ->
             def dir = new File(outDir, dirName)
             dir.mkdirs()
             def canvas = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
             def g = canvas.createGraphics()
-            g.color = new java.awt.Color(icon.getRGB(5, 5))
+            g.color = new java.awt.Color(bg)
             g.fillRect(0, 0, w, h)
             g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            g.drawImage(icon, (w - iconSize).intdiv(2), centerY - iconSize.intdiv(2), iconSize, iconSize, null)
+            int logoW = (logoH * cropW).intdiv(cropH)
+            g.drawImage(cutout, (w - logoW).intdiv(2), centerY - logoH.intdiv(2), (w - logoW).intdiv(2) + logoW, centerY - logoH.intdiv(2) + logoH, minX, minY, maxX + 1, maxY + 1, null)
             g.dispose()
             javax.imageio.ImageIO.write(canvas, 'png', new File(dir, fileName))
         }
-        // Android 12+ 系统启动屏图标：裁掉图标四周底色边、放大主体、透明底，
-        // 系统圆形遮罩外透出 windowSplashScreenBackground 同底色，不再是白框小正方形
-        def bg = icon.getRGB(5, 5)
-        int minX = icon.width, minY = icon.height, maxX = -1, maxY = -1
-        for (int y = 0; y < icon.height; y++) for (int x = 0; x < icon.width; x++) {
-            int rgb = icon.getRGB(x, y)
-            int diff = Math.abs(((rgb >> 16) & 0xFF) - ((bg >> 16) & 0xFF)) + Math.abs(((rgb >> 8) & 0xFF) - ((bg >> 8) & 0xFF)) + Math.abs((rgb & 0xFF) - (bg & 0xFF))
-            if (diff > 24) { if (x < minX) minX = x; if (y < minY) minY = y; if (x > maxX) maxX = x; if (y > maxY) maxY = y }
-        }
+        // Android 12+ 系统启动屏：透明底抠图 logo，正常大小居中（约占画布 45%，不放大），
+        // 四周留足边距，系统圆形遮罩裁不到天线；遮罩外透出同底色背景，无白框
         def splashDir = new File(outDir, 'drawable-nodpi')
         splashDir.mkdirs()
         def splash = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_ARGB)
         def sg = splash.createGraphics()
         sg.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-        int cropW = maxX - minX + 1, cropH = maxY - minY + 1
-        int drawW = 860, drawH = (860 * cropH).intdiv(cropW)
-        if (drawH > 920) { drawH = 920; drawW = (920 * cropW).intdiv(cropH) }
-        sg.drawImage(icon, (1024 - drawW).intdiv(2), (1024 - drawH).intdiv(2), (1024 - drawW).intdiv(2) + drawW, (1024 - drawH).intdiv(2) + drawH, minX, minY, maxX + 1, maxY + 1, null)
+        int drawH = 460, drawW = (460 * cropW).intdiv(cropH)
+        sg.drawImage(cutout, (1024 - drawW).intdiv(2), (1024 - drawH).intdiv(2), (1024 - drawW).intdiv(2) + drawW, (1024 - drawH).intdiv(2) + drawH, minX, minY, maxX + 1, maxY + 1, null)
         sg.dispose()
         javax.imageio.ImageIO.write(splash, 'png', new File(splashDir, 'ic_splash_img.png'))
-        compose('drawable', 'ic_banner_img.png', 320, 180, 160, 90)
-        compose('drawable-nodpi', 'startup_logo_img.png', 1920, 1080, 560, 540)
-        compose('drawable-nodpi', 'mobile_startup_img.png', 1080, 1920, 600, 860)
+        compose('drawable', 'ic_banner_img.png', 320, 180, 150, 90)
+        compose('drawable-nodpi', 'startup_logo_img.png', 1920, 1080, 420, 540)
+        compose('drawable-nodpi', 'mobile_startup_img.png', 1080, 1920, 420, 900)
     }
 }
 android.sourceSets.main.res.srcDirs += iconResDir.get().asFile

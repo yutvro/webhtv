@@ -5,8 +5,13 @@ import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Style;
+import com.fongmi.android.tv.server.Server;
+import com.fongmi.android.tv.setting.script.ScriptArchive;
+import com.fongmi.android.tv.setting.script.ScriptDownloader;
+import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Prefers;
@@ -16,19 +21,24 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Comparator;
 
 /**
- * PY 源导入：启用的 .py 脚本组成独立的「脚本源」，不混入当前配置源的站点列表；
- * 在站点弹窗顶部切换 配置源/脚本源，脚本源内是它自己的站点。
- * 站点 type=3 且 api 含 .py，BaseLoader 据此走 PyLoader/Chaquopy；
- * 搜索/收藏/黑名单/下载/成人过滤全部走普通站点路径，不做旁路。
+ * 脚本管理登记层（手机版脚本管理四页签共用）：启用的脚本组成独立的「脚本源」，
+ * 不混入当前配置源的站点列表；在站点弹窗顶部切换 配置源/脚本源。
+ * 类型：PY/JS 走 type=3 蜘蛛链（api 含 .py 走 PyLoader，含 .js 走 JsLoader/QuickJS，
+ * drpy 引擎型 api 同样是 .js、规则放 ext）；HTML 走 WebHome（api=csp_Builtin，
+ * homePage 指向页面）；URL 型是源接口（配置地址），不生成站点，由接口管理加载。
+ * 搜索/收藏/黑名单/下载/成人过滤全部走普通站点路径，不做旁路、不绕过成人过滤。
  * 持久化在外部存储 TV/PySource/registry.json，本地脚本复制到 TV/PySource/<id>/ 下。
+ * 旧 registry（只有 PY 条目）字段缺省自动补齐，向后兼容。
  */
 public class PySourceSetting {
 
@@ -36,6 +46,8 @@ public class PySourceSetting {
     private static final String REGISTRY = "registry.json";
     private static final String PREFIX = "__py_";
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
+    private static final long MAX_DOWNLOAD_SIZE = 50L * 1024 * 1024;
+    public static final String SCRIPT_INTERFACE_ID = "__script_source__";
 
     public static Registry load() {
         try {
@@ -54,12 +66,27 @@ public class PySourceSetting {
     }
 
     public static int count() {
-        return (int) load().getItems().stream().filter(Item::isEnabled).count();
+        return (int) load().getItems().stream().filter(Item::isSiteEnabled).count();
     }
 
-    /** 脚本源的站点（仅已启用），与配置源站点分开存放、单独切换。 */
+    /** 脚本源的站点（仅已启用且未下线的 PY/JS/HTML），与配置源站点分开存放、单独切换。 */
     public static List<Site> sites() {
-        return load().sites();
+        Registry registry = load();
+        // 站点管理里对配置源站点的启停/排序在这里回放：VodConfig 每次加载配置后
+        // 调 sites() 取脚本站点，此时配置源站点已就绪，顺带应用持久化偏好。
+        try {
+            applyConfigSitePrefs(registry, VodConfig.getUrl(), VodConfig.get().getConfigSites());
+        } catch (Throwable e) {
+            SpiderDebug.log("py-source", "apply config site prefs failed error=%s", e.toString());
+        }
+        List<Site> sites = registry.sites();
+        if (sites.stream().anyMatch(Site::hasHomePage)) {
+            try {
+                Server.get().start();
+            } catch (Throwable ignored) {
+            }
+        }
+        return sites;
     }
 
     /** 当前是否在脚本源（持久化，重启保留；无启用脚本时 VodConfig 自动回配置源）。 */
@@ -71,8 +98,10 @@ public class PySourceSetting {
         Prefers.put("py_source_active", active);
     }
 
+    // ---------------------------------------------------------------- 导入
+
     /**
-     * 通过链接导入。同链接已存在时更新其名称/ext（key 不变，历史/收藏不断）。
+     * 通过链接导入 PY。同链接已存在时更新其名称/ext（key 不变，历史/收藏不断）。
      *
      * @return true 表示更新了已有条目，false 表示新增
      */
@@ -84,41 +113,147 @@ public class PySourceSetting {
             if (value.equals(item.getUrl())) {
                 item.setName(resolveName(name, defaultNameFromUrl(value)));
                 item.setExt(ext);
+                item.setType("PY");
+                registry.getDiscarded().remove(value);
                 save(registry);
                 return true;
             }
         }
         Item item = newItem();
+        item.setType("PY");
         item.setUrl(value);
         item.setName(resolveName(name, defaultNameFromUrl(value)));
         item.setExt(ext);
         item.setEnabled(true);
         registry.getItems().add(item);
+        registry.getDiscarded().remove(value);
         save(registry);
         return false;
     }
 
+    /**
+     * +URL 表单登记：按地址后缀分类，.py/.js/.html 登记为脚本，
+     * 其余 http(s) 地址登记为 URL 型源接口。proxy 记录是否走应用代理
+     * （本地化下载时生效；蜘蛛/配置加载走全局代理规则）。
+     */
+    public static Item addUrl(String name, String url, boolean proxy) {
+        String value = url == null ? "" : url.trim();
+        if (!isHttpUrl(value)) throw new IllegalArgumentException("请输入 http/https 地址");
+        String type = typeFromName(urlPath(value));
+        if (type == null) type = "URL";
+        Registry registry = load();
+        for (Item item : registry.getItems()) {
+            if (value.equals(item.getUrl())) {
+                if (!TextUtils.isEmpty(name)) item.setName(name.trim());
+                item.setProxy(proxy);
+                item.setOffline(false);
+                registry.getDiscarded().remove(value);
+                save(registry);
+                return item;
+            }
+        }
+        Item item = newItem();
+        item.setType(type);
+        item.setUrl(value);
+        item.setName(resolveName(name, defaultNameFromUrl(value)));
+        item.setProxy(proxy);
+        item.setEnabled(true);
+        registry.getItems().add(item);
+        registry.getDiscarded().remove(value);
+        save(registry);
+        return item;
+    }
+
     /** 选择本地 .py 文件导入：复制一份到 TV/PySource/<id>/，原文件删除不影响站点。 */
     public static Item importFile(File source, String name, String ext) {
-        if (source == null || !source.isFile()) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_file_invalid));
-        if (!source.getName().toLowerCase(Locale.ROOT).endsWith(".py")) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_file_invalid));
-        if (source.length() == 0 || source.length() > MAX_FILE_SIZE) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_file_invalid));
+        if (source == null || !source.isFile() || !"PY".equals(scriptType(source.getName()))) {
+            throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_file_invalid));
+        }
+        Item item = importLocal(source, name, "PY", null, null);
+        if (!TextUtils.isEmpty(ext)) {
+            Registry registry = load();
+            Item saved = registry.find(item.getId());
+            if (saved != null) {
+                saved.setExt(ext);
+                save(registry);
+                item.setExt(ext);
+            }
+        }
+        return item;
+    }
+
+    /**
+     * 导入任意脚本文件：.py/.js/.html 登记为脚本，.json 登记为本地源接口，
+     * .zip 解压后把包内脚本/接口逐个登记（整组 group=包名）。
+     *
+     * @return 新增登记条数
+     */
+    public static int importAny(File source) {
+        if (source == null || !source.isFile()) throw new IllegalArgumentException("请选择有效文件");
+        if (ScriptArchive.isArchive(source.getName())) return importArchive(source, null);
+        String type = typeFromName(source.getName());
+        if (type == null) throw new IllegalArgumentException("只支持 .py/.js/.html/.json/.zip 文件");
+        importLocal(source, null, type, null, null);
+        return 1;
+    }
+
+    /** zip 导入：找包内脚本/接口文件逐个登记，单个失败跳过不中断整包。 */
+    public static int importArchive(File zip, String origin) {
+        return importArchive(zip, origin, stripExtension(zip.getName()));
+    }
+
+    private static int importArchive(File zip, String origin, String groupName) {
+        ensureFileAccess();
+        File temp = new File(dir(), "tmp_" + System.currentTimeMillis());
+        try {
+            List<File> files = ScriptArchive.extract(zip, temp);
+            if (files.isEmpty()) throw new IllegalArgumentException("压缩包内没有 .py/.js/.html/.json 文件");
+            String group = "zip:" + groupName;
+            int count = 0;
+            for (File file : files) {
+                String type = typeFromName(file.getName());
+                if (type == null) continue;
+                try {
+                    importLocal(file, null, type, group, origin);
+                    count++;
+                } catch (Throwable e) {
+                    SpiderDebug.log("py-source", "archive import skipped file=%s error=%s", file.getName(), e.toString());
+                }
+            }
+            if (count == 0) throw new IllegalStateException(App.get().getString(R.string.setting_py_source_save_failed));
+            return count;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e.getMessage() == null ? "压缩包导入失败" : e.getMessage());
+        } finally {
+            Path.clear(temp);
+        }
+    }
+
+    private static Item importLocal(File source, String name, String type, String group, String origin) {
+        if (source == null || !source.isFile() || source.length() == 0 || source.length() > MAX_FILE_SIZE) {
+            throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_file_invalid));
+        }
         ensureFileAccess();
         Item item = newItem();
-        String fileName = sanitizeFileName(source.getName());
+        String fileName = sanitizeFileName(source.getName(), type);
         File target = new File(new File(dir(), item.getId()), fileName);
         Path.copy(source, target);
         if (!target.isFile() || !Arrays.equals(Path.readToByte(source), Path.readToByte(target))) {
             deleteFiles(item.getId());
             throw new IllegalStateException(App.get().getString(R.string.setting_py_source_save_failed));
         }
+        item.setType(type);
         item.setFile(fileName);
         item.setSource(source.getAbsolutePath());
+        item.setGroup(group);
+        item.setOrigin(origin);
         item.setEnabled(true);
-        item.setName(resolveName(name, stripPyExtension(source.getName())));
-        item.setExt(ext);
+        item.setName(resolveName(name, stripExtension(source.getName())));
         Registry registry = load();
         registry.getItems().add(item);
+        registry.getDiscarded().remove(source.getAbsolutePath());
         try {
             save(registry);
         } catch (RuntimeException e) {
@@ -135,13 +270,18 @@ public class PySourceSetting {
         if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
         if (item.isUrl()) {
             String value = url == null ? "" : url.trim();
-            if (!isPyUrl(value)) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_url_invalid));
+            if ("PY".equals(item.getType()) && !isPyUrl(value)) {
+                throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_url_invalid));
+            }
+            if (!isHttpUrl(value)) throw new IllegalArgumentException("请输入 http/https 地址");
             for (Item other : registry.getItems()) {
                 if (other != item && value.equals(other.getUrl())) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_url_exists));
             }
             item.setUrl(value);
+            String type = typeFromName(urlPath(value));
+            item.setType(type == null ? "URL" : type);
         }
-        item.setName(resolveName(name, item.isUrl() ? defaultNameFromUrl(item.getUrl()) : stripPyExtension(item.getFile())));
+        item.setName(resolveName(name, item.isUrl() ? defaultNameFromUrl(item.getUrl()) : stripExtension(item.getFile())));
         item.setExt(ext);
         save(registry);
     }
@@ -156,6 +296,81 @@ public class PySourceSetting {
         if (!item.isUrl()) deleteFiles(item.getId());
     }
 
+    // ---------------------------------------------------------------- 本地化
+
+    /**
+     * 本地化一个远程条目：把远程脚本/接口文件下载成本地包并登记，
+     * 成功后原远程条目停用（避免同名站点重复）。zip 地址整包登记。
+     * 同步网络操作，调用方放后台线程。
+     *
+     * @return 新增登记条数
+     */
+    public static int localize(String id) throws Exception {
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
+        if (!item.isUrl()) throw new IllegalArgumentException("该条目已经是本地文件");
+        int count = downloadAndRegister(item.getName(), item.getUrl(), item.isProxy());
+        Registry after = load();
+        Item remote = after.find(id);
+        if (remote != null) {
+            remote.setEnabled(false);
+            save(after);
+        }
+        return count;
+    }
+
+    /** 本地化一个新地址：先登记为远程条目再下载成本地包。同步网络操作。 */
+    public static int localizeUrl(String name, String url, boolean proxy) throws Exception {
+        Item item = addUrl(name, url, proxy);
+        return localize(item.getId());
+    }
+
+    private static int downloadAndRegister(String name, String url, boolean proxy) throws Exception {
+        ensureFileAccess();
+        byte[] data = ScriptDownloader.download(url, proxy, MAX_DOWNLOAD_SIZE);
+        String fileName = fileNameFromUrl(url);
+        if (ScriptArchive.isArchive(fileName)) {
+            File tempZip = new File(dir(), "tmp_dl_" + System.currentTimeMillis() + "_" + sanitizeFileName(fileName, "URL").replace(".json", ".zip"));
+            try {
+                Path.write(tempZip, data);
+                return importArchive(tempZip, url, stripExtension(fileName));
+            } finally {
+                tempZip.delete();
+            }
+        }
+        String type = typeFromName(fileName);
+        if (type == null) {
+            // 无后缀的接口地址按 JSON 接口文件落地，登记为本地源接口。
+            type = "URL";
+            fileName = sanitizeFileName(stripExtension(fileName), type);
+        }
+        if (data.length > MAX_FILE_SIZE) throw new IllegalStateException("文件过大，已取消本地化");
+        File temp = new File(dir(), "tmp_dl_" + System.currentTimeMillis());
+        try {
+            File file = new File(temp, fileName);
+            Path.write(file, data);
+            Item item = importLocal(file, name, type, "local:" + stripExtension(fileName), url);
+            Registry registry = load();
+            Item saved = registry.find(item.getId());
+            if (saved != null) {
+                saved.setProxy(proxy);
+                save(registry);
+            }
+            return 1;
+        } finally {
+            Path.clear(temp);
+        }
+    }
+
+    /** 远程条目（可本地化），按登记顺序。 */
+    public static List<Item> remoteItems() {
+        List<Item> items = new ArrayList<>();
+        for (Item item : load().getItems()) if (item.isUrl()) items.add(item);
+        return items;
+    }
+
+    // ---------------------------------------------------------------- 目录与扫描
 
     /** 脚本管理默认本地目录：Download/影视/默认本地目录 */
     public static File defaultDir() {
@@ -182,9 +397,10 @@ public class PySourceSetting {
         save(registry);
     }
 
-    /** 扫描默认目录+添加文件夹 + 已导入条目，合并成脚本卡片列表。 */
+    /** 扫描默认目录+添加文件夹 + 已登记条目，合并成脚本卡片列表（已弃的不再出现）。 */
     public static List<ScriptEntry> listScripts() {
         Registry registry = load();
+        Set<String> discarded = new HashSet<>(registry.getDiscarded());
         List<ScriptEntry> entries = new ArrayList<>();
         Set<String> matchedSources = new HashSet<>();
         for (File dir : scriptDirs()) {
@@ -195,19 +411,25 @@ public class PySourceSetting {
                 if (!file.isFile()) continue;
                 String type = scriptType(file.getName());
                 if (type == null) continue;
+                if (discarded.contains(file.getAbsolutePath())) continue;
                 Item item = null;
                 for (Item candidate : registry.getItems()) {
                     if (file.getAbsolutePath().equals(candidate.getSource())) { item = candidate; break; }
                 }
                 if (item != null) matchedSources.add(item.getId());
                 entries.add(new ScriptEntry(file.getName(), file.getAbsolutePath(), type,
-                        item != null && item.isEnabled(), item == null ? null : item.getId()));
+                        item != null && item.isEnabled() && !item.isOffline(), item == null ? null : item.getId(),
+                        item == null ? "" : item.getAlias(), item != null && item.isProxy(),
+                        item != null && item.isOffline(), item == null ? "" : item.getGroup()));
             }
         }
         for (Item item : registry.getItems()) {
             if (matchedSources.contains(item.getId())) continue;
+            if (discarded.contains(discardKey(item))) continue;
             String label = item.isUrl() ? item.getUrl() : item.getFile();
-            entries.add(new ScriptEntry(item.getName() + "[py]", label, "PY", item.isEnabled(), item.getId()));
+            entries.add(new ScriptEntry(item.getName() + "[" + item.getType().toLowerCase(Locale.ROOT) + "]", label,
+                    item.getType(), item.isEnabled() && !item.isOffline(), item.getId(),
+                    item.getAlias(), item.isProxy(), item.isOffline(), item.getGroup()));
         }
         return entries;
     }
@@ -220,27 +442,134 @@ public class PySourceSetting {
         return null;
     }
 
-    /** 勾选启用/停用：已导入条目改 enabled；扫描到的 .py 首次勾选即导入并启用。 */
+    private static String typeFromName(String name) {
+        String type = scriptType(name);
+        if (type != null) return type;
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".json") || lower.endsWith(".txt")) return "URL";
+        return null;
+    }
+
+    /** 勾选启用/停用：已登记条目改 enabled（启用同时上线）；扫描到的文件首次勾选即导入并启用。 */
     public static void setScriptEnabled(ScriptEntry entry, boolean enabled) {
         if (entry == null) return;
-        if (!"PY".equals(entry.getType())) throw new IllegalArgumentException(App.get().getString(R.string.script_type_unsupported));
         if (entry.getItemId() != null) {
             Registry registry = load();
             Item item = registry.find(entry.getItemId());
             if (item == null) return;
             item.setEnabled(enabled);
+            if (enabled) item.setOffline(false);
             save(registry);
         } else if (enabled) {
-            importFile(new File(entry.getPath()), null, null);
+            String type = scriptType(entry.getPath());
+            if (type == null) throw new IllegalArgumentException(App.get().getString(R.string.script_type_unsupported));
+            importLocal(new File(entry.getPath()), null, type, null, null);
         }
     }
 
-    /** 长按删除：已导入条目删 registry+副本；纯扫描文件删原文件（只限脚本目录内）。 */
+    /** 批量启用/停用，单个失败跳过。@return 成功条数 */
+    public static int setScriptsEnabled(List<ScriptEntry> entries, boolean enabled) {
+        int count = 0;
+        for (ScriptEntry entry : entries) {
+            try {
+                setScriptEnabled(entry, enabled);
+                count++;
+            } catch (Throwable e) {
+                SpiderDebug.log("py-source", "batch enable skipped name=%s error=%s", entry.getName(), e.toString());
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 弃：移除登记并加入防重扫黑名单，文件本身保留；重置后恢复显示。
+     * 纯扫描文件只加黑名单。已登记条目的本地副本也保留（只是不再登记）。
+     */
+    public static void discardScript(ScriptEntry entry) {
+        if (entry == null) return;
+        Registry registry = load();
+        if (entry.getItemId() != null) {
+            Item item = registry.find(entry.getItemId());
+            if (item != null) {
+                addDiscarded(registry, discardKey(item));
+                if (!TextUtils.isEmpty(item.getSource())) addDiscarded(registry, item.getSource());
+                registry.getItems().remove(item);
+            }
+        } else {
+            addDiscarded(registry, entry.getPath());
+        }
+        save(registry);
+    }
+
+    public static int discardScripts(List<ScriptEntry> entries) {
+        int count = 0;
+        for (ScriptEntry entry : entries) {
+            try {
+                discardScript(entry);
+                count++;
+            } catch (Throwable e) {
+                SpiderDebug.log("py-source", "discard skipped name=%s error=%s", entry.getName(), e.toString());
+            }
+        }
+        return count;
+    }
+
+    private static String discardKey(Item item) {
+        return item.isUrl() ? item.getUrl() : new File(new File(dir(), item.getId()), item.getFile()).getAbsolutePath();
+    }
+
+    private static void addDiscarded(Registry registry, String key) {
+        if (!TextUtils.isEmpty(key) && !registry.getDiscarded().contains(key)) registry.getDiscarded().add(key);
+    }
+
+    public static int discardedCount() {
+        return load().getDiscarded().size();
+    }
+
+    /** 重置：清空防重扫黑名单，被弃的脚本/接口重新出现在列表里。 */
+    public static void resetDiscarded() {
+        Registry registry = load();
+        if (registry.getDiscarded().isEmpty()) return;
+        registry.getDiscarded().clear();
+        save(registry);
+    }
+
+    /** 长按删除：已登记条目删 registry+副本；纯扫描文件删原文件（只限脚本目录内）。 */
     public static void deleteScript(ScriptEntry entry) {
         if (entry == null) return;
         if (entry.getItemId() != null) { delete(entry.getItemId()); return; }
+        deleteScannedFile(entry.getPath());
+    }
+
+    /** 删（连文件）：登记、本地副本、脚本目录内的源文件一起删；URL 型只删登记。 */
+    public static void deleteScriptWithFile(ScriptEntry entry) {
+        if (entry == null) return;
+        if (entry.getItemId() != null) {
+            Item item = load().find(entry.getItemId());
+            String source = item == null ? "" : item.getSource();
+            delete(entry.getItemId());
+            if (!TextUtils.isEmpty(source)) deleteScannedFile(source);
+        } else {
+            deleteScannedFile(entry.getPath());
+        }
+    }
+
+    public static int deleteScriptsWithFile(List<ScriptEntry> entries) {
+        int count = 0;
+        for (ScriptEntry entry : entries) {
+            try {
+                deleteScriptWithFile(entry);
+                count++;
+            } catch (Throwable e) {
+                SpiderDebug.log("py-source", "delete skipped name=%s error=%s", entry.getName(), e.toString());
+            }
+        }
+        return count;
+    }
+
+    private static void deleteScannedFile(String path) {
         try {
-            File target = new File(entry.getPath()).getCanonicalFile();
+            File target = new File(path).getCanonicalFile();
             for (File dir : scriptDirs()) {
                 String root = dir.getCanonicalPath();
                 if (target.getCanonicalPath().startsWith(root + File.separator) && target.isFile()) { target.delete(); return; }
@@ -250,8 +579,7 @@ public class PySourceSetting {
         }
     }
 
-
-    /** 文件夹作为一个源整体启用：里面全部 .py 各生成站点混入列表；停用则整组停用。 */
+    /** 文件夹整组启用/停用：里面全部脚本（PY/JS/HTML）各生成站点；停用则整组停用。 */
     public static void setFolderEnabled(File folder, boolean enabled) {
         if (folder == null || !folder.isDirectory()) throw new IllegalArgumentException(App.get().getString(R.string.script_folder_invalid));
         String group = folder.getAbsolutePath();
@@ -266,19 +594,19 @@ public class PySourceSetting {
         if (files == null) return;
         Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
         for (File file : files) {
-            if (!file.isFile() || !"PY".equals(scriptType(file.getName()))) continue;
+            if (!file.isFile() || scriptType(file.getName()) == null) continue;
             try {
                 Item existing = null;
                 for (Item item : load().getItems()) if (file.getAbsolutePath().equals(item.getSource())) { existing = item; break; }
                 if (existing != null) {
                     Registry registry = load();
                     Item item = registry.find(existing.getId());
-                    if (item != null) { item.setEnabled(true); item.setGroup(group); save(registry); }
+                    if (item != null) { item.setEnabled(true); item.setOffline(false); item.setGroup(group); save(registry); }
                 } else {
-                    Item item = importFile(file, null, null);
+                    Item item = importLocal(file, null, scriptType(file.getName()), group, null);
                     Registry registry = load();
                     Item saved = registry.find(item.getId());
-                    if (saved != null) { saved.setGroup(group); save(registry); }
+                    if (saved != null && !group.equals(saved.getGroup())) { saved.setGroup(group); save(registry); }
                 }
             } catch (Throwable e) {
                 // 单个脚本导入失败只跳过该文件，不中断整组其余文件
@@ -295,12 +623,12 @@ public class PySourceSetting {
         List<Item> items = load().getItems();
         boolean any = false;
         for (File file : files) {
-            if (!file.isFile() || !"PY".equals(scriptType(file.getName()))) continue;
+            if (!file.isFile() || scriptType(file.getName()) == null) continue;
             any = true;
             Item matched = null;
             for (Item item : items) if (file.getAbsolutePath().equals(item.getSource())) { matched = item; break; }
             // 组内全部脚本都已导入（属本组）且 enabled 才算启用，半启用不显示勾选
-            if (matched == null || !group.equals(matched.getGroup()) || !matched.isEnabled()) return false;
+            if (matched == null || !group.equals(matched.getGroup()) || !matched.isEnabled() || matched.isOffline()) return false;
         }
         return any;
     }
@@ -314,42 +642,311 @@ public class PySourceSetting {
         return count;
     }
 
+    // ---------------------------------------------------------------- 接口管理
+
+    /** 已登记脚本源列表：脚本源（全部脚本）+ 每个文件夹 + 每个 URL/本地接口条目。 */
+    public static List<InterfaceEntry> listInterfaces() {
+        Registry registry = load();
+        List<InterfaceEntry> entries = new ArrayList<>();
+        List<Item> scripts = new ArrayList<>();
+        for (Item item : registry.getItems()) if (!"URL".equals(item.getType())) scripts.add(item);
+        long enabled = scripts.stream().filter(Item::isSiteEnabled).count();
+        Meta scriptMeta = registry.getMeta(SCRIPT_INTERFACE_ID);
+        entries.add(new InterfaceEntry(SCRIPT_INTERFACE_ID, "SCRIPT",
+                TextUtils.isEmpty(scriptMeta.getAlias()) ? "脚本源" : scriptMeta.getAlias(),
+                "已启用 " + enabled + " / 共 " + scripts.size() + " 个脚本",
+                SCRIPT_INTERFACE_ID.equals(registry.getCurrentInterface()) && isSourceActive(),
+                scriptMeta.isOffline(), null, null, false));
+        for (File dir : scriptDirs()) {
+            String id = "folder:" + dir.getAbsolutePath();
+            Meta meta = registry.getMeta(id);
+            boolean isDefault = dir.equals(defaultDir());
+            String name = TextUtils.isEmpty(meta.getAlias())
+                    ? (isDefault ? App.get().getString(R.string.script_default_dir) : dir.getName()) : meta.getAlias();
+            entries.add(new InterfaceEntry(id, "FOLDER", name,
+                    dir.getAbsolutePath() + "（" + folderScriptCount(dir) + " 个脚本）",
+                    id.equals(registry.getCurrentInterface()) && isSourceActive(),
+                    meta.isOffline(), null, dir.getAbsolutePath(), false));
+        }
+        for (Item item : registry.getItems()) {
+            if (!"URL".equals(item.getType())) continue;
+            String detail = item.isUrl() ? item.getUrl() : item.getFile();
+            boolean current = item.getId().equals(registry.getCurrentInterface())
+                    || (item.isUrl() && item.getUrl().equals(safeConfigUrl()));
+            entries.add(new InterfaceEntry(item.getId(), item.isUrl() ? "URL" : "LOCAL",
+                    item.getDisplayName(), detail, current, item.isOffline(), item.getId(), null, item.isProxy()));
+        }
+        return entries;
+    }
+
+    private static String safeConfigUrl() {
+        try {
+            return VodConfig.getUrl() == null ? "" : VodConfig.getUrl();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** 接口条目的可加载地址：URL 型给远程地址，本地接口给 file:// 包内路径，其余为空。 */
+    public static String interfaceUrl(InterfaceEntry entry) {
+        if (entry == null || entry.getItemId() == null) return "";
+        Item item = load().find(entry.getItemId());
+        if (item == null) return "";
+        if (item.isUrl()) return item.getUrl();
+        return "file://" + DIR + "/" + item.getId() + "/" + item.getFile();
+    }
+
+    public static void setInterfaceAlias(String interfaceId, String alias) {
+        Registry registry = load();
+        Item item = registry.find(interfaceId);
+        if (item != null) {
+            item.setAlias(alias == null ? "" : alias.trim());
+        } else {
+            registry.meta(interfaceId).setAlias(alias == null ? "" : alias.trim());
+        }
+        save(registry);
+    }
+
+    /** 下线/上线：下线后该源不参与加载（脚本停用、接口标记下线），上线恢复标记。 */
+    public static void setInterfaceOffline(String interfaceId, boolean offline) {
+        Registry registry = load();
+        Item item = registry.find(interfaceId);
+        if (item != null) {
+            item.setOffline(offline);
+            if (offline) item.setEnabled(false);
+            save(registry);
+            return;
+        }
+        registry.meta(interfaceId).setOffline(offline);
+        save(registry);
+        if (offline && interfaceId != null && interfaceId.startsWith("folder:")) {
+            File dir = new File(interfaceId.substring("folder:".length()));
+            if (dir.isDirectory()) setFolderEnabled(dir, false);
+        }
+        if (offline && SCRIPT_INTERFACE_ID.equals(interfaceId)) setSourceActive(false);
+    }
+
+    public static String currentInterfaceId() {
+        return load().getCurrentInterface();
+    }
+
+    /** 设为当前时记录：当前接口 + 切换前的配置源（下线时可恢复）。 */
+    public static void markCurrentInterface(String interfaceId, String previousConfigUrl, String previousConfigName) {
+        Registry registry = load();
+        if (!TextUtils.isEmpty(previousConfigUrl) && !previousConfigUrl.equals(interfaceUrlById(interfaceId))) {
+            registry.setPreviousConfigUrl(previousConfigUrl);
+            registry.setPreviousConfigName(previousConfigName == null ? "" : previousConfigName);
+        }
+        registry.setCurrentInterface(interfaceId == null ? "" : interfaceId);
+        save(registry);
+    }
+
+    private static String interfaceUrlById(String interfaceId) {
+        for (InterfaceEntry entry : listInterfaces()) {
+            if (entry.getId().equals(interfaceId)) return interfaceUrl(entry);
+        }
+        return "";
+    }
+
+    public static String previousConfigUrl() {
+        return load().getPreviousConfigUrl();
+    }
+
+    public static String previousConfigName() {
+        return load().getPreviousConfigName();
+    }
+
+    public static class InterfaceEntry {
+        private final String id;
+        private final String kind;
+        private final String name;
+        private final String detail;
+        private final boolean current;
+        private final boolean offline;
+        private final String itemId;
+        private final String folderPath;
+        private final boolean proxy;
+
+        public InterfaceEntry(String id, String kind, String name, String detail, boolean current,
+                              boolean offline, String itemId, String folderPath, boolean proxy) {
+            this.id = id; this.kind = kind; this.name = name; this.detail = detail;
+            this.current = current; this.offline = offline; this.itemId = itemId;
+            this.folderPath = folderPath; this.proxy = proxy;
+        }
+
+        public String getId() { return id; }
+        public String getKind() { return kind; }
+        public String getName() { return name; }
+        public String getDetail() { return detail; }
+        public boolean isCurrent() { return current; }
+        public boolean isOffline() { return offline; }
+        public String getItemId() { return itemId; }
+        public String getFolderPath() { return folderPath; }
+        public boolean isProxy() { return proxy; }
+    }
+
+    // ---------------------------------------------------------------- 站点管理
+
+    /** 脚本站点条目（全部已登记脚本，含停用），按排序值排列。 */
+    public static List<Item> scriptSiteItems() {
+        List<Item> items = new ArrayList<>();
+        for (Item item : load().getItems()) if (!"URL".equals(item.getType())) items.add(item);
+        items.sort(Comparator.comparingInt(Item::getSort).thenComparing(Item::getDisplayName, String.CASE_INSENSITIVE_ORDER));
+        return items;
+    }
+
+    public static void setItemEnabled(String id, boolean enabled) {
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) return;
+        item.setEnabled(enabled);
+        if (enabled) item.setOffline(false);
+        save(registry);
+    }
+
+    /** 脚本站点上下移动一位，排序值落盘，sites() 按此顺序返回。 */
+    public static void moveItem(String id, int delta) {
+        Registry registry = load();
+        List<Item> items = new ArrayList<>();
+        for (Item item : registry.getItems()) if (!"URL".equals(item.getType())) items.add(item);
+        items.sort(Comparator.comparingInt(Item::getSort).thenComparing(Item::getDisplayName, String.CASE_INSENSITIVE_ORDER));
+        int index = -1;
+        for (int i = 0; i < items.size(); i++) if (items.get(i).getId().equals(id)) index = i;
+        int target = index + delta;
+        if (index < 0 || target < 0 || target >= items.size()) return;
+        Item moved = items.remove(index);
+        items.add(target, moved);
+        for (int i = 0; i < items.size(); i++) items.get(i).setSort(i);
+        save(registry);
+    }
+
+    /** 配置源站点是否被站点管理停用（按配置地址+站点 key 记）。 */
+    public static boolean isConfigSiteDisabled(String configUrl, String siteKey) {
+        SitePref pref = load().getSitePrefs().get(sitePrefKey(configUrl, siteKey));
+        return pref != null && pref.isDisabled();
+    }
+
+    public static void setConfigSiteDisabled(String configUrl, String siteKey, boolean disabled) {
+        Registry registry = load();
+        registry.sitePref(sitePrefKey(configUrl, siteKey)).setDisabled(disabled);
+        save(registry);
+    }
+
+    /** 配置源站点上下移动一位：把当前顺序整体落盘为排序值。 */
+    public static void moveConfigSite(String configUrl, List<String> orderedKeys, String siteKey, int delta) {
+        List<String> keys = new ArrayList<>(orderedKeys);
+        int index = keys.indexOf(siteKey);
+        int target = index + delta;
+        if (index < 0 || target < 0 || target >= keys.size()) return;
+        keys.remove(index);
+        keys.add(target, siteKey);
+        Registry registry = load();
+        for (int i = 0; i < keys.size(); i++) registry.sitePref(sitePrefKey(configUrl, keys.get(i))).setSort(i);
+        save(registry);
+    }
+
+    private static String sitePrefKey(String configUrl, String siteKey) {
+        return (configUrl == null ? "" : configUrl) + "\n" + (siteKey == null ? "" : siteKey);
+    }
+
+    /** 把站点管理的启停/排序应用到配置源站点列表（停用=hide，排序=原地重排）。 */
+    public static void applyConfigSitePrefs(String configUrl, List<Site> sites) {
+        applyConfigSitePrefs(load(), configUrl, sites);
+    }
+
+    private static void applyConfigSitePrefs(Registry registry, String configUrl, List<Site> sites) {
+        if (sites == null || sites.isEmpty() || TextUtils.isEmpty(configUrl)) return;
+        Map<String, SitePref> prefs = registry.getSitePrefs();
+        if (prefs.isEmpty()) return;
+        boolean anySort = false;
+        for (Site site : sites) {
+            SitePref pref = prefs.get(sitePrefKey(configUrl, site.getKey()));
+            if (pref == null) continue;
+            if (pref.isDisabled()) site.setHide(1);
+            else if (site.getHide() == 1 && pref.hasDisabledMark()) site.setHide(0);
+            if (pref.getSort() != null) anySort = true;
+        }
+        if (anySort) {
+            sites.sort(Comparator.comparingInt(site -> {
+                SitePref pref = prefs.get(sitePrefKey(configUrl, site.getKey()));
+                return pref == null || pref.getSort() == null ? Integer.MAX_VALUE : pref.getSort();
+            }));
+        }
+    }
+
     public static class ScriptEntry {
         private final String name;
         private final String path;
         private final String type;
         private final boolean enabled;
         private final String itemId;
+        private final String alias;
+        private final boolean proxy;
+        private final boolean offline;
+        private final String group;
+
         public ScriptEntry(String name, String path, String type, boolean enabled, String itemId) {
-            this.name = name; this.path = path; this.type = type; this.enabled = enabled; this.itemId = itemId;
+            this(name, path, type, enabled, itemId, "", false, false, "");
         }
+
+        public ScriptEntry(String name, String path, String type, boolean enabled, String itemId,
+                           String alias, boolean proxy, boolean offline, String group) {
+            this.name = name; this.path = path; this.type = type; this.enabled = enabled; this.itemId = itemId;
+            this.alias = alias == null ? "" : alias; this.proxy = proxy; this.offline = offline;
+            this.group = group == null ? "" : group;
+        }
+
         public String getName() { return name; }
+        public String getDisplayName() { return TextUtils.isEmpty(alias) ? name : alias; }
         public String getPath() { return path; }
         public String getType() { return type; }
         public boolean isEnabled() { return enabled; }
         public String getItemId() { return itemId; }
+        public String getAlias() { return alias; }
+        public boolean isProxy() { return proxy; }
+        public boolean isOffline() { return offline; }
+        public String getGroup() { return group; }
+        /** 批量选择用的稳定键。 */
+        public String selectKey() { return itemId != null ? "item:" + itemId : "path:" + path; }
     }
 
     public static boolean isPyUrl(String url) {
+        return isHttpUrl(url) && urlPath(url).toLowerCase(Locale.ROOT).endsWith(".py");
+    }
+
+    public static boolean isHttpUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
         try {
             Uri uri = Uri.parse(url.trim());
             String scheme = uri.getScheme();
-            String path = uri.getPath();
-            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) || TextUtils.isEmpty(path)) return false;
-            return path.toLowerCase(Locale.ROOT).endsWith(".py");
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && !TextUtils.isEmpty(uri.getHost());
         } catch (Throwable e) {
             return false;
         }
     }
 
-    public static String defaultNameFromUrl(String url) {
+    private static String urlPath(String url) {
+        try {
+            String path = Uri.parse(url.trim()).getPath();
+            return path == null ? "" : path;
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static String fileNameFromUrl(String url) {
         try {
             String segment = Uri.parse(url.trim()).getLastPathSegment();
-            if (!TextUtils.isEmpty(segment)) return stripPyExtension(segment);
+            if (!TextUtils.isEmpty(segment)) return segment;
         } catch (Throwable ignored) {
         }
-        return "PY";
+        return "interface.json";
+    }
+
+    public static String defaultNameFromUrl(String url) {
+        String name = stripExtension(fileNameFromUrl(url));
+        return TextUtils.isEmpty(name) ? "脚本" : name;
     }
 
     private static Item newItem() {
@@ -364,15 +961,19 @@ public class PySourceSetting {
         return value.isEmpty() ? fallback : value;
     }
 
-    private static String stripPyExtension(String fileName) {
+    private static String stripExtension(String fileName) {
         String value = fileName == null ? "" : fileName.trim();
-        if (value.toLowerCase(Locale.ROOT).endsWith(".py")) value = value.substring(0, value.length() - 3);
-        return value.isEmpty() ? "PY" : value;
+        int dot = value.lastIndexOf('.');
+        if (dot > 0) value = value.substring(0, dot);
+        return value;
     }
 
-    private static String sanitizeFileName(String fileName) {
-        String value = fileName == null ? "spider.py" : fileName.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
-        if (!value.toLowerCase(Locale.ROOT).endsWith(".py")) value = value + ".py";
+    private static String sanitizeFileName(String fileName, String type) {
+        String value = fileName == null ? "" : fileName.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (value.isEmpty()) value = "script";
+        String ext = "PY".equals(type) ? ".py" : "JS".equals(type) ? ".js" : "HTML".equals(type) ? ".html" : ".json";
+        if (!value.toLowerCase(Locale.ROOT).endsWith(ext)
+                && !("HTML".equals(type) && value.toLowerCase(Locale.ROOT).endsWith(".htm"))) value = value + ext;
         return value;
     }
 
@@ -413,12 +1014,51 @@ public class PySourceSetting {
         }
     }
 
+    /** 接口元信息（脚本源/文件夹的别名与下线状态）。 */
+    public static class Meta {
+        @SerializedName("alias")
+        private String alias;
+        @SerializedName("offline")
+        private Boolean offline;
+
+        public String getAlias() { return TextUtils.isEmpty(alias) ? "" : alias.trim(); }
+        public void setAlias(String alias) { this.alias = alias; }
+        public boolean isOffline() { return offline != null && offline; }
+        public void setOffline(boolean offline) { this.offline = offline; }
+    }
+
+    /** 配置源站点的启停/排序偏好。 */
+    public static class SitePref {
+        @SerializedName("disabled")
+        private Boolean disabled;
+        @SerializedName("sort")
+        private Integer sort;
+
+        public boolean isDisabled() { return disabled != null && disabled; }
+        public boolean hasDisabledMark() { return disabled != null; }
+        public void setDisabled(boolean disabled) { this.disabled = disabled; }
+        public Integer getSort() { return sort; }
+        public void setSort(Integer sort) { this.sort = sort; }
+    }
+
     public static class Registry {
 
         @SerializedName("items")
         private List<Item> items;
         @SerializedName("folders")
         private List<String> folders;
+        @SerializedName("discarded")
+        private List<String> discarded;
+        @SerializedName("metas")
+        private Map<String, Meta> metas;
+        @SerializedName("sitePrefs")
+        private Map<String, SitePref> sitePrefs;
+        @SerializedName("currentInterface")
+        private String currentInterface;
+        @SerializedName("previousConfigUrl")
+        private String previousConfigUrl;
+        @SerializedName("previousConfigName")
+        private String previousConfigName;
 
         public Registry normalize() {
             if (items == null) items = new ArrayList<>();
@@ -432,6 +1072,10 @@ public class PySourceSetting {
                 unique.add(item);
             }
             items = unique;
+            if (folders == null) folders = new ArrayList<>();
+            if (discarded == null) discarded = new ArrayList<>();
+            if (metas == null) metas = new LinkedHashMap<>();
+            if (sitePrefs == null) sitePrefs = new LinkedHashMap<>();
             return this;
         }
 
@@ -440,18 +1084,59 @@ public class PySourceSetting {
             return folders;
         }
 
+        public List<String> getDiscarded() {
+            if (discarded == null) discarded = new ArrayList<>();
+            return discarded;
+        }
+
+        public Meta getMeta(String id) {
+            Meta meta = metas == null ? null : metas.get(id);
+            return meta == null ? new Meta() : meta;
+        }
+
+        public Meta meta(String id) {
+            if (metas == null) metas = new LinkedHashMap<>();
+            return metas.computeIfAbsent(id, key -> new Meta());
+        }
+
+        public Map<String, SitePref> getSitePrefs() {
+            if (sitePrefs == null) sitePrefs = new LinkedHashMap<>();
+            return sitePrefs;
+        }
+
+        public SitePref sitePref(String key) {
+            return getSitePrefs().computeIfAbsent(key, k -> new SitePref());
+        }
+
+        public String getCurrentInterface() { return TextUtils.isEmpty(currentInterface) ? "" : currentInterface; }
+        public void setCurrentInterface(String currentInterface) { this.currentInterface = currentInterface; }
+        public String getPreviousConfigUrl() { return TextUtils.isEmpty(previousConfigUrl) ? "" : previousConfigUrl; }
+        public void setPreviousConfigUrl(String previousConfigUrl) { this.previousConfigUrl = previousConfigUrl; }
+        public String getPreviousConfigName() { return TextUtils.isEmpty(previousConfigName) ? "" : previousConfigName; }
+        public void setPreviousConfigName(String previousConfigName) { this.previousConfigName = previousConfigName; }
+
         public List<Item> getItems() {
             if (items == null) items = new ArrayList<>();
             return items;
         }
 
         public Item find(String id) {
+            if (id == null) return null;
             for (Item item : getItems()) if (item.getId().equals(id)) return item;
             return null;
         }
 
         public List<Site> sites() {
-            return getItems().stream().filter(Item::isEnabled).map(Item::site).filter(site -> !site.isEmpty()).toList();
+            List<Item> enabled = new ArrayList<>();
+            for (Item item : getItems()) if (item.isSiteEnabled()) enabled.add(item);
+            enabled.sort(Comparator.comparingInt(Item::getSort)
+                    .thenComparing(Item::getDisplayName, String.CASE_INSENSITIVE_ORDER));
+            List<Site> sites = new ArrayList<>();
+            for (Item item : enabled) {
+                Site site = item.site();
+                if (!site.isEmpty()) sites.add(site);
+            }
+            return sites;
         }
     }
 
@@ -463,6 +1148,10 @@ public class PySourceSetting {
         private String key;
         @SerializedName("name")
         private String name;
+        @SerializedName("alias")
+        private String alias;
+        @SerializedName("type")
+        private String type;
         @SerializedName("url")
         private String url;
         @SerializedName("file")
@@ -471,37 +1160,77 @@ public class PySourceSetting {
         private String ext;
         @SerializedName("enabled")
         private Boolean enabled;
+        @SerializedName("offline")
+        private Boolean offline;
+        @SerializedName("proxy")
+        private Boolean proxy;
+        @SerializedName("sort")
+        private Integer sort;
         @SerializedName("source")
         private String source;
         @SerializedName("group")
         private String group;
+        @SerializedName("origin")
+        private String origin;
 
         public void normalize() {
             if (TextUtils.isEmpty(id)) id = "py_" + Math.abs(Objects.hash(getUrl(), getFile(), getName()));
             if (TextUtils.isEmpty(key)) key = PREFIX + id;
+            if (TextUtils.isEmpty(type)) {
+                String inferred = typeFromName(isUrl() ? urlPath(getUrl()) : getFile());
+                type = inferred == null ? (isUrl() ? "URL" : "PY") : inferred;
+            }
+            type = type.trim().toUpperCase(Locale.ROOT);
         }
 
         public boolean isValid() {
-            return isUrl() ? isPyUrl(getUrl()) : getFile().toLowerCase(Locale.ROOT).endsWith(".py");
+            normalize();
+            if (isUrl()) {
+                if (!isHttpUrl(getUrl())) return false;
+                return !"PY".equals(type) || isPyUrl(getUrl());
+            }
+            String lower = getFile().toLowerCase(Locale.ROOT);
+            return switch (type) {
+                case "JS" -> lower.endsWith(".js");
+                case "HTML" -> lower.endsWith(".html") || lower.endsWith(".htm");
+                case "URL" -> lower.endsWith(".json") || lower.endsWith(".txt");
+                default -> lower.endsWith(".py");
+            };
         }
 
         public boolean isUrl() {
             return !TextUtils.isEmpty(url);
         }
 
+        /** 是否作为站点启用（URL 型接口不生成站点，下线的不加载）。 */
+        public boolean isSiteEnabled() {
+            return isEnabled() && !isOffline() && !"URL".equals(getType());
+        }
+
         public Site site() {
             normalize();
+            if ("URL".equals(type)) return new Site();
             Site site = new Site();
             site.setKey(getKey());
-            site.setName(getName());
+            site.setName(getDisplayName());
             site.setType(3);
-            // 本地型 api 用副本的绝对路径（含 .py，PyLoader 直接读文件），不依赖本地服务器。
-            site.setApi(isUrl() ? getUrl() : new File(new File(dir(), getId()), getFile()).getAbsolutePath());
+            if ("HTML".equals(type)) {
+                // WebHome：内置蜘蛛 + homePage 页面，本地页面走本地服务器 file:// 转换。
+                site.setApi("csp_Builtin");
+                site.setHomePage(isUrl() ? getUrl()
+                        : UrlUtil.convert("file://" + DIR + "/" + getId() + "/" + getFile()));
+                site.setSearchable(0);
+                site.setQuickSearch(0);
+            } else {
+                // PY/JS：api 含 .py 走 PyLoader，含 .js 走 JsLoader（drpy 引擎型同理，规则在 ext）。
+                // 本地型 api 用副本的绝对路径，不依赖本地服务器。
+                site.setApi(isUrl() ? getUrl() : new File(new File(dir(), getId()), getFile()).getAbsolutePath());
+                site.setSearchable(1);
+                site.setQuickSearch(1);
+            }
             site.setExt(getExt());
             site.setHide(0);
-            site.setSearchable(1);
             site.setChangeable(1);
-            site.setQuickSearch(1);
             site.setStyle(Style.rect());
             return site;
         }
@@ -524,12 +1253,23 @@ public class PySourceSetting {
 
         public String getName() {
             if (!TextUtils.isEmpty(name)) return name.trim();
-            return isUrl() ? defaultNameFromUrl(getUrl()) : stripPyExtension(getFile());
+            return isUrl() ? defaultNameFromUrl(getUrl()) : stripExtension(getFile());
         }
 
         public void setName(String name) {
             this.name = name;
         }
+
+        public String getAlias() { return TextUtils.isEmpty(alias) ? "" : alias.trim(); }
+        public void setAlias(String alias) { this.alias = alias; }
+        public String getDisplayName() { return TextUtils.isEmpty(getAlias()) ? getName() : getAlias(); }
+
+        public String getType() {
+            normalize();
+            return type;
+        }
+
+        public void setType(String type) { this.type = type; }
 
         public String getUrl() {
             return TextUtils.isEmpty(url) ? "" : url.trim();
@@ -549,10 +1289,18 @@ public class PySourceSetting {
 
         public boolean isEnabled() { return enabled == null || enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public boolean isOffline() { return offline != null && offline; }
+        public void setOffline(boolean offline) { this.offline = offline; }
+        public boolean isProxy() { return proxy != null && proxy; }
+        public void setProxy(boolean proxy) { this.proxy = proxy; }
+        public int getSort() { return sort == null ? 0 : sort; }
+        public void setSort(int sort) { this.sort = sort; }
         public String getSource() { return TextUtils.isEmpty(source) ? "" : source.trim(); }
         public void setSource(String source) { this.source = source; }
         public String getGroup() { return TextUtils.isEmpty(group) ? "" : group.trim(); }
         public void setGroup(String group) { this.group = group; }
+        public String getOrigin() { return TextUtils.isEmpty(origin) ? "" : origin.trim(); }
+        public void setOrigin(String origin) { this.origin = origin; }
 
         public String getExt() {
             return TextUtils.isEmpty(ext) ? "" : ext.trim();

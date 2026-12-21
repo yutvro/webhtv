@@ -3,8 +3,10 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingHorizontal="12dp"
+    android:paddingTop="8dp">
 
+    <!-- 顶栏：返回 / 标题 / 搜索·筛选·历史·收藏·编辑·更多 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -15,8 +17,10 @@
             android:id="@+id/back"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_back"
             android:padding="8dp"
-            android:text="‹ 返回"
+            android:text="@string/mini_back"
             android:textColor="?android:attr/textColorPrimary"
             android:textSize="16sp"
             android:visibility="gone" />
@@ -28,30 +32,120 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="小程序"
+            android:text="@string/mini_title"
             android:textColor="?android:attr/textColorPrimary"
             android:textSize="20sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/update"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="8dp"
-            android:text="更新订阅"
-            android:textColor="?android:attr/textColorPrimary"
-            android:textSize="14sp" />
+        <ImageButton
+            android:id="@+id/action_search"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_search_rules"
+            android:padding="9dp"
+            android:src="@drawable/ic_action_search"
+            android:tint="?android:attr/textColorPrimary" />
 
-        <TextView
-            android:id="@+id/import_rule"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="8dp"
-            android:text="＋ 导入"
-            android:textColor="?android:attr/textColorPrimary"
-            android:textSize="14sp" />
+        <ImageButton
+            android:id="@+id/action_filter"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_filter"
+            android:padding="9dp"
+            android:src="@drawable/ic_fab_filter"
+            android:tint="?android:attr/textColorPrimary" />
+
+        <ImageButton
+            android:id="@+id/action_history"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_history"
+            android:padding="9dp"
+            android:src="@drawable/ic_popup_history"
+            android:tint="?android:attr/textColorPrimary" />
+
+        <ImageButton
+            android:id="@+id/action_favorite"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_favorites"
+            android:padding="9dp"
+            android:src="@drawable/ic_popup_keep"
+            android:tint="?android:attr/textColorPrimary" />
+
+        <ImageButton
+            android:id="@+id/action_edit"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_edit"
+            android:padding="9dp"
+            android:src="@drawable/ic_mini_edit"
+            android:tint="?android:attr/textColorPrimary" />
+
+        <ImageButton
+            android:id="@+id/action_more"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/mini_more"
+            android:padding="9dp"
+            android:src="@drawable/ic_action_more_vert"
+            android:tint="?android:attr/textColorPrimary" />
     </LinearLayout>
 
+    <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
+    <LinearLayout
+        android:id="@+id/rule_search_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/rule_search_input"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="@string/mini_search_rules_hint"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/rule_search_clear"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:text="@string/mini_clear"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <!-- 分组切换 chips -->
+    <HorizontalScrollView
+        android:id="@+id/groups_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/groups"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingVertical="6dp" />
+    </HorizontalScrollView>
+
+    <!-- 规则内搜索 -->
     <LinearLayout
         android:id="@+id/search_row"
         android:layout_width="match_parent"
@@ -65,7 +159,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="搜索"
+            android:hint="@string/mini_search_in_rule_hint"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
@@ -76,12 +170,14 @@
             android:id="@+id/search_go"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
-            android:text="搜索"
+            android:text="@string/mini_search"
             android:textColor="?android:attr/textColorPrimary"
             android:textSize="15sp" />
     </LinearLayout>
 
+    <!-- 分类 chips -->
     <HorizontalScrollView
         android:id="@+id/chips_scroll"
         android:layout_width="match_parent"
@@ -97,6 +193,14 @@
             android:paddingVertical="6dp" />
     </HorizontalScrollView>
 
+    <!-- sort / area / year 筛选 chips（每行一类，程序生成） -->
+    <LinearLayout
+        android:id="@+id/filter_rows"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/status"
         android:layout_width="match_parent"
@@ -110,15 +214,76 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:clipToPadding="false" />
+        android:clipToPadding="false"
+        android:paddingBottom="12dp" />
+
+    <!-- 批量编辑栏 -->
+    <LinearLayout
+        android:id="@+id/batch_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/batch_count"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/batch_all"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:text="@string/mini_select_all"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/batch_export"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:text="@string/mini_export"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/batch_delete"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:text="@string/mini_delete"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/batch_done"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="10dp"
+            android:text="@string/mini_done"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="15sp" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/load_more"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="?android:attr/selectableItemBackground"
         android:gravity="center"
         android:padding="12dp"
-        android:text="加载更多"
+        android:text="@string/mini_load_more"
         android:textColor="?android:attr/textColorPrimary"
         android:textSize="15sp"
         android:visibility="gone" />

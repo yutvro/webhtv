@@ -1,6 +1,6 @@
 <resources>
 
-    <!-- Android 12+ 系统启动屏：背景与图标底色一致，图标用裁边放大的
+    <!-- Android 12+ 系统启动屏：背景与图标底色一致，图标用抠出透明底、正常大小居中的
          ic_splash_img（透明底），不再显示白框小正方形 -->
     <style name="Theme.Splash" parent="Theme.Base">
         <item name="android:windowBackground">@drawable/startup_window_background</item>

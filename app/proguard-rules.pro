@@ -2,6 +2,11 @@
 -keep class androidx.leanback.widget.** { *; }
 -keep class com.fongmi.quickjs.method.** { *; }
 -keep class com.fongmi.android.tv.bean.** { *; }
+-keep class com.fongmi.android.tv.miniapp.** { *; }
+-keep class com.fongmi.android.tv.setting.PySourceSetting { *; }
+-keep class com.fongmi.android.tv.setting.PySourceSetting$** { *; }
+-keep class com.fongmi.android.tv.setting.script.** { *; }
+-keep class com.fongmi.android.tv.ui.fragment.MiniAppFragment$Record { *; }
 
 # MPV JNI bridge
 -keep class is.xyz.mpv.MPVLib { *; }
