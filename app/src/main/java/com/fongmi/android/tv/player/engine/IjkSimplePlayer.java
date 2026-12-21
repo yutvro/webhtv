@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Surface;
@@ -41,6 +42,7 @@ import com.fongmi.android.tv.setting.PlaybackPerformanceCatalog;
 import com.fongmi.android.tv.setting.PlaybackPerformanceSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.Task;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
@@ -60,6 +62,13 @@ import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener {
 
     private static final long STATE_REFRESH_INTERVAL_MS = 1000;
+    // First-frame watchdog: prepared (audio may already render) but no
+    // MEDIA_INFO_VIDEO_RENDERING_START within this window escalates one
+    // stage at a time: rebind Surface -> soft-decode rebuild -> engine
+    // fallback. Each stage is tried at most once per episode.
+    private static final long FIRST_FRAME_WATCHDOG_MS = 4000;
+    private static final long FIRST_FRAME_BUFFERING_DEFER_MS = 2000;
+    private static final int FIRST_FRAME_MAX_BUFFERING_DEFERS = 2;
 
     private static final Commands COMMANDS = new Commands.Builder()
             .add(COMMAND_PLAY_PAUSE)
@@ -120,6 +129,19 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     private boolean prepared;
     private boolean newlyRenderedFirstFrame;
     private boolean renderedFirstFrameSeen;
+    private IjkPlayerEngine.FirstFrameFallbackListener firstFrameFallbackListener;
+    private final Runnable firstFrameWatchdogRunnable = this::onFirstFrameWatchdogTimeout;
+    private String watchdogEpisodeKey;
+    private int watchdogGeneration;
+    private int watchdogArmedGeneration;
+    private boolean watchdogArmed;
+    private boolean watchdogSurfaceRebindTried;
+    private boolean watchdogSoftRebuildTried;
+    private boolean watchdogEngineFallbackTried;
+    private boolean audioRenderingSeen;
+    private boolean watchdogVideoSizeSeen;
+    private int watchdogBufferingDefers;
+    private int watchdogOriginalDecode;
     private float volume;
     private final com.fongmi.android.tv.player.PlaybackDiagnosticCollector diagnostics =
             new com.fongmi.android.tv.player.PlaybackDiagnosticCollector("ijk", "packaged-IjkMediaPlayer");
@@ -157,7 +179,17 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         automaticDecodeControlConfig = IjkDecodePressurePolicy.automaticInitialConfig();
         appliedDecodeControlConfig = IjkDecodePressurePolicy.automaticInitialConfig();
         lastErrorSnapshot = IjkPlayerEngine.ErrorSnapshot.none();
+        watchdogOriginalDecode = decode;
         resetOpenDiagnostics();
+    }
+
+    void setFirstFrameFallbackListener(
+            IjkPlayerEngine.FirstFrameFallbackListener listener) {
+        firstFrameFallbackListener = listener;
+    }
+
+    int getDecode() {
+        return decode;
     }
 
     @Override
@@ -363,6 +395,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     void setDecode(int decode) {
         this.decode = decode;
+        watchdogOriginalDecode = decode;
     }
 
     void stageAutomaticInputBufferConfig(IjkBufferPolicy.Config config) {
@@ -388,6 +421,15 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     protected ListenableFuture<?> handleSetMediaItems(List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
         invalidateResourceObservation();
         mediaItem = mediaItems.isEmpty() ? null : mediaItems.get(0);
+        String episodeKey = episodeKey(mediaItem);
+        if (episodeKey == null || !episodeKey.equals(watchdogEpisodeKey)) {
+            resetWatchdogForEpisode(episodeKey);
+        } else {
+            // Same episode re-set (retry/line restart): keep the spent
+            // stage budget so the watchdog cannot loop, just disarm until
+            // the new prepare completes.
+            cancelFirstFrameWatchdog();
+        }
         setPendingSeek(mediaItem != null && startPositionMs > 0 ? startPositionMs : C.TIME_UNSET);
         playbackState = mediaItem == null ? Player.STATE_IDLE : Player.STATE_IDLE;
         loading = false;
@@ -421,6 +463,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     @Override
     protected ListenableFuture<?> handleRemoveMediaItems(int fromIndex, int toIndex) {
         invalidateResourceObservation();
+        resetWatchdogForEpisode(null);
         mediaItem = null;
         playbackState = Player.STATE_IDLE;
         loading = false;
@@ -441,7 +484,12 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             if (playWhenReady) ijk.start();
             else ijk.pause();
         }
-        if (!playWhenReady) requestPreload(Math.max(0, position()));
+        if (!playWhenReady) {
+            cancelFirstFrameWatchdog();
+            requestPreload(Math.max(0, position()));
+        } else {
+            maybeArmFirstFrameWatchdog();
+        }
         diagnosticEvent("play-when-ready", playWhenReady ? 1 : 0, 0, false);
         return Futures.immediateVoidFuture();
     }
@@ -565,10 +613,12 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         if (playWhenReady) ijk.start();
         invalidateState();
         startStateRefresh();
+        maybeArmFirstFrameWatchdog();
     }
 
     @Override
     public void onCompletion(IMediaPlayer mp) {
+        cancelFirstFrameWatchdog();
         diagnostics.end("completion");
         setPendingSeek(C.TIME_UNSET);
         playbackState = Player.STATE_ENDED;
@@ -579,6 +629,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     @Override
     public boolean onError(IMediaPlayer mp, int what, int extra) {
+        cancelFirstFrameWatchdog();
         diagnosticEvent(openStage.label(), what, extra, true);
         lastErrorSnapshot = new IjkPlayerEngine.ErrorSnapshot(
                 what,
@@ -636,11 +687,17 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             playbackState = Player.STATE_READY;
             startStateRefresh();
         }
-        if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START
-                && !renderedFirstFrameSeen) {
-            renderedFirstFrameSeen = true;
-            newlyRenderedFirstFrame = true;
-            advanceOpenStage(IjkPlayerEngine.OpenStage.FIRST_FRAME);
+        if (what == IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START) {
+            audioRenderingSeen = true;
+            maybeArmFirstFrameWatchdog();
+        }
+        if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+            cancelFirstFrameWatchdog();
+            if (!renderedFirstFrameSeen) {
+                renderedFirstFrameSeen = true;
+                newlyRenderedFirstFrame = true;
+                advanceOpenStage(IjkPlayerEngine.OpenStage.FIRST_FRAME);
+            }
         }
         if (SpiderDebug.isEnabled()
                 && (what == IMediaPlayer.MEDIA_INFO_OPEN_INPUT
@@ -710,8 +767,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sarNum, int sarDen) {
         diagnostics.emit("video.output.format", "ijk-video-size", e -> e.observed("width", width).observed("height", height));
         videoSize = new VideoSize(width, height);
+        if (width > 0 && height > 0) watchdogVideoSizeSeen = true;
         refreshTracks();
         invalidateState();
+        maybeArmFirstFrameWatchdog();
     }
 
     @Override
@@ -729,6 +788,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             prepared = false;
             newlyRenderedFirstFrame = false;
             renderedFirstFrameSeen = false;
+            audioRenderingSeen = false;
+            watchdogVideoSizeSeen = false;
+            cancelFirstFrameWatchdog();
             lastErrorSnapshot = IjkPlayerEngine.ErrorSnapshot.none();
             resetOpenDiagnostics();
             ijk.reset();
@@ -812,7 +874,139 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         }
     }
 
+    private String episodeKey(MediaItem item) {
+        if (item == null) return null;
+        String uri = item.localConfiguration == null
+                ? "" : String.valueOf(item.localConfiguration.uri);
+        return item.mediaId + "|" + uri;
+    }
+
+    private void resetWatchdogForEpisode(String episodeKey) {
+        cancelFirstFrameWatchdog();
+        watchdogEpisodeKey = episodeKey;
+        watchdogSurfaceRebindTried = false;
+        watchdogSoftRebuildTried = false;
+        watchdogEngineFallbackTried = false;
+        audioRenderingSeen = false;
+        watchdogVideoSizeSeen = false;
+        // Undo a soft-decode rebuild forced for the previous episode so
+        // each episode starts from the decode the user/engine selected.
+        decode = watchdogOriginalDecode;
+    }
+
+    private boolean hasVideoTrack() {
+        return selectedVideoFormat != null
+                || watchdogVideoSizeSeen
+                || currentTracks.containsType(C.TRACK_TYPE_VIDEO);
+    }
+
+    private boolean hasValidVideoOutput() {
+        if (surfaceHolder != null) {
+            Surface holderSurface = surfaceHolder.getSurface();
+            return holderSurface != null && holderSurface.isValid();
+        }
+        return surface != null && surface.isValid();
+    }
+
+    private void maybeArmFirstFrameWatchdog() {
+        if (watchdogArmed || renderedFirstFrameSeen || !prepared
+                || !playWhenReady || mediaItem == null
+                || watchdogEngineFallbackTried) return;
+        if (!hasVideoTrack() || !hasValidVideoOutput()) return;
+        watchdogArmed = true;
+        watchdogBufferingDefers = 0;
+        watchdogArmedGeneration = ++watchdogGeneration;
+        App.post(firstFrameWatchdogRunnable, FIRST_FRAME_WATCHDOG_MS);
+        SpiderDebug.log("ijk-first-frame",
+                "action=arm timeoutMs=%d audioSeen=%s decode=%d",
+                FIRST_FRAME_WATCHDOG_MS, audioRenderingSeen, decode);
+    }
+
+    private void cancelFirstFrameWatchdog() {
+        watchdogArmed = false;
+        watchdogGeneration++;
+        App.removeCallbacks(firstFrameWatchdogRunnable);
+    }
+
+    private void onFirstFrameWatchdogTimeout() {
+        if (watchdogArmedGeneration != watchdogGeneration) return;
+        watchdogArmed = false;
+        if (renderedFirstFrameSeen || !prepared || mediaItem == null
+                || playerError != null) return;
+        // Paused or output gone (background/PiP): not a decoder fault and
+        // no stage is consumed; resume / surface return re-arms.
+        if (!playWhenReady || !hasVideoTrack() || !hasValidVideoOutput()) return;
+        if ((loading || playbackState == Player.STATE_BUFFERING)
+                && watchdogBufferingDefers < FIRST_FRAME_MAX_BUFFERING_DEFERS) {
+            watchdogBufferingDefers++;
+            watchdogArmed = true;
+            App.post(firstFrameWatchdogRunnable,
+                    FIRST_FRAME_BUFFERING_DEFER_MS);
+            SpiderDebug.log("ijk-first-frame",
+                    "action=defer-buffering count=%d audioSeen=%s",
+                    watchdogBufferingDefers, audioRenderingSeen);
+            return;
+        }
+        if (!watchdogSurfaceRebindTried) {
+            watchdogSurfaceRebindTried = true;
+            SpiderDebug.log("ijk-first-frame",
+                    "action=rebind-surface audioSeen=%s decode=%d",
+                    audioRenderingSeen, decode);
+            rebindVideoOutput();
+            maybeArmFirstFrameWatchdog();
+            return;
+        }
+        if (!watchdogSoftRebuildTried) {
+            watchdogSoftRebuildTried = true;
+            SpiderDebug.log("ijk-first-frame",
+                    "action=soft-rebuild audioSeen=%s decode=%d position=%d",
+                    audioRenderingSeen, decode, Math.max(0, position()));
+            rebuildSoftDecode();
+            return;
+        }
+        if (!watchdogEngineFallbackTried) {
+            watchdogEngineFallbackTried = true;
+            SpiderDebug.log("ijk-first-frame",
+                    "action=engine-fallback audioSeen=%s originalDecode=%d listener=%s",
+                    audioRenderingSeen, watchdogOriginalDecode,
+                    firstFrameFallbackListener != null);
+            if (firstFrameFallbackListener != null) {
+                firstFrameFallbackListener
+                        .onFirstFrameFallback(watchdogOriginalDecode);
+            }
+        }
+    }
+
+    private void rebindVideoOutput() {
+        try {
+            ijk.setDisplay(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            ijk.setSurface(null);
+        } catch (Throwable ignored) {
+        }
+        bindVideoOutput();
+    }
+
+    private void rebuildSoftDecode() {
+        long resumeMs = Math.max(0, position());
+        if (pendingSeekPositionMs != C.TIME_UNSET) {
+            resumeMs = Math.max(resumeMs, pendingSeekPositionMs);
+        }
+        // Live: rejoin at the live edge instead of seeking a stale offset.
+        if (streamSceneDecision(duration()).live()) resumeMs = 0;
+        decode = PlayerEngine.SOFT;
+        setPendingSeek(resumeMs > 0 ? resumeMs : C.TIME_UNSET);
+        // openCurrent resets prepared/first-frame/audio evidence and
+        // rebinds the output; onPrepared seeks, restarts and re-arms the
+        // watchdog for the final engine-fallback stage. The spent stage
+        // budget is intentionally preserved.
+        openCurrent();
+    }
+
     private void stopInternal(boolean resetState) {
+        cancelFirstFrameWatchdog();
         try {
             if (playbackState != Player.STATE_IDLE) ijk.stop();
         } catch (Throwable ignored) {
@@ -906,6 +1100,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             ownsSurface = false;
         }
         bindVideoOutput();
+        maybeArmFirstFrameWatchdog();
     }
 
     private void setSurfaceHolder(SurfaceHolder holder) {
@@ -935,6 +1130,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private void clearVideoOutput() {
+        cancelFirstFrameWatchdog();
         detachSurfaceHolder();
         releaseOwnedSurface();
         surface = null;
@@ -1050,11 +1246,17 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "first-high-water-mark-ms", appliedInputBufferConfig.firstWaterMs());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "next-high-water-mark-ms", appliedInputBufferConfig.nextWaterMs());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "last-high-water-mark-ms", appliedInputBufferConfig.lastWaterMs());
+        // Leanback / 32-bit: keep mediacodec + mediacodec-hevc only. The
+        // all-videos / auto-rotate / resolution-change extras are the
+        // usual black-screen-with-audio suspects on TV SoCs; mobile
+        // 64-bit keeps the previous behaviour.
+        boolean narrowMediacodec = Util.isLeanback() || !Process.is64Bit();
+        int mediacodecExtra = narrowMediacodec ? 0 : decode;
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", decode);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", decode);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", decode);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", decode);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", decode);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", mediacodecExtra);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", mediacodecExtra);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", mediacodecExtra);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_RV32);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "reconnect", IjkPerformanceSetting.isReconnect() ? 1 : 0);
@@ -1063,10 +1265,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "subtitle", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-pictq-size", appliedDecodeControlConfig.pictureQueue());
         SpiderDebug.log("ijk-decode",
-                "action=prepare mode=%s requestedDecode=%s pictureQueue=%d tune=%s",
+                "action=prepare mode=%s requestedDecode=%s narrowMediacodec=%s pictureQueue=%d tune=%s",
                 automaticPictureQueue || automaticSoftTune
                         ? "automatic" : "fixed",
                 decode == PlayerEngine.SOFT ? "software" : "hardware",
+                narrowMediacodec,
                 appliedDecodeControlConfig.pictureQueue(),
                 appliedDecodeControlConfig.tuneMode().label());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "async,cache,crypto,file,http,https,pipe,rtmp,rtp,tcp,tls,udp,data,ijkinject,ijklongurl,ijksegment,ijkhttphook,ijklivehook,ijktcphook,ijkurlhook,ijkmediadatasource");
@@ -1158,16 +1361,19 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         public void surfaceCreated(SurfaceHolder holder) {
             surface = holder.getSurface();
             bindVideoOutput();
+            maybeArmFirstFrameWatchdog();
         }
 
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
             surface = holder.getSurface();
             bindVideoOutput();
+            maybeArmFirstFrameWatchdog();
         }
 
         @Override
         public void surfaceDestroyed(SurfaceHolder holder) {
+            cancelFirstFrameWatchdog();
             surface = null;
             try {
                 ijk.setDisplay(null);

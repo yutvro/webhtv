@@ -29,9 +29,17 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 @UnstableApi
 public class IjkPlayerEngine implements PlayerEngine {
 
+    /** Notified once per episode when the first-frame watchdog has
+     *  exhausted Surface rebind and soft-decode rebuild without a
+     *  rendered frame; the owner switches engine (EXO/MPV). */
+    public interface FirstFrameFallbackListener {
+        void onFirstFrameFallback(int originalDecode);
+    }
+
     private IjkSimplePlayer player;
     private PlaySpec spec;
     private int decode;
+    private FirstFrameFallbackListener firstFrameFallbackListener;
 
     public IjkPlayerEngine(int decode, Player.Listener listener) {
         this.player = buildPlayer(decode, listener);
@@ -48,15 +56,25 @@ public class IjkPlayerEngine implements PlayerEngine {
         player.release();
     }
 
+    public void setFirstFrameFallbackListener(
+            FirstFrameFallbackListener listener) {
+        firstFrameFallbackListener = listener;
+        player.setFirstFrameFallbackListener(listener);
+    }
+
     @Override
     public Player rebuild(Player.Listener listener) {
+        int currentDecode = getDecode();
         player.release();
-        PlaybackTrace.log("player-engine", getPlaybackTraceId(), "rebuild ijk decode=%d", decode);
-        return player = buildPlayer(decode, listener);
+        PlaybackTrace.log("player-engine", getPlaybackTraceId(), "rebuild ijk decode=%d", currentDecode);
+        return player = buildPlayer(currentDecode, listener);
     }
 
     @Override
     public int getDecode() {
+        // The first-frame watchdog may force soft decode inside the
+        // player; keep the engine view in sync with the actual decode.
+        decode = player.getDecode();
         return decode;
     }
 
@@ -68,12 +86,12 @@ public class IjkPlayerEngine implements PlayerEngine {
 
     @Override
     public boolean isHard() {
-        return decode == HARD;
+        return getDecode() == HARD;
     }
 
     @Override
     public String getDecodeText() {
-        return ResUtil.getStringArray(R.array.select_decode)[decode];
+        return ResUtil.getStringArray(R.array.select_decode)[getDecode()];
     }
 
     @Override
@@ -90,10 +108,11 @@ public class IjkPlayerEngine implements PlayerEngine {
     public void start(PlaySpec spec, long position, boolean playWhenReady) {
         this.spec = spec;
         player.setDiagnosticTrace(spec.getPlaybackTraceId());
-        PlaybackTrace.log("player-engine", getPlaybackTraceId(), "start ijk decode=%d position=%d play=%s urlLen=%d headers=%d", decode, position, playWhenReady, spec.getUrl() == null ? 0 : spec.getUrl().length(), spec.getHeaders() == null ? 0 : spec.getHeaders().size());
-        MediaItem item = ExoUtil.getMediaItem(spec, decode);
+        PlaybackTrace.log("player-engine", getPlaybackTraceId(), "start ijk decode=%d position=%d play=%s urlLen=%d headers=%d", getDecode(), position, playWhenReady, spec.getUrl() == null ? 0 : spec.getUrl().length(), spec.getHeaders() == null ? 0 : spec.getHeaders().size());
+        MediaItem item = ExoUtil.getMediaItem(spec, getDecode());
         if (position > 0) player.setMediaItem(item, position);
         else player.setMediaItem(item);
+        decode = player.getDecode();
         player.prepare();
         if (playWhenReady) player.play();
         else player.pause();
@@ -194,6 +213,11 @@ public class IjkPlayerEngine implements PlayerEngine {
     }
 
     @Override
+    public List<Long> getAdSplicePointsMs() {
+        return player == null ? List.of() : player.adSplicePointsMs();
+    }
+
+    @Override
     public Format getVideoFormat() {
         return TrackUtil.selectedFormat(getCurrentTracks(), C.TRACK_TYPE_VIDEO);
     }
@@ -291,6 +315,7 @@ public class IjkPlayerEngine implements PlayerEngine {
     private IjkSimplePlayer buildPlayer(int decode, Player.Listener listener) {
         IjkSimplePlayer player = new IjkSimplePlayer(decode);
         player.addListener(listener);
+        player.setFirstFrameFallbackListener(firstFrameFallbackListener);
         return player;
     }
 

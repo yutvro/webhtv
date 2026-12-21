@@ -227,8 +227,14 @@ public class ExoUtil {
                 .setMediaSourceFactory(buildMediaSourceFactory(
                         dolbyVisionPlaybackState, assSession))
                 .setVideoChangeFrameRateStrategy(ExoPerformanceSetting.getFrameRateStrategy());
-        if (PlaybackPerformanceSetting.isHighBufferEnabled()) builder.setLoadControl(buildEnhancedLoadControl());
-        else ExoPlaybackDiagnostics.logDefaultLoadControl(PlaybackPerformanceSetting.getProfile(PlayerSetting.EXO));
+        // Live gets fixed low start/rebuffer thresholds (no learned raising);
+        // VOD keeps the configured high-buffer / default control untouched.
+        if (PlaybackPerformanceSetting.isHighBufferEnabled()) {
+            builder.setLoadControl(new ExoLiveLoadControl(buildEnhancedLoadControl()));
+        } else {
+            ExoPlaybackDiagnostics.logDefaultLoadControl(PlaybackPerformanceSetting.getProfile(PlayerSetting.EXO));
+            builder.setLoadControl(new ExoLiveLoadControl(new DefaultLoadControl.Builder().build()));
+        }
         if (PlaybackPerformanceSetting.isBandwidthMeterEnabled()) {
             builder.setBandwidthMeter(automaticBandwidth
                     ? buildAutomaticBandwidthMeter(App.get())
@@ -297,7 +303,35 @@ public class ExoUtil {
         builder.setDecode(decode);
         // 离线播放标记：MediaSourceFactory 据此改读下载专用缓存（DownloadCache）。
         if (spec.isOffline()) builder.setTag(MediaSourceFactory.OFFLINE_TAG);
+        else applyLiveConfiguration(builder, spec);
         return builder.build();
+    }
+
+    /**
+     * Live edge / speed-control configuration, set only when the item is
+     * known live before playback: RTSP/RTMP scheme, the session live hint
+     * (manifest classification), or a playlist URI previously read without
+     * ENDLIST. PlaySpec has no live flag, so a first-time HLS/DASH live item
+     * keeps Media3's playlist-derived default live configuration instead of
+     * a guessed offset that could pull a low-latency stream backwards.
+     * VOD items are left untouched.
+     */
+    private static void applyLiveConfiguration(MediaItem.Builder builder, PlaySpec spec) {
+        String url = spec.getUrl() == null ? "" : spec.getUrl().toLowerCase(java.util.Locale.US);
+        boolean schemeLive = url.startsWith("rtsp://") || url.startsWith("rtmp://")
+                || url.startsWith("rtsps://") || url.startsWith("rtmps://");
+        ExoLiveSignal.Kind hint = ExoLiveSignal.current();
+        boolean knownLive = schemeLive || ExoLiveSignal.isLive(hint)
+                || ExoAdPlaylistDataSource.isKnownLive(spec.getUri());
+        if (!knownLive) return;
+        boolean lowLatency = hint == ExoLiveSignal.Kind.LOW_LATENCY_LIVE;
+        builder.setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
+                .setTargetOffsetMs(lowLatency ? 3_000 : 12_000)
+                .setMinOffsetMs(lowLatency ? 2_000 : 8_000)
+                .setMaxOffsetMs(lowLatency ? 6_000 : 30_000)
+                .setMinPlaybackSpeed(lowLatency ? 0.95f : 0.97f)
+                .setMaxPlaybackSpeed(lowLatency ? 1.05f : 1.03f)
+                .build());
     }
 
     public static String getMimeType(int errorCode) {

@@ -10,6 +10,12 @@ final class MpvOptionPriorityPolicy {
 
     static final String HARDWARE_CODECS = "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1,avs3";
 
+    // mpv --network-timeout, in seconds (0 would defer to FFmpeg defaults,
+    // which can hold a silently dead socket far longer). 30s bounds a dead
+    // connection so recovery/retry can start, without cutting slow sources
+    // that are still delivering data.
+    static final int NETWORK_TIMEOUT_SECONDS = 30;
+
     // Native applies the decoder/renderer contract to the selected DV7 chain.
     // Protect only the request and original bitstream; a FEL preference must
     // not override ordinary videos' VO, decoder shortcuts, or mpv.conf priority.
@@ -32,6 +38,7 @@ final class MpvOptionPriorityPolicy {
             "cache-pause",
             "cache-pause-initial",
             "cache-pause-wait",
+            "network-timeout",
             "demuxer-thread",
             "demuxer-seekable-cache",
             "demuxer-max-bytes",
@@ -72,6 +79,7 @@ final class MpvOptionPriorityPolicy {
         candidates.put("cache-pause", MpvStartupBufferPolicy.CACHE_PAUSE);
         candidates.put("cache-pause-initial", MpvStartupBufferPolicy.CACHE_PAUSE_INITIAL);
         candidates.put("cache-pause-wait", String.format(Locale.US, "%.3f", config.rebufferMs() / 1000.0));
+        candidates.put("network-timeout", String.valueOf(NETWORK_TIMEOUT_SECONDS));
         candidates.put("demuxer-thread", "yes");
         candidates.put("demuxer-seekable-cache", "auto");
         candidates.put("demuxer-max-bytes", String.valueOf(config.demuxerMaxBytes()));

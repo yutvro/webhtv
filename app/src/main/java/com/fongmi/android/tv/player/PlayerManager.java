@@ -269,6 +269,10 @@ public class PlayerManager implements ParseCallback {
     private boolean ijkBufferManagedReload;
     private boolean ijkRuntimeTemporaryFallback;
     private boolean ijkRuntimeManualOverride;
+    // IJK first-frame watchdog wiring: temporary engine fallback for the
+    // current episode only; restored to IJK on the next user playback.
+    private boolean ijkFirstFrameFallback;
+    private int ijkFirstFrameRestoreDecode = PlayerEngine.HARD;
     private boolean pendingIjkRuntimeFallbackReparse;
     private boolean playbackForeground;
     private boolean exoDecoderResourceRecoveryInProgress;
@@ -377,6 +381,7 @@ public class PlayerManager implements ParseCallback {
         clearPlaybackAutoContext();
         ijkRuntimeTemporaryFallback = false;
         ijkRuntimeManualOverride = false;
+        ijkFirstFrameFallback = false;
         pendingIjkRuntimeFallbackReparse = false;
         mpvAutoGpuPinnedForSession = false;
         mpvAutoVulkanPinnedForItem = false;
@@ -3477,9 +3482,113 @@ public class PlayerManager implements ParseCallback {
         return PlayerSetting.IJK;
     }
 
+    // IJK first-frame watchdog wiring only: Surface rebind and soft-decode
+    // rebuild already failed inside IjkSimplePlayer, so switch this
+    // episode to EXO (MPV for rtsp/rtmp, which EXO may not carry).
+    // PlayerSetting is not written; the next start/parse restores IJK.
+    private void onIjkFirstFrameFallback(int originalDecode) {
+        if (ijkFirstFrameFallback || playerType != PlayerSetting.IJK
+                || !(engine instanceof IjkPlayerEngine)
+                || player == null || spec == null
+                || TextUtils.isEmpty(spec.getUrl())) return;
+        String url = spec.getUrl();
+        int targetPlayer = url.regionMatches(true, 0, "rtsp://", 0, 7)
+                || url.regionMatches(true, 0, "rtmp://", 0, 7)
+                ? PlayerSetting.MPV : PlayerSetting.EXO;
+        long position = Math.max(0, getPosition());
+        float speed = getSpeed();
+        boolean repeat = isRepeatOne();
+        boolean wasPlayWhenReady = player.getPlayWhenReady();
+        PlayerEngine replacement;
+        try {
+            replacement = buildEngine(targetPlayer, originalDecode);
+        } catch (Throwable error) {
+            SpiderDebug.log("ijk-first-frame",
+                    "action=build-fallback target=%d result=failed errorType=%s",
+                    targetPlayer, error.getClass().getSimpleName());
+            return;
+        }
+        try {
+            prepareSeq++;
+            App.removeCallbacks(runnable);
+            App.removeCallbacks(networkProtectionRunnable);
+            resetNetworkProtectionSession("ijk-first-frame-fallback");
+            resetLutRuntimeState("ijk_first_frame_fallback", true);
+            stopNativeAudioSession();
+            stopParse();
+            engine.release();
+            engine = replacement;
+            player = replacement.getPlayer();
+            playerType = targetPlayer;
+            playWhenReady = wasPlayWhenReady;
+            hardDecodeSwitchRetryArmed = false;
+            initTrack = false;
+            ijkFirstFrameFallback = true;
+            ijkFirstFrameRestoreDecode = originalDecode;
+            ijkRuntimeTemporaryFallback = false;
+            callback.onPlayerRebuild(player, true);
+            SpiderDebug.log("ijk-first-frame",
+                    "action=switch target=%d position=%d play=%s restoreDecode=%d",
+                    targetPlayer, position, wasPlayWhenReady, originalDecode);
+            if (reparseForPlayerSwitch(position, speed, repeat)) return;
+            setMediaItem(Constant.TIMEOUT_PLAY);
+            if (position > 0) seekTo(position);
+            if (speed != 1f) setSpeed(speed);
+            setRepeatOne(repeat);
+        } catch (Throwable error) {
+            SpiderDebug.log("ijk-first-frame",
+                    "action=switch target=%d result=failed errorType=%s",
+                    targetPlayer, error.getClass().getSimpleName());
+            try {
+                if (engine != replacement) replacement.release();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void restoreIjkAfterFirstFrameFallback() {
+        ijkFirstFrameFallback = false;
+        if (PlayerSetting.getPlayer() != PlayerSetting.IJK
+                || engine instanceof IjkPlayerEngine) return;
+        PlayerEngine replacement;
+        try {
+            replacement = buildEngine(
+                    PlayerSetting.IJK, ijkFirstFrameRestoreDecode);
+        } catch (Throwable error) {
+            SpiderDebug.log("ijk-first-frame",
+                    "action=restore result=failed errorType=%s",
+                    error.getClass().getSimpleName());
+            return;
+        }
+        try {
+            prepareSeq++;
+            stopNativeAudioSession();
+            if (engine != null) engine.release();
+            engine = replacement;
+            player = replacement.getPlayer();
+            playerType = PlayerSetting.IJK;
+            callback.onPlayerRebuild(player, true);
+            SpiderDebug.log("ijk-first-frame",
+                    "action=restore target=ijk decode=%d result=applied",
+                    ijkFirstFrameRestoreDecode);
+        } catch (Throwable error) {
+            SpiderDebug.log("ijk-first-frame",
+                    "action=restore result=failed errorType=%s",
+                    error.getClass().getSimpleName());
+            try {
+                if (engine != replacement) replacement.release();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void prepareIjkRuntimeForUserPlayback() {
         ijkRuntimeManualOverride = false;
         pendingIjkRuntimeFallbackReparse = false;
+        if (ijkFirstFrameFallback) {
+            restoreIjkAfterFirstFrameFallback();
+            return;
+        }
         if (!ijkRuntimeTemporaryFallback) return;
         if (PlayerSetting.getPlayer() != PlayerSetting.IJK
                 || !PlaybackPerformanceSetting.isAuto(PlayerSetting.IJK)) {
@@ -3527,6 +3636,7 @@ public class PlayerManager implements ParseCallback {
     private void beginIjkRuntimeManualOverride() {
         ijkRuntimeManualOverride = true;
         ijkRuntimeTemporaryFallback = false;
+        ijkFirstFrameFallback = false;
         pendingIjkRuntimeFallbackReparse = false;
         ijkRuntimeProfileController.cancel(playbackAutoSession);
     }
@@ -5155,9 +5265,15 @@ public class PlayerManager implements ParseCallback {
         return details != null && details.dolbyVisionProfile() == 7;
     }
 
+    private IjkPlayerEngine buildIjkEngine(int decode) {
+        IjkPlayerEngine ijk = new IjkPlayerEngine(decode, listener);
+        ijk.setFirstFrameFallbackListener(this::onIjkFirstFrameFallback);
+        return ijk;
+    }
+
     private PlayerEngine buildEngine(int type, int decode) {
         return switch (type) {
-            case PlayerSetting.IJK -> new IjkPlayerEngine(decode, listener);
+            case PlayerSetting.IJK -> buildIjkEngine(decode);
             case PlayerSetting.MPV -> new MpvPlayerEngine(decode, listener, this::onMpvVideoSizeProbed);
             default -> new ExoPlayerEngine(decode, listener);
         };

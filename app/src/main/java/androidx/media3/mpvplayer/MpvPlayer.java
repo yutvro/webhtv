@@ -2095,6 +2095,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (!TextUtils.isEmpty(config.audioSpdif())) setOption("audio-spdif", config.audioSpdif());
         setOption("audio-set-media-role", "yes");
         setOption("tls-verify", config.tlsVerify() ? "yes" : "no");
+        // Seconds. Baseline only: mpv.conf can replace it during init when
+        // the user selects config priority; the performance overlay reapplies
+        // it after init otherwise (see MpvOptionPriorityPolicy).
+        setOption("network-timeout", String.valueOf(MpvOptionPriorityPolicy.NETWORK_TIMEOUT_SECONDS));
         if (config.caFile().isFile()) setOption("tls-ca-file", config.caFile().getAbsolutePath());
         setOption("input-default-bindings", "yes");
         // libbluray owns HDMV menu VM state; ordinary media ignores this.
@@ -2155,7 +2159,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     autoHlsApplied ? "applied" : "failed",
                     autoHlsBitrateState.snapshot().stagedOption());
         }
-        if (shouldCollectDebugDetails()) PlaybackTrace.log("mpv", playbackTraceId, "option priority=%s overlayCount=%d effective cache maxBytes=%s backBytes=%s timeMaster=%s cacheSecs=%s readaheadSecs=%s hysteresisSecs=%s initial=%s rebufferWait=%s", MpvOptionPriorityPolicy.priorityName(config.performanceOptionsPriority()), overlayCount, stringProperty("demuxer-max-bytes", "?"), stringProperty("demuxer-max-back-bytes", "?"), cacheTimeState.snapshot().master().label(), stringProperty("cache-secs", "?"), stringProperty("demuxer-readahead-secs", "?"), stringProperty("demuxer-hysteresis-secs", "?"), stringProperty("cache-pause-initial", "?"), stringProperty("cache-pause-wait", "?"));
+        if (shouldCollectDebugDetails()) PlaybackTrace.log("mpv", playbackTraceId, "option priority=%s overlayCount=%d effective cache maxBytes=%s backBytes=%s timeMaster=%s cacheSecs=%s readaheadSecs=%s hysteresisSecs=%s initial=%s rebufferWait=%s networkTimeout=%s", MpvOptionPriorityPolicy.priorityName(config.performanceOptionsPriority()), overlayCount, stringProperty("demuxer-max-bytes", "?"), stringProperty("demuxer-max-back-bytes", "?"), cacheTimeState.snapshot().master().label(), stringProperty("cache-secs", "?"), stringProperty("demuxer-readahead-secs", "?"), stringProperty("demuxer-hysteresis-secs", "?"), stringProperty("cache-pause-initial", "?"), stringProperty("cache-pause-wait", "?"), stringProperty("network-timeout", "?"));
     }
 
     private boolean applyAutoCacheBaselineToNative() {
@@ -2947,6 +2951,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     cachedPositionMs = 0;
                     seekPositionState.clear();
                 }
+                applyLiveCachePauseWait();
                 fileLoadedAtElapsedRealtimeMs = SystemClock.elapsedRealtime();
                 cacheObserverState.onFileLoaded(SystemClock.elapsedRealtime());
                 mainHandler.removeCallbacks(endFileValidationRunnable);
@@ -4724,6 +4729,37 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             cachedCacheUnderrunCount++;
         }
         cachedCacheUnderrun = underrun;
+    }
+
+    /**
+     * Live only: cap this file's cache-pause wait so an underrun resumes
+     * after ~1s of cache instead of the full VOD rebuffer watermark.
+     * File-local, so the next (VOD) load keeps the configured wait; VOD and
+     * config-priority (mpv.conf owns the option) are left untouched.
+     * cache-pause-initial is already "no", so live startup never waits.
+     */
+    private void applyLiveCachePauseWait() {
+        if (!config.performanceOptionsPriority() || discNavigationActive) return;
+        int waitMs = MpvStartupBufferPolicy.cachePauseWaitMs(true, config.rebufferMs());
+        if (waitMs >= config.rebufferMs()) return;
+        PlaybackResourceClassifier.Classification classification = getResourceClassification();
+        PlaybackAutoContext.StreamKind streamKind = classification == null
+                ? PlaybackAutoContext.StreamKind.UNKNOWN : classification.streamKind();
+        boolean classifiedLive = streamKind == PlaybackAutoContext.StreamKind.LIVE
+                || streamKind == PlaybackAutoContext.StreamKind.LOW_LATENCY_LIVE;
+        boolean classifiedVod = streamKind == PlaybackAutoContext.StreamKind.VOD;
+        // Property-change delivery may follow FILE_LOADED, so read duration
+        // synchronously when the cached value is not known yet.
+        double durationSeconds = doubleProperty("duration", Double.NaN);
+        long durationMs = cachedDurationMs > 0 ? cachedDurationMs
+                : durationSeconds > 0 ? Math.round(durationSeconds * SECONDS_TO_MS) : C.TIME_UNSET;
+        if (!MpvStartupBufferPolicy.isLiveForCachePause(classifiedLive, classifiedVod, durationMs)) return;
+        safeSetPropertyString("file-local-options/cache-pause-wait",
+                String.format(Locale.US, "%.3f", waitMs / SECONDS_TO_MS));
+        PlaybackTrace.log("mpv", playbackTraceId,
+                "live cache-pause-wait capped configuredMs=%d appliedMs=%d streamKind=%s durationMs=%d effective=%s",
+                config.rebufferMs(), waitMs, streamKind, durationMs,
+                stringProperty("cache-pause-wait", "?"));
     }
 
     private void applyCacheTimePolicy() {

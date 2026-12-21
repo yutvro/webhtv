@@ -343,7 +343,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
             DataSource.Factory trackedDataSource = new PlaybackBytePositionDataSource.Factory(cacheDataSource);
             DataSource.Factory prioritized = new PriorityTaskDataSource.Factory(trackedDataSource, PLAYBACK_PRIORITY_MANAGER, C.PRIORITY_PLAYBACK, false);
             // Outermost so cached playlists stay original; filtering reapplies per read.
-            dataSourceFactory = new ExoAdPlaylistDataSource.Factory(prioritized, Setting::isAdblock);
+            dataSourceFactory = new ExoAdPlaylistDataSource.Factory(prioritized, Setting::isAdblock, ExoLiveSignal::current);
         }
         return dataSourceFactory;
     }

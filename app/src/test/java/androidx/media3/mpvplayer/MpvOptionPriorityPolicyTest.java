@@ -15,6 +15,7 @@ public class MpvOptionPriorityPolicyTest {
     public void performancePriorityOverlaysOnlyExplicitlyManagedOptions() {
         Map<String, String> candidates = new LinkedHashMap<>();
         candidates.put("cache-pause-wait", "2.000");
+        candidates.put("network-timeout", "30");
         candidates.put("video-sync", "audio");
         candidates.put("android-vulkan-aimagereader-backend", "legacy");
         candidates.put("sub-font", "User Font");
@@ -22,8 +23,9 @@ public class MpvOptionPriorityPolicyTest {
 
         Map<String, String> overlay = MpvOptionPriorityPolicy.selectPerformanceOverlay(true, candidates);
 
-        assertEquals(3, overlay.size());
+        assertEquals(4, overlay.size());
         assertEquals("2.000", overlay.get("cache-pause-wait"));
+        assertEquals("30", overlay.get("network-timeout"));
         assertEquals("audio", overlay.get("video-sync"));
         assertEquals("legacy", overlay.get(
                 "android-vulkan-aimagereader-backend"));
@@ -86,6 +88,8 @@ public class MpvOptionPriorityPolicyTest {
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("hwdec"));
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("cache-pause-initial"));
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("cache-pause-wait"));
+        assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("network-timeout"));
+        assertEquals(30, MpvOptionPriorityPolicy.NETWORK_TIMEOUT_SECONDS);
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("demuxer-max-bytes"));
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("demuxer-hysteresis-secs"));
         assertTrue(MpvOptionPriorityPolicy.isPerformanceManaged("framedrop"));

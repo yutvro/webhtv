@@ -16,32 +16,66 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
- * EXO playlist interception point for ad removal. Media playlists (sniffed by
- * the {@code #EXTM3U} header, VOD only) are buffered whole, run through the
+ * EXO playlist interception point for ad removal. VOD media playlists
+ * (sniffed by the {@code #EXTM3U} header) are buffered whole, run through the
  * vendored detector plus {@link HlsAdHeuristicFilter}, and served filtered;
- * the splice points are published for the boundary seek-over. Everything
- * else — segments, master/live playlists, oversized or unparseable bodies,
- * ranged reads — is passed through byte for byte. Sits above the cache, so
- * cached playlists stay original and filtering reapplies on every read.
+ * the splice points are published for the boundary seek-over.
+ *
+ * <p>Live and master playlists are never filtered, so they must not pay the
+ * whole-body buffering on every refresh either: only the head is spooled
+ * (header tags live before the first segment) and classified there —
+ * {@code PLAYLIST-TYPE:EVENT}, low-latency tags ({@code SERVER-CONTROL} /
+ * {@code PART} / {@code PRELOAD-HINT}), a sliding {@code MEDIA-SEQUENCE > 0},
+ * or a master {@code STREAM-INF} pass the remainder through streaming as
+ * soon as they are seen. Absence of {@code EXT-X-ENDLIST} cannot be judged
+ * from the head (it sits at the tail), so an ambiguous head (typical first
+ * live load with sequence 0, or plain VOD) falls back to two memories: the
+ * session live hint ({@link ExoLiveSignal}, from manifest classification)
+ * and a known-live URI memory recorded whenever a complete playlist read
+ * turns out to have no {@code ENDLIST}. That makes every refresh after the
+ * first stream, while explicit VOD markers in the head
+ * ({@code PLAYLIST-TYPE:VOD} / {@code ENDLIST}) always win over both
+ * memories and keep VOD ad filtering intact. Everything else — segments,
+ * oversized or unparseable bodies, ranged reads — is passed through byte
+ * for byte. Sits above the cache, so cached playlists stay original and
+ * filtering reapplies on every read.
  */
 final class ExoAdPlaylistDataSource implements DataSource {
 
     private static final int MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
+    /** Head spool cap: header tags deciding live/VOD/master sit far below this. */
+    private static final int HEAD_BYTES = 64 * 1024;
     private static final byte[] HEADER = "#EXTM3U".getBytes(StandardCharsets.US_ASCII);
+    private static final long KNOWN_LIVE_TTL_MS = 30 * 60 * 1000L;
+    private static final int KNOWN_LIVE_MAX = 128;
+    private static final ConcurrentHashMap<String, Long> KNOWN_LIVE = new ConcurrentHashMap<>();
+
+    enum Head {
+        LIVE,
+        VOD,
+        MASTER,
+        AMBIGUOUS
+    }
 
     private final DataSource upstream;
     private final BooleanSupplier adblockEnabled;
+    private final Supplier<ExoLiveSignal.Kind> liveHint;
     @Nullable private byte[] buffered;
     private int bufferedOffset;
     private boolean streaming;
 
-    ExoAdPlaylistDataSource(DataSource upstream, BooleanSupplier adblockEnabled) {
+    ExoAdPlaylistDataSource(DataSource upstream, BooleanSupplier adblockEnabled,
+            Supplier<ExoLiveSignal.Kind> liveHint) {
         this.upstream = upstream;
         this.adblockEnabled = adblockEnabled;
+        this.liveHint = liveHint;
     }
 
     @Override
@@ -66,21 +100,57 @@ final class ExoAdPlaylistDataSource implements DataSource {
             streaming = true;
             return length;
         }
+        Uri uri = dataSpec == null ? null : dataSpec.uri;
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(prefix, 0, prefix.length);
         byte[] chunk = new byte[16 * 1024];
+        boolean bufferWhole = false;
         while (body.size() <= MAX_PLAYLIST_BYTES) {
             int read = upstream.read(chunk, 0, chunk.length);
             if (read == C.RESULT_END_OF_INPUT) {
                 byte[] original = body.toByteArray();
-                buffered = filterPlaylist(original, dataSpec == null ? null : dataSpec.uri);
+                rememberPlaylistKind(original, uri);
+                buffered = filterPlaylist(original, uri);
                 return buffered.length;
             }
-            if (read > 0) body.write(chunk, 0, read);
-            else break;
+            if (read <= 0) break;
+            body.write(chunk, 0, read);
+            if (bufferWhole) continue;
+            String head = new String(body.toByteArray(), StandardCharsets.UTF_8);
+            Head kind = classifyHead(head);
+            if (kind == Head.LIVE || kind == Head.MASTER) {
+                if (kind == Head.LIVE) markKnownLive(uri);
+                return passThrough(body, length);
+            }
+            if (kind == Head.VOD) {
+                bufferWhole = true;
+                continue;
+            }
+            // Ambiguous head: ENDLIST (or its absence) is at the tail, so
+            // only the session hint / known-live memory may break the tie,
+            // and only once the header is complete enough that an explicit
+            // VOD marker would already have been seen.
+            ExoLiveSignal.Kind hint = liveHint.get();
+            boolean hintLive = ExoLiveSignal.isLive(hint);
+            boolean rememberedLive = hint != ExoLiveSignal.Kind.VOD && isKnownLive(uri);
+            if ((hintLive || rememberedLive)
+                    && (headerComplete(head) || mediaHeaderSeen(head)
+                    || body.size() >= HEAD_BYTES)) {
+                markKnownLive(uri);
+                return passThrough(body, length);
+            }
+            if (headerComplete(head) || body.size() >= HEAD_BYTES) {
+                bufferWhole = true;
+            }
         }
         // Oversized: serve what was spooled, then stream the rest untouched.
         buffered = body.toByteArray();
+        streaming = true;
+        return length;
+    }
+
+    private long passThrough(ByteArrayOutputStream head, long length) {
+        buffered = head.toByteArray();
         streaming = true;
         return length;
     }
@@ -143,6 +213,107 @@ final class ExoAdPlaylistDataSource implements DataSource {
         return true;
     }
 
+    /**
+     * Classify a possibly partial playlist head. Explicit VOD markers win
+     * over live markers (a finished EVENT / low-latency VOD still gets ad
+     * filtering); a partial last line simply matches nothing yet and is
+     * re-scanned after the next chunk.
+     */
+    static Head classifyHead(String head) {
+        if (head == null || head.isEmpty()) return Head.AMBIGUOUS;
+        String upper = head.toUpperCase(Locale.US);
+        if (upper.contains("#EXT-X-ENDLIST")) return Head.VOD;
+        String playlistType = tagValue(upper, "#EXT-X-PLAYLIST-TYPE:");
+        if ("VOD".equals(playlistType)) return Head.VOD;
+        if ("EVENT".equals(playlistType)) return Head.LIVE;
+        if (upper.contains("#EXT-X-STREAM-INF")
+                || upper.contains("#EXT-X-I-FRAME-STREAM-INF")) {
+            return Head.MASTER;
+        }
+        if (upper.contains("#EXT-X-SERVER-CONTROL")
+                || upper.contains("#EXT-X-PART-INF")
+                || upper.contains("#EXT-X-PART:")
+                || upper.contains("#EXT-X-PRELOAD-HINT")) {
+            return Head.LIVE;
+        }
+        String sequence = tagValue(upper, "#EXT-X-MEDIA-SEQUENCE:");
+        if (sequence != null) {
+            try {
+                if (Long.parseLong(sequence) > 0) return Head.LIVE;
+            } catch (NumberFormatException ignored) {
+                // Partial line at the chunk boundary; rescan next chunk.
+            }
+        }
+        return Head.AMBIGUOUS;
+    }
+
+    /** Header tags precede the first segment, so EXTINF ends the header. */
+    static boolean headerComplete(String head) {
+        return head != null && head.toUpperCase(Locale.US).contains("#EXTINF");
+    }
+
+    static boolean mediaHeaderSeen(String head) {
+        if (head == null) return false;
+        String upper = head.toUpperCase(Locale.US);
+        return upper.contains("#EXT-X-TARGETDURATION")
+                || upper.contains("#EXT-X-MEDIA-SEQUENCE");
+    }
+
+    @Nullable
+    private static String tagValue(String upperHead, String tag) {
+        int start = upperHead.indexOf(tag);
+        if (start < 0) return null;
+        int valueStart = start + tag.length();
+        int end = valueStart;
+        while (end < upperHead.length()) {
+            char c = upperHead.charAt(end);
+            if (c == '\n' || c == '\r') break;
+            end++;
+        }
+        if (end == upperHead.length()) return null;
+        return upperHead.substring(valueStart, end).trim();
+    }
+
+    private static void rememberPlaylistKind(byte[] original, @Nullable Uri uri) {
+        if (uri == null) return;
+        String text = new String(original, StandardCharsets.UTF_8);
+        String upper = text.toUpperCase(Locale.US);
+        if (upper.contains("#EXT-X-ENDLIST")) {
+            KNOWN_LIVE.remove(uri.toString());
+        } else if ((upper.contains("#EXTINF") || upper.contains("#EXT-X-TARGETDURATION"))
+                && !upper.contains("#EXT-X-STREAM-INF")) {
+            markKnownLive(uri);
+        }
+    }
+
+    static void markKnownLive(@Nullable Uri uri) {
+        if (uri == null) return;
+        long now = System.currentTimeMillis();
+        KNOWN_LIVE.put(uri.toString(), now);
+        if (KNOWN_LIVE.size() > KNOWN_LIVE_MAX) {
+            String oldest = null;
+            long oldestAt = Long.MAX_VALUE;
+            for (Map.Entry<String, Long> entry : KNOWN_LIVE.entrySet()) {
+                if (entry.getValue() < oldestAt) {
+                    oldestAt = entry.getValue();
+                    oldest = entry.getKey();
+                }
+            }
+            if (oldest != null) KNOWN_LIVE.remove(oldest);
+        }
+    }
+
+    static boolean isKnownLive(@Nullable Uri uri) {
+        if (uri == null) return false;
+        Long markedAt = KNOWN_LIVE.get(uri.toString());
+        if (markedAt == null) return false;
+        if (System.currentTimeMillis() - markedAt > KNOWN_LIVE_TTL_MS) {
+            KNOWN_LIVE.remove(uri.toString(), markedAt);
+            return false;
+        }
+        return true;
+    }
+
     private static byte[] filterPlaylist(byte[] original, @Nullable Uri uri) {
         try {
             String text = new String(original, StandardCharsets.UTF_8);
@@ -173,15 +344,19 @@ final class ExoAdPlaylistDataSource implements DataSource {
     static final class Factory implements DataSource.Factory {
         private final DataSource.Factory upstreamFactory;
         private final BooleanSupplier adblockEnabled;
+        private final Supplier<ExoLiveSignal.Kind> liveHint;
 
-        Factory(DataSource.Factory upstreamFactory, BooleanSupplier adblockEnabled) {
+        Factory(DataSource.Factory upstreamFactory, BooleanSupplier adblockEnabled,
+                Supplier<ExoLiveSignal.Kind> liveHint) {
             this.upstreamFactory = upstreamFactory;
             this.adblockEnabled = adblockEnabled;
+            this.liveHint = liveHint;
         }
 
         @Override
         public DataSource createDataSource() {
-            return new ExoAdPlaylistDataSource(upstreamFactory.createDataSource(), adblockEnabled);
+            return new ExoAdPlaylistDataSource(
+                    upstreamFactory.createDataSource(), adblockEnabled, liveHint);
         }
     }
 }
