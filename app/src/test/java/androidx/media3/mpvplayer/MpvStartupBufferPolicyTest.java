@@ -50,6 +50,32 @@ public class MpvStartupBufferPolicyTest {
     }
 
     @Test
+    public void liveForwardCacheIsCappedAndNeverRaised() {
+        assertEquals(6, MpvStartupBufferPolicy.cacheSeconds(true, 20));
+        assertEquals(3, MpvStartupBufferPolicy.cacheSeconds(true, 3));
+        assertEquals(20, MpvStartupBufferPolicy.cacheSeconds(false, 20));
+        assertEquals(2, MpvStartupBufferPolicy.readaheadSeconds(true, 10));
+        assertEquals(1, MpvStartupBufferPolicy.readaheadSeconds(true, 1));
+        assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(false, 10));
+    }
+
+    @Test
+    public void liveMediaPlaylistDetection() {
+        assertTrue(MpvStartupBufferPolicy.isLiveMediaPlaylist(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:6,\na.ts\n"));
+        assertTrue(MpvStartupBufferPolicy.isLiveMediaPlaylist(
+                "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:6,\na.ts\n"));
+        assertFalse(MpvStartupBufferPolicy.isLiveMediaPlaylist(
+                "#EXTM3U\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n"));
+        assertFalse(MpvStartupBufferPolicy.isLiveMediaPlaylist(
+                "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6,\na.ts\n"));
+        // Master playlist: no segments, variant playlists stay proxied.
+        assertFalse(MpvStartupBufferPolicy.isLiveMediaPlaylist(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvariant.m3u8\n"));
+        assertFalse(MpvStartupBufferPolicy.isLiveMediaPlaylist(null));
+    }
+
+    @Test
     public void unknownDurationIsLiveAndKnownDurationIsVod() {
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, -1));
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, 0));

@@ -148,6 +148,14 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private static final String CONCAT_DURATION_SEPARATOR = "|||";
     private static final String CONCAT_DURATION_SEPARATOR_REGEX = "\\|\\|\\|";
     private static final String HLS_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=hls,demuxer-lavf-probesize=10485760,demuxer-lavf-analyzeduration=5";
+    // Known-live HLS: small probe so startup does not read megabytes past the
+    // live edge, and a forward cache of a couple of segments instead of the
+    // VOD cache-secs (20s) the edge can never supply. File-local via loadfile
+    // options, so the next VOD load keeps the configured values.
+    private static final String LIVE_HLS_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=hls,demuxer-lavf-probesize=1048576,demuxer-lavf-analyzeduration=2"
+            + ",cache-secs=" + MpvStartupBufferPolicy.LIVE_CACHE_SECONDS_MAX
+            + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
+            + ",cache-pause-initial=no,cache-pause-wait=1";
     private static final String DASH_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=dash,demuxer-lavf-probesize=10485760,demuxer-lavf-analyzeduration=5";
     private static final int RECENT_LOG_LIMIT = 32;
     private static final Object NATIVE_CONTEXT_LOCK = new Object();
@@ -338,6 +346,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private boolean idleActive;
     private boolean currentLikelyHls;
     private boolean currentLikelyDash;
+    private boolean currentKnownLive;
     private boolean preloadCacheOverlayApplied;
     private boolean sawNoAvData;
     private boolean sawInvalidData;
@@ -620,6 +629,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         closeIsoSession();
         currentLikelyHls = false;
         currentLikelyDash = false;
+        currentKnownLive = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
         recentLogs.clear();
@@ -1949,9 +1959,21 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 currentLikelyHls = isLikelyHls(mediaItem, currentPlayableUri);
                 currentLikelyDash = isLikelyDash(mediaItem, currentPlayableUri);
             }
+            PlaybackAutoContext.StreamKind requestStreamKind = resourceClassification == null
+                    ? PlaybackAutoContext.StreamKind.UNKNOWN : resourceClassification.streamKind();
+            currentKnownLive = (mediaItem != null
+                    && mediaItem.liveConfiguration != MediaItem.LiveConfiguration.UNSET)
+                    || requestStreamKind == PlaybackAutoContext.StreamKind.LIVE
+                    || requestStreamKind == PlaybackAutoContext.StreamKind.LOW_LATENCY_LIVE;
             applyPreloadDiskCacheMode();
             applyCacheTimePolicy();
-            if (currentIsoUri == null && shouldProxyHls(currentPlayableUri, currentLikelyHls)) {
+            // Known live before load: skip the HLS proxy entirely and let the
+            // demuxer fetch playlist + segments directly, like EXO. The proxy
+            // hop stalls expiring live segments (first frame, then timeout).
+            // First-time live (unknown here) still enters the proxy, which
+            // rewrites live segment URLs direct once it reads the playlist.
+            if (currentIsoUri == null && !currentKnownLive
+                    && shouldProxyHls(currentPlayableUri, currentLikelyHls)) {
                 String originalUri = currentPlayableUri;
                 currentPlayableUri = hlsProxy.proxy(
                         originalUri, headers,
@@ -4138,7 +4160,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         }
         if (currentLikelyHls) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
-                    appendLoadOption(HLS_LOAD_OPTIONS, startOption)});
+                    appendLoadOption(currentKnownLive ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption)});
         } else if (currentLikelyDash) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(DASH_LOAD_OPTIONS, startOption)});
@@ -4741,7 +4763,6 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private void applyLiveCachePauseWait() {
         if (!config.performanceOptionsPriority() || discNavigationActive) return;
         int waitMs = MpvStartupBufferPolicy.cachePauseWaitMs(true, config.rebufferMs());
-        if (waitMs >= config.rebufferMs()) return;
         PlaybackResourceClassifier.Classification classification = getResourceClassification();
         PlaybackAutoContext.StreamKind streamKind = classification == null
                 ? PlaybackAutoContext.StreamKind.UNKNOWN : classification.streamKind();
@@ -4754,12 +4775,29 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         long durationMs = cachedDurationMs > 0 ? cachedDurationMs
                 : durationSeconds > 0 ? Math.round(durationSeconds * SECONDS_TO_MS) : C.TIME_UNSET;
         if (!MpvStartupBufferPolicy.isLiveForCachePause(classifiedLive, classifiedVod, durationMs)) return;
-        safeSetPropertyString("file-local-options/cache-pause-wait",
-                String.format(Locale.US, "%.3f", waitMs / SECONDS_TO_MS));
+        // Covers first-time live discovered only after FILE_LOADED (the
+        // known-live loadfile options already cap these). File-local and
+        // lower-only, so VOD/config values are never raised.
+        if (waitMs < config.rebufferMs()) {
+            safeSetPropertyString("file-local-options/cache-pause-wait",
+                    String.format(Locale.US, "%.3f", waitMs / SECONDS_TO_MS));
+        }
+        int cacheSeconds = MpvStartupBufferPolicy.cacheSeconds(true, config.cacheSeconds());
+        if (cacheSeconds < config.cacheSeconds()) {
+            safeSetPropertyString("file-local-options/cache-secs",
+                    String.valueOf(cacheSeconds));
+        }
+        int readaheadSeconds = MpvStartupBufferPolicy.readaheadSeconds(
+                true, config.demuxerReadaheadSeconds());
+        if (readaheadSeconds < config.demuxerReadaheadSeconds()) {
+            safeSetPropertyString("file-local-options/demuxer-readahead-secs",
+                    String.valueOf(readaheadSeconds));
+        }
         PlaybackTrace.log("mpv", playbackTraceId,
-                "live cache-pause-wait capped configuredMs=%d appliedMs=%d streamKind=%s durationMs=%d effective=%s",
-                config.rebufferMs(), waitMs, streamKind, durationMs,
-                stringProperty("cache-pause-wait", "?"));
+                "live buffer capped waitMs=%d cacheSecs=%d readaheadSecs=%d streamKind=%s durationMs=%d effectiveWait=%s effectiveCacheSecs=%s",
+                waitMs, cacheSeconds, readaheadSeconds, streamKind, durationMs,
+                stringProperty("cache-pause-wait", "?"),
+                stringProperty("cache-secs", "?"));
     }
 
     private void applyCacheTimePolicy() {

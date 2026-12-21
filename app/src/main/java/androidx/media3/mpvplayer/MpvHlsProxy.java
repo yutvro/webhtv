@@ -893,8 +893,29 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     private String rewritePlaylist(String playlistUrl, String text, int session, @Nullable HlsPlaylistRewriter.Variant inheritedVariant) {
+        // Live (MPV only): hand the demuxer the upstream segment/key/map URLs
+        // directly instead of proxy items. Live segments expire within a
+        // couple of playlist refreshes, and the extra NanoHTTPD + OkHttp hop
+        // (plus write-through cache) stalls segment delivery past expiry:
+        // first frame renders, then the demuxer waits on the proxy until
+        // network-timeout. EXO works on the same source because it fetches
+        // segments directly. The playlist itself still comes through the
+        // proxy so each refresh re-classifies live vs VOD; variant playlists
+        // stay proxied so the nested media playlist makes the call. VOD is
+        // untouched: adblock timeline + preload cache need proxied segments.
+        // Direct fetches carry the same UA/headers via mpv http-header-fields.
+        boolean directLiveSegments = kernel == PlayerSetting.MPV
+                && MpvStartupBufferPolicy.isLiveMediaPlaylist(text);
+        if (directLiveSegments) {
+            SpiderDebug.log(TAG, "live playlist direct segments session=%d url=%s",
+                    session, shortUrl(playlistUrl));
+        }
         HlsPlaylistRewriter.Result result = HlsPlaylistRewriter.rewrite(text, inheritedVariant, (uri, cacheable, context) -> {
             String targetUrl = resolve(playlistUrl, uri);
+            if (directLiveSegments
+                    && context.role() != HlsPlaylistRewriter.UriRole.VARIANT_PLAYLIST) {
+                return new HlsPlaylistRewriter.MappedUri(targetUrl, targetUrl);
+            }
             HlsPlaylistRewriter.Variant targetVariant = context.variant();
             String rewrittenUrl = proxyItemUrl(
                     targetUrl, session, cacheable, targetVariant,
