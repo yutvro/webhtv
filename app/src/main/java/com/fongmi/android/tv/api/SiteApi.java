@@ -18,6 +18,7 @@ import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.setting.Blacklist;
 import com.fongmi.android.tv.setting.PlayerSetting;
+import com.fongmi.android.tv.setting.PySourceSetting;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
 import com.fongmi.android.tv.web.WebHomeInlineVodStore;
@@ -110,12 +111,24 @@ public class SiteApi {
     public static Result homeContentWithFallback() throws Exception {
         Site home = VodConfig.get().getHome();
         if (isBlocked(home)) return blocked();
+        // 用户手动选的 PY 站点失败就停留报错，不自动切回豆瓣等其它站
+        if (PySourceSetting.isPySite(home)) {
+            try {
+                Result result = homeContent(home);
+                if (result.getTypes().isEmpty() && result.getList().isEmpty()) return Result.error(ResUtil.getString(R.string.setting_py_source_load_failed));
+                return result;
+            } catch (Exception e) {
+                SpiderDebug.log("home", "py site failed site=%s error=%s", home.getKey(), e.getMessage());
+                return Result.error(ResUtil.getString(R.string.setting_py_source_load_failed));
+            }
+        }
         Exception last = null;
         java.util.List<Site> candidates = new java.util.ArrayList<>();
         candidates.add(home);
         for (Site site : VodConfig.get().getSites()) {
             if (candidates.size() >= 6) break;
-            if (!site.getKey().equals(home.getKey()) && site.getType() != 4 && !(AdultFilter.isEnabled() && AdultFilter.isAdultSite(site))) candidates.add(site);
+            // 自动 fallback 不换到 PY 站，避免首页被自动换成 PY 站并持久化
+            if (!site.getKey().equals(home.getKey()) && site.getType() != 4 && !PySourceSetting.isPySite(site) && !(AdultFilter.isEnabled() && AdultFilter.isAdultSite(site))) candidates.add(site);
         }
         for (Site site : candidates) {
             try {

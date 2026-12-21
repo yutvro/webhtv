@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Comparator;
 
 /**
  * PY 源导入：把用户导入的 .py 脚本（链接或本地文件）作为真 Site 注入站点列表。
@@ -46,8 +47,12 @@ public class PySourceSetting {
         }
     }
 
+    public static boolean isPySite(Site site) {
+        return site != null && site.getKey() != null && site.getKey().startsWith(PREFIX);
+    }
+
     public static int count() {
-        return load().getItems().size();
+        return (int) load().getItems().stream().filter(Item::isEnabled).count();
     }
 
     /** 注入到站点列表尾部；同 key 先移除，避免配置里已有同名站点时重复。 */
@@ -80,6 +85,7 @@ public class PySourceSetting {
         item.setUrl(value);
         item.setName(resolveName(name, defaultNameFromUrl(value)));
         item.setExt(ext);
+        item.setEnabled(true);
         registry.getItems().add(item);
         save(registry);
         return false;
@@ -100,6 +106,8 @@ public class PySourceSetting {
             throw new IllegalStateException(App.get().getString(R.string.setting_py_source_save_failed));
         }
         item.setFile(fileName);
+        item.setSource(source.getAbsolutePath());
+        item.setEnabled(true);
         item.setName(resolveName(name, stripPyExtension(source.getName())));
         item.setExt(ext);
         Registry registry = load();
@@ -139,6 +147,180 @@ public class PySourceSetting {
         registry.getItems().remove(item);
         save(registry);
         if (!item.isUrl()) deleteFiles(item.getId());
+    }
+
+
+    /** 脚本管理默认本地目录：Download/影视/默认本地目录 */
+    public static File defaultDir() {
+        File dir = Path.root("Download/影视/默认本地目录");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    public static List<File> scriptDirs() {
+        List<File> dirs = new ArrayList<>();
+        dirs.add(defaultDir());
+        for (String folder : load().getFolders()) {
+            File dir = new File(folder);
+            if (dir.isDirectory() && !dirs.contains(dir)) dirs.add(dir);
+        }
+        return dirs;
+    }
+
+    public static void addFolder(File folder) {
+        if (folder == null || !folder.isDirectory()) throw new IllegalArgumentException(App.get().getString(R.string.script_folder_invalid));
+        Registry registry = load();
+        String path = folder.getAbsolutePath();
+        if (!registry.getFolders().contains(path)) registry.getFolders().add(path);
+        save(registry);
+    }
+
+    /** 扫描默认目录+添加文件夹 + 已导入条目，合并成脚本卡片列表。 */
+    public static List<ScriptEntry> listScripts() {
+        Registry registry = load();
+        List<ScriptEntry> entries = new ArrayList<>();
+        Set<String> matchedSources = new HashSet<>();
+        for (File dir : scriptDirs()) {
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+            for (File file : files) {
+                if (!file.isFile()) continue;
+                String type = scriptType(file.getName());
+                if (type == null) continue;
+                Item item = null;
+                for (Item candidate : registry.getItems()) {
+                    if (file.getAbsolutePath().equals(candidate.getSource())) { item = candidate; break; }
+                }
+                if (item != null) matchedSources.add(item.getId());
+                entries.add(new ScriptEntry(file.getName(), file.getAbsolutePath(), type,
+                        item != null && item.isEnabled(), item == null ? null : item.getId()));
+            }
+        }
+        for (Item item : registry.getItems()) {
+            if (matchedSources.contains(item.getId())) continue;
+            String label = item.isUrl() ? item.getUrl() : item.getFile();
+            entries.add(new ScriptEntry(item.getName() + "[py]", label, "PY", item.isEnabled(), item.getId()));
+        }
+        return entries;
+    }
+
+    public static String scriptType(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".py")) return "PY";
+        if (lower.endsWith(".js")) return "JS";
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "HTML";
+        return null;
+    }
+
+    /** 勾选启用/停用：已导入条目改 enabled；扫描到的 .py 首次勾选即导入并启用。 */
+    public static void setScriptEnabled(ScriptEntry entry, boolean enabled) {
+        if (entry == null) return;
+        if (!"PY".equals(entry.getType())) throw new IllegalArgumentException(App.get().getString(R.string.script_type_unsupported));
+        if (entry.getItemId() != null) {
+            Registry registry = load();
+            Item item = registry.find(entry.getItemId());
+            if (item == null) return;
+            item.setEnabled(enabled);
+            save(registry);
+        } else if (enabled) {
+            importFile(new File(entry.getPath()), null, null);
+        }
+    }
+
+    /** 长按删除：已导入条目删 registry+副本；纯扫描文件删原文件（只限脚本目录内）。 */
+    public static void deleteScript(ScriptEntry entry) {
+        if (entry == null) return;
+        if (entry.getItemId() != null) { delete(entry.getItemId()); return; }
+        try {
+            File target = new File(entry.getPath()).getCanonicalFile();
+            for (File dir : scriptDirs()) {
+                String root = dir.getCanonicalPath();
+                if (target.getCanonicalPath().startsWith(root + File.separator) && target.isFile()) { target.delete(); return; }
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log("py-source", "delete script failed error=%s", e.toString());
+        }
+    }
+
+
+    /** 文件夹作为一个源整体启用：里面全部 .py 各生成站点混入列表；停用则整组停用。 */
+    public static void setFolderEnabled(File folder, boolean enabled) {
+        if (folder == null || !folder.isDirectory()) throw new IllegalArgumentException(App.get().getString(R.string.script_folder_invalid));
+        String group = folder.getAbsolutePath();
+        if (!enabled) {
+            Registry registry = load();
+            boolean changed = false;
+            for (Item item : registry.getItems()) if (group.equals(item.getGroup()) && item.isEnabled()) { item.setEnabled(false); changed = true; }
+            if (changed) save(registry);
+            return;
+        }
+        File[] files = folder.listFiles();
+        if (files == null) return;
+        Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        for (File file : files) {
+            if (!file.isFile() || !"PY".equals(scriptType(file.getName()))) continue;
+            try {
+                Item existing = null;
+                for (Item item : load().getItems()) if (file.getAbsolutePath().equals(item.getSource())) { existing = item; break; }
+                if (existing != null) {
+                    Registry registry = load();
+                    Item item = registry.find(existing.getId());
+                    if (item != null) { item.setEnabled(true); item.setGroup(group); save(registry); }
+                } else {
+                    Item item = importFile(file, null, null);
+                    Registry registry = load();
+                    Item saved = registry.find(item.getId());
+                    if (saved != null) { saved.setGroup(group); save(registry); }
+                }
+            } catch (Throwable e) {
+                // 单个脚本导入失败只跳过该文件，不中断整组其余文件
+                SpiderDebug.log("py-source", "folder import skipped file=%s error=%s", file.getAbsolutePath(), e.toString());
+            }
+        }
+    }
+
+    public static boolean isFolderEnabled(File folder) {
+        if (folder == null || !folder.isDirectory()) return false;
+        File[] files = folder.listFiles();
+        if (files == null) return false;
+        String group = folder.getAbsolutePath();
+        List<Item> items = load().getItems();
+        boolean any = false;
+        for (File file : files) {
+            if (!file.isFile() || !"PY".equals(scriptType(file.getName()))) continue;
+            any = true;
+            Item matched = null;
+            for (Item item : items) if (file.getAbsolutePath().equals(item.getSource())) { matched = item; break; }
+            // 组内全部脚本都已导入（属本组）且 enabled 才算启用，半启用不显示勾选
+            if (matched == null || !group.equals(matched.getGroup()) || !matched.isEnabled()) return false;
+        }
+        return any;
+    }
+
+    public static int folderScriptCount(File folder) {
+        if (folder == null || !folder.isDirectory()) return 0;
+        File[] files = folder.listFiles();
+        if (files == null) return 0;
+        int count = 0;
+        for (File file : files) if (file.isFile() && scriptType(file.getName()) != null) count++;
+        return count;
+    }
+
+    public static class ScriptEntry {
+        private final String name;
+        private final String path;
+        private final String type;
+        private final boolean enabled;
+        private final String itemId;
+        public ScriptEntry(String name, String path, String type, boolean enabled, String itemId) {
+            this.name = name; this.path = path; this.type = type; this.enabled = enabled; this.itemId = itemId;
+        }
+        public String getName() { return name; }
+        public String getPath() { return path; }
+        public String getType() { return type; }
+        public boolean isEnabled() { return enabled; }
+        public String getItemId() { return itemId; }
     }
 
     public static boolean isPyUrl(String url) {
@@ -228,6 +410,8 @@ public class PySourceSetting {
 
         @SerializedName("items")
         private List<Item> items;
+        @SerializedName("folders")
+        private List<String> folders;
 
         public Registry normalize() {
             if (items == null) items = new ArrayList<>();
@@ -244,6 +428,11 @@ public class PySourceSetting {
             return this;
         }
 
+        public List<String> getFolders() {
+            if (folders == null) folders = new ArrayList<>();
+            return folders;
+        }
+
         public List<Item> getItems() {
             if (items == null) items = new ArrayList<>();
             return items;
@@ -255,7 +444,7 @@ public class PySourceSetting {
         }
 
         public List<Site> sites() {
-            return getItems().stream().map(Item::site).filter(site -> !site.isEmpty()).toList();
+            return getItems().stream().filter(Item::isEnabled).map(Item::site).filter(site -> !site.isEmpty()).toList();
         }
     }
 
@@ -273,6 +462,12 @@ public class PySourceSetting {
         private String file;
         @SerializedName("ext")
         private String ext;
+        @SerializedName("enabled")
+        private Boolean enabled;
+        @SerializedName("source")
+        private String source;
+        @SerializedName("group")
+        private String group;
 
         public void normalize() {
             if (TextUtils.isEmpty(id)) id = "py_" + Math.abs(Objects.hash(getUrl(), getFile(), getName()));
@@ -344,6 +539,13 @@ public class PySourceSetting {
         public void setFile(String file) {
             this.file = file;
         }
+
+        public boolean isEnabled() { return enabled == null || enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public String getSource() { return TextUtils.isEmpty(source) ? "" : source.trim(); }
+        public void setSource(String source) { this.source = source; }
+        public String getGroup() { return TextUtils.isEmpty(group) ? "" : group.trim(); }
+        public void setGroup(String group) { this.group = group; }
 
         public String getExt() {
             return TextUtils.isEmpty(ext) ? "" : ext.trim();

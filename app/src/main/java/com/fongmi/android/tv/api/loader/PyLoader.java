@@ -32,17 +32,20 @@ public class PyLoader {
     }
 
     public Spider getSpider(String key, String api, String ext) {
-        return spiders.computeIfAbsent(key, k -> {
-            try {
-                Spider spider = loader.spider(api);
-                spider.siteKey = key;
-                spider.init(App.get(), normalizeExt(ext));
-                return spider;
-            } catch (Throwable e) {
-                e.printStackTrace();
-                return new SpiderNull();
-            }
-        });
+        Spider cached = spiders.get(key);
+        if (cached != null) return cached;
+        try {
+            Spider spider = loader.spider(api);
+            spider.siteKey = key;
+            spider.init(App.get(), normalizeExt(ext));
+            spiders.put(key, spider);
+            return spider;
+        } catch (Throwable e) {
+            // 失败不缓存，下次进入重试（网络恢复/脚本修复后可直接进）
+            e.printStackTrace();
+            com.github.catvod.crawler.SpiderDebug.log("py-loader", "load failed key=%s api=%s error=%s", key, api, e.toString());
+            return new SpiderNull();
+        }
     }
 
     private String normalizeExt(String ext) {

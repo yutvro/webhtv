@@ -63,6 +63,11 @@
                 android:title="@string/menu_push_play" />
 
             <item
+                android:id="@+id/script_manage"
+                android:icon="@drawable/ic_popup_enhance"
+                android:title="@string/script_manage" />
+
+            <item
                 android:id="@+id/enhance"
                 android:icon="@drawable/ic_popup_enhance"
                 android:title="@string/setting_enhance" />
