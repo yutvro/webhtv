@@ -1972,7 +1972,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             // hop stalls expiring live segments (first frame, then timeout).
             // First-time live (unknown here) still enters the proxy, which
             // rewrites live segment URLs direct once it reads the playlist.
-            if (currentIsoUri == null && !currentKnownLive
+            // Auth-query live stays proxied even when known live: playlist
+            // refreshes and segments must keep the OkHttp stack (custom DNS,
+            // trust-all TLS, proxy, full session headers) that EXO uses.
+            if (currentIsoUri == null
+                    && (!currentKnownLive
+                    || MpvStartupBufferPolicy.hasAuthQuery(currentPlayableUri))
                     && shouldProxyHls(currentPlayableUri, currentLikelyHls)) {
                 String originalUri = currentPlayableUri;
                 currentPlayableUri = hlsProxy.proxy(
@@ -3190,8 +3195,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 return true;
             }
         }
-        String lower = uri == null ? "" : uri.toLowerCase(Locale.US);
-        return lower.contains("m3u8");
+        return MpvStartupBufferPolicy.isHlsPath(uri);
     }
 
     private boolean isLikelyDash(MediaItem item, String uri) {

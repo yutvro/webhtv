@@ -64,6 +64,57 @@ final class MpvStartupBufferPolicy {
      * and the nested media playlist makes the live call. EVENT playlists
      * count as live (still growing, no ENDLIST yet).
      */
+    /**
+     * HLS by path extension, covering ".m3u" playlists (e.g. token live
+     * endpoints serving playlist.m3u?id=...&tk=...). The old contains("m3u8")
+     * check missed those entirely: no proxy, no HLS load options and no
+     * live cache caps, so the demuxer chased the live edge with VOD cache
+     * settings and died on network-timeout after the first frame.
+     */
+    static boolean isHlsPath(String uri) {
+        if (uri == null) return false;
+        String lower = uri.toLowerCase(java.util.Locale.US);
+        int end = lower.length();
+        int query = lower.indexOf('?');
+        int fragment = lower.indexOf('#');
+        if (query >= 0) end = Math.min(end, query);
+        if (fragment >= 0) end = Math.min(end, fragment);
+        String path = lower.substring(0, end);
+        return path.endsWith(".m3u8") || path.endsWith(".m3u")
+                || lower.contains("m3u8") || lower.contains("mpegurl");
+    }
+
+    /**
+     * Whether the URL carries an auth/token query. Such live endpoints bind
+     * playback to the signed playlist request (and often to the fetching
+     * stack: custom DNS, trust-all TLS, proxy selector, full headers).
+     * EXO plays them through OkHttp; letting ffmpeg fetch playlist refreshes
+     * and segments directly loses that stack and stalls after frame one.
+     * Auth-query live therefore stays on the OkHttp proxy pass-through
+     * (segments are streamed, never cached: write-through is VOD-only),
+     * while plain live keeps the direct-segment path.
+     */
+    static boolean hasAuthQuery(String uri) {
+        if (uri == null) return false;
+        int query = uri.indexOf('?');
+        if (query < 0 || query + 1 >= uri.length()) return false;
+        String lower = uri.substring(query + 1).toLowerCase(java.util.Locale.US);
+        for (String part : lower.split("&")) {
+            int eq = part.indexOf('=');
+            String name = eq >= 0 ? part.substring(0, eq) : part;
+            switch (name) {
+                case "id", "tk", "token", "auth", "key", "sign", "signature",
+                     "expires", "expire", "exp", "session", "sid", "wssecret",
+                     "wstime", "auth_key", "access_token" -> {
+                    if (eq >= 0 && eq + 1 < part.length()) return true;
+                }
+                default -> {
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean isLiveMediaPlaylist(String text) {
         if (text == null) return false;
         String upper = text.toUpperCase(java.util.Locale.US);

@@ -76,6 +76,25 @@ public class MpvStartupBufferPolicyTest {
     }
 
     @Test
+    public void hlsPathCoversM3uTokenPlaylists() {
+        assertTrue(MpvStartupBufferPolicy.isHlsPath("https://example.com/playlist.m3u?id=abc&tk=def"));
+        assertTrue(MpvStartupBufferPolicy.isHlsPath("https://example.com/live/index.m3u8"));
+        assertTrue(MpvStartupBufferPolicy.isHlsPath("https://example.com/live.m3u"));
+        assertFalse(MpvStartupBufferPolicy.isHlsPath("https://example.com/movie.mp4?id=abc"));
+        assertFalse(MpvStartupBufferPolicy.isHlsPath(null));
+    }
+
+    @Test
+    public void authQueryDetection() {
+        assertTrue(MpvStartupBufferPolicy.hasAuthQuery("https://example.com/playlist.m3u?id=abc&tk=def"));
+        assertTrue(MpvStartupBufferPolicy.hasAuthQuery("https://example.com/a.m3u8?token=xyz"));
+        assertFalse(MpvStartupBufferPolicy.hasAuthQuery("https://example.com/a.m3u8"));
+        assertFalse(MpvStartupBufferPolicy.hasAuthQuery("https://example.com/a.m3u8?quality=hd"));
+        assertFalse(MpvStartupBufferPolicy.hasAuthQuery("https://example.com/a.m3u8?tk="));
+        assertFalse(MpvStartupBufferPolicy.hasAuthQuery(null));
+    }
+
+    @Test
     public void unknownDurationIsLiveAndKnownDurationIsVod() {
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, -1));
         assertTrue(MpvStartupBufferPolicy.isLiveForCachePause(false, false, 0));

@@ -498,7 +498,7 @@ public final class PlaybackResourceClassifier {
         if (token.startsWith("rtmp:")) return PlaybackAutoContext.Protocol.RTMP;
         if (token.startsWith("file:") || token.startsWith("content:") || token.startsWith("asset:") || token.startsWith("data:") || token.startsWith("android.resource:")) return PlaybackAutoContext.Protocol.LOCAL;
         if (token.startsWith("http:") || token.startsWith("https:")) {
-            if (token.contains("m3u8") || token.contains("mpegurl") || token.contains("format=hls") || token.contains("type=hls")) return PlaybackAutoContext.Protocol.HLS;
+            if (token.contains("m3u8") || token.contains(".m3u?") || token.contains(".m3u#") || token.endsWith(".m3u") || token.contains("mpegurl") || token.contains("format=hls") || token.contains("type=hls")) return PlaybackAutoContext.Protocol.HLS;
             if (token.contains(".mpd") || token.contains("format=dash") || token.contains("type=mpd")) return PlaybackAutoContext.Protocol.DASH;
             if (hasProgressiveExtension(token)) return PlaybackAutoContext.Protocol.PROGRESSIVE_HTTP;
         }

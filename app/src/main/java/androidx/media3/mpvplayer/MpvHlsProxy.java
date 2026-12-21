@@ -904,7 +904,17 @@ public final class MpvHlsProxy extends NanoHTTPD {
         // stay proxied so the nested media playlist makes the call. VOD is
         // untouched: adblock timeline + preload cache need proxied segments.
         // Direct fetches carry the same UA/headers via mpv http-header-fields.
+        // Auth-query playlists keep segments on the proxy pass-through:
+        // direct ffmpeg fetches lose the OkHttp stack (custom DNS, trust-all
+        // TLS, proxy selector) and the full session headers (UA/Referer/
+        // Origin/Cookie) that EXO sends, which stalls token live sources
+        // after the first frame. Proxied live segments stream without
+        // cache write-through (that is VOD-only), so no expiry pile-up.
+        Session owner = sessions.get(session);
+        boolean authQuery = MpvStartupBufferPolicy.hasAuthQuery(playlistUrl)
+                || (owner != null && MpvStartupBufferPolicy.hasAuthQuery(owner.url));
         boolean directLiveSegments = kernel == PlayerSetting.MPV
+                && !authQuery
                 && MpvStartupBufferPolicy.isLiveMediaPlaylist(text);
         if (directLiveSegments) {
             SpiderDebug.log(TAG, "live playlist direct segments session=%d url=%s",
