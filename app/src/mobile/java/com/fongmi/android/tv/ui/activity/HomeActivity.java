@@ -38,6 +38,7 @@ import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.FragmentStateManager;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.fongmi.android.tv.ui.fragment.MiniAppFragment;
 import com.fongmi.android.tv.ui.fragment.MusicFragment;
 import com.fongmi.android.tv.ui.fragment.SettingEnhanceFragment;
 import com.fongmi.android.tv.ui.fragment.SettingDanmakuFragment;
@@ -100,6 +101,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.getRoot().addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> checkWindowShape(right - left, bottom - top));
         mBinding.navigation.setOnItemSelectedListener(this);
         mBinding.navigation.getMenu().findItem(R.id.music).setVisible(true);
+        mBinding.navigation.getMenu().findItem(R.id.mini_app).setVisible(true);
         PermissionUtil.requestFile(this, allGranted -> PermissionUtil.requestNotify(this));
         initFragment(savedInstanceState);
         initConfig();
@@ -148,6 +150,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             case 3 -> SettingEnhanceFragment.newInstance();
             case 4 -> SettingDanmakuFragment.newInstance();
             case 5 -> MusicFragment.newInstance();
+            case 6 -> MiniAppFragment.newInstance();
             default -> null;
         });
         if (savedInstanceState == null) change(0);
@@ -204,6 +207,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.navigation.getMenu().findItem(R.id.setting).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
         mBinding.navigation.getMenu().findItem(R.id.music).setVisible(true);
+        mBinding.navigation.getMenu().findItem(R.id.mini_app).setVisible(true);
         syncNavigationSelection();
     }
 
@@ -222,7 +226,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     public void change(int position) {
         if (position != 3) returnVodFromEnhance = false;
         setNavigationVisible(true);
-        if (position < 2 || position == 5) selectNavigation(position);
+        if (position < 2 || position == 5 || position == 6) selectNavigation(position);
         else changeFragment(position);
     }
 
@@ -271,19 +275,20 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         setNavigationVisible(true);
         if (item.getItemId() == R.id.setting) return changeFragment(1);
         if (item.getItemId() == R.id.music) return changeFragment(5);
+        if (item.getItemId() == R.id.mini_app) return changeFragment(6);
         if (item.getItemId() == R.id.vod) return changeFragment(0);
         if (item.getItemId() == R.id.live) return openLive();
         return false;
     }
 
     private void selectNavigation(int position) {
-        int itemId = position == 0 ? R.id.vod : position == 5 ? R.id.music : R.id.setting;
+        int itemId = position == 0 ? R.id.vod : position == 5 ? R.id.music : position == 6 ? R.id.mini_app : R.id.setting;
         if (mBinding.navigation.getSelectedItemId() == itemId) changeFragment(position);
         else mBinding.navigation.setSelectedItemId(itemId);
     }
 
     private void syncNavigationSelection() {
-        int itemId = currentPosition == 0 ? R.id.vod : currentPosition == 5 ? R.id.music : R.id.setting;
+        int itemId = currentPosition == 0 ? R.id.vod : currentPosition == 5 ? R.id.music : currentPosition == 6 ? R.id.mini_app : R.id.setting;
         if (mBinding.navigation.getSelectedItemId() == itemId) return;
         mBinding.navigation.setOnItemSelectedListener(null);
         mBinding.navigation.setSelectedItemId(itemId);
@@ -434,7 +439,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             change(0);
         } else if (mManager.isVisible(2) || mManager.isVisible(3) || mManager.isVisible(4)) {
             change(1);
-        } else if (mManager.isVisible(1)) {
+        } else if (mManager.isVisible(1) || mManager.isVisible(6)) {
             change(0);
         } else if (mManager.canBack(0)) {
             exitApp();

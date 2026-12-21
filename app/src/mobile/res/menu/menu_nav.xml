@@ -20,6 +20,12 @@
         android:visible="false" />
 
     <item
+        android:id="@+id/mini_app"
+        android:icon="@drawable/ic_nav_mini_app"
+        android:title="@string/nav_mini_app"
+        android:visible="false" />
+
+    <item
         android:id="@+id/setting"
         android:icon="@drawable/ic_nav_setting"
         android:title="@string/nav_setting"

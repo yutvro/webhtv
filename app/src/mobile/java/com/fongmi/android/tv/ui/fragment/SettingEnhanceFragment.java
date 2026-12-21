@@ -18,6 +18,7 @@ import com.fongmi.android.tv.remote.RemoteStore;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.databinding.FragmentSettingEnhanceBinding;
 import com.fongmi.android.tv.setting.CustomCspSetting;
+import com.fongmi.android.tv.setting.PySourceSetting;
 import com.fongmi.android.tv.setting.ProxySetting;
 import com.fongmi.android.tv.setting.SiteHealthStore;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
@@ -29,6 +30,7 @@ import com.fongmi.android.tv.ui.dialog.GitCloudDialog;
 import com.fongmi.android.tv.ui.dialog.LoginStateLearnDialog;
 import com.fongmi.android.tv.ui.dialog.ManagePageDialog;
 import com.fongmi.android.tv.ui.dialog.OneKeySyncDialog;
+import com.fongmi.android.tv.ui.dialog.PySourceDialog;
 import com.fongmi.android.tv.ui.dialog.RemoteTrustDialog;
 import com.fongmi.android.tv.ui.dialog.ShellProxyDialog;
 import com.fongmi.android.tv.ui.dialog.SiteHealthDialog;
@@ -101,6 +103,11 @@ public class SettingEnhanceFragment extends BaseFragment {
             if (granted) CustomCspDialog.show(this, this::setText);
             else Notify.show(R.string.setting_custom_csp_permission_required);
         }));
+        mBinding.pySource.setOnClickListener(view -> PermissionUtil.requestFile(this, granted -> {
+            if (!isAdded() || isStateSaved() || getActivity() == null) return;
+            if (granted) PySourceDialog.show(this, this::setText);
+            else Notify.show(R.string.setting_py_source_permission_required);
+        }));
         mBinding.loginState.setOnClickListener(view -> LoginStateLearnDialog.show(this, this::setText));
         mBinding.oneKeySync.setOnClickListener(v -> OneKeySyncDialog.create().show(requireActivity()));
     }
@@ -109,6 +116,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         ViewGroup parent = (ViewGroup) mBinding.customCsp.getParent();
         View[] order = {
                 mBinding.customCsp,
+                mBinding.pySource,
                 mBinding.webHomeExtension,
                 mBinding.gitCloud,
                 mBinding.remoteTrust,
@@ -147,6 +155,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         safeSet("gitCloud", mBinding.gitCloudText, () -> getString(R.string.git_cloud_account_count, GitCloudAccountStore.list().size()));
         setShellProxyText();
         setCustomCspText();
+        safeSet("pySource", mBinding.pySourceText, () -> getString(R.string.setting_py_source_count, PySourceSetting.count()));
         safeSet("loginState", mBinding.loginStateText, () -> {
             int learned = LoginStateSync.learnedCount();
             int pending = LoginStateSync.pendingPaths().size();
