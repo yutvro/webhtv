@@ -80,6 +80,11 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         notifyDataSetChanged();
     }
 
+    /** 源切换后重读当前源站点列表。 */
+    public void reloadSource() {
+        reload();
+    }
+
     private void reload() {
         mAllItems.clear();
         addAll();

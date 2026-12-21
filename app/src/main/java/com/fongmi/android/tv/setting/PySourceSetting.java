@@ -9,6 +9,7 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Style;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Prefers;
 import com.google.gson.annotations.SerializedName;
 
 import java.io.File;
@@ -23,7 +24,8 @@ import java.util.Set;
 import java.util.Comparator;
 
 /**
- * PY 源导入：把用户导入的 .py 脚本（链接或本地文件）作为真 Site 注入站点列表。
+ * PY 源导入：启用的 .py 脚本组成独立的「脚本源」，不混入当前配置源的站点列表；
+ * 在站点弹窗顶部切换 配置源/脚本源，脚本源内是它自己的站点。
  * 站点 type=3 且 api 含 .py，BaseLoader 据此走 PyLoader/Chaquopy；
  * 搜索/收藏/黑名单/下载/成人过滤全部走普通站点路径，不做旁路。
  * 持久化在外部存储 TV/PySource/registry.json，本地脚本复制到 TV/PySource/<id>/ 下。
@@ -55,13 +57,18 @@ public class PySourceSetting {
         return (int) load().getItems().stream().filter(Item::isEnabled).count();
     }
 
-    /** 注入到站点列表尾部；同 key 先移除，避免配置里已有同名站点时重复。 */
-    public static void inject(List<Site> sites) {
-        if (sites == null) return;
-        List<Site> items = load().sites();
-        if (items.isEmpty()) return;
-        for (Site site : items) sites.remove(site);
-        sites.addAll(items);
+    /** 脚本源的站点（仅已启用），与配置源站点分开存放、单独切换。 */
+    public static List<Site> sites() {
+        return load().sites();
+    }
+
+    /** 当前是否在脚本源（持久化，重启保留；无启用脚本时 VodConfig 自动回配置源）。 */
+    public static boolean isSourceActive() {
+        return Prefers.getBoolean("py_source_active", false);
+    }
+
+    public static void setSourceActive(boolean active) {
+        Prefers.put("py_source_active", active);
     }
 
     /**

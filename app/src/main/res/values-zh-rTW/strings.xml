@@ -583,6 +583,8 @@
     <string name="setting_py_source_save_failed">PY源儲存失敗</string>
     <string name="setting_py_source_permission_required">匯入 PY 源需要檔案存取權限</string>
     <string name="setting_py_source_load_failed">PY站點載入失敗，請檢查腳本或網路後重試</string>
+    <string name="config_source">配置源</string>
+    <string name="script_source">腳本源</string>
     <string name="script_manage">腳本管理</string>
     <string name="script_default_dir">預設本地目錄</string>
     <string name="script_add_folder">+ 新增資料夾</string>

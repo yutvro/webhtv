@@ -70,6 +70,10 @@ public class BaseLoader {
         return new SpiderNull();
     }
 
+    public String getPyError(String key) {
+        return pyLoader.getLastError(key);
+    }
+
     public void setRecent(String key, String api, String jar) {
         if (isJs(api)) jsLoader.setRecent(key);
         else if (isPy(api)) pyLoader.setRecent(key);

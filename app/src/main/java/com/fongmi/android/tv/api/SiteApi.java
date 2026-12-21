@@ -8,6 +8,8 @@ import androidx.collection.ArrayMap;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.api.loader.BaseLoader;
+import com.fongmi.android.tv.api.loader.PyLoader;
 import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Filter;
 import com.fongmi.android.tv.bean.Result;
@@ -23,6 +25,7 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
 import com.fongmi.android.tv.web.WebHomeInlineVodStore;
 import com.github.catvod.crawler.Spider;
+import com.github.catvod.crawler.SpiderNull;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Prefers;
@@ -60,6 +63,18 @@ public class SiteApi {
 
     private static Result blocked() {
         return Result.error(ResUtil.getString(R.string.adult_blocked));
+    }
+
+
+    /** PY 站蜘蛛没加载出来时拼具体原因（Chaquopy/init/文件），UI 直接显示，不要空白。 */
+    private static String pyError(Site site) {
+        if (!PySourceSetting.isPySite(site)) return "";
+        String detail = BaseLoader.get().getPyError(site.getKey());
+        return ResUtil.getString(R.string.setting_py_source_load_failed) + (detail.isEmpty() ? "" : "\n" + detail);
+    }
+
+    private static boolean pyFailed(Site site, Spider spider) {
+        return PySourceSetting.isPySite(site) && spider instanceof SpiderNull;
     }
 
     private static boolean isSpider(@NonNull Site site) {
@@ -115,11 +130,11 @@ public class SiteApi {
         if (PySourceSetting.isPySite(home)) {
             try {
                 Result result = homeContent(home);
-                if (result.getTypes().isEmpty() && result.getList().isEmpty()) return Result.error(ResUtil.getString(R.string.setting_py_source_load_failed));
+                if (result.getTypes().isEmpty() && result.getList().isEmpty()) return Result.error(pyError(home));
                 return result;
             } catch (Exception e) {
                 SpiderDebug.log("home", "py site failed site=%s error=%s", home.getKey(), e.getMessage());
-                return Result.error(ResUtil.getString(R.string.setting_py_source_load_failed));
+                return Result.error(pyError(home) + "\n" + PyLoader.detail(e));
             }
         }
         Exception last = null;
@@ -153,7 +168,9 @@ public class SiteApi {
         Site site = VodConfig.get().getSite(key);
         if (isBlocked(site)) return blocked();
         if (isSpider(site)) {
-            String categoryContent = site.recent().spider().categoryContent(tid, page, filter, extend);
+            Spider spider = site.recent().spider();
+            if (pyFailed(site, spider)) return Result.error(pyError(site));
+            String categoryContent = spider.categoryContent(tid, page, filter, extend);
             SpiderDebug.log("category", categoryContent);
             return Blacklist.filter(AdultFilter.filter(Result.fromJson(categoryContent), site), site.getKey());
         } else {
@@ -192,7 +209,9 @@ public class SiteApi {
             Source.get().parse(vod.setFlags());
             return Result.vod(vod);
         } else if (isSpider(site)) {
-            String detailContent = site.recent().spider().detailContent(Arrays.asList(id));
+            Spider spider = site.recent().spider();
+            if (pyFailed(site, spider)) return Result.error(pyError(site));
+            String detailContent = spider.detailContent(Arrays.asList(id));
             SpiderDebug.log("detail", detailContent);
             Result result = Result.fromJson(detailContent);
             if (Blacklist.isBlocked(key, result.getVod().getId(), result.getVod().getName())) return Result.error(Blacklist.MSG);
@@ -223,7 +242,9 @@ public class SiteApi {
         if (WebHomeInlineVodStore.KEY.equals(key)) return WebHomeInlineVodStore.player(flag, id);
         Site site = VodConfig.get().getSite(key);
         if (site.getType() == 3) {
-            String playerContent = site.recent().spider().playerContent(flag, id, VodConfig.get().getFlags());
+            Spider spider = site.recent().spider();
+            if (pyFailed(site, spider)) throw new IOException(pyError(site));
+            String playerContent = spider.playerContent(flag, id, VodConfig.get().getFlags());
             SpiderDebug.log("player", playerContent);
             Result result = Result.fromJson(playerContent);
             if (result.getFlag().isEmpty()) result.setFlag(flag);
@@ -269,7 +290,9 @@ public class SiteApi {
         if (isBlocked(site)) return blocked();
         boolean hasPage = !page.equals("1");
         if (isSpider(site)) {
-            String searchContent = hasPage ? site.spider().searchContent(keyword, quick, page) : site.spider().searchContent(keyword, quick);
+            Spider spider = site.spider();
+            if (pyFailed(site, spider)) return Result.error(pyError(site));
+            String searchContent = hasPage ? spider.searchContent(keyword, quick, page) : spider.searchContent(keyword, quick);
             SpiderDebug.log("search", searchContent);
             Result result = Blacklist.filter(AdultFilter.filter(Result.fromJson(searchContent), site), site.getKey());
             for (Vod vod : result.getList()) vod.setSite(site);

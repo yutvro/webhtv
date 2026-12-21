@@ -585,6 +585,8 @@
     <string name="setting_py_source_save_failed">Failed to save PY source</string>
     <string name="setting_py_source_permission_required">File access permission is required to import PY sources</string>
     <string name="setting_py_source_load_failed">PY site failed to load, check the script or network and retry</string>
+    <string name="config_source">Config source</string>
+    <string name="script_source">Script source</string>
     <string name="script_manage">Script manager</string>
     <string name="script_default_dir">Default local folder</string>
     <string name="script_add_folder">+ Add folder</string>

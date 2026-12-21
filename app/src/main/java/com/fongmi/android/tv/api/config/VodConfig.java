@@ -41,6 +41,8 @@ public class VodConfig extends BaseConfig {
     private List<Doh> doh;
     private List<Rule> rules;
     private List<Site> sites;
+    private List<Site> pySites;
+    private boolean scriptSource;
     private List<String> ads;
     private List<String> flags;
     private List<Parse> parses;
@@ -89,6 +91,7 @@ public class VodConfig extends BaseConfig {
         wall = null;
         parse = null;
         sites = null;
+        pySites = null;
         flags = null;
         rules = null;
         parses = null;
@@ -122,7 +125,7 @@ public class VodConfig extends BaseConfig {
 
     @Override
     protected boolean isLoaded() {
-        return !getSites().isEmpty();
+        return !getConfigSites().isEmpty() || !getPySites().isEmpty();
     }
 
     @Override
@@ -202,10 +205,16 @@ public class VodConfig extends BaseConfig {
             if (site.getExt().startsWith("./") || site.getExt().startsWith("../")) site.setExt(UrlUtil.resolve(config.getUrl(), site.getExt()));
         });
         Map<String, Site> items = Site.findAll().stream().collect(Collectors.toMap(Site::getKey, Function.identity()));
-        getSites().forEach(site -> site.sync(items.get(site.getKey())));
-        CustomCspSetting.Result custom = CustomCspSetting.inject(getSites());
-        PySourceSetting.inject(getSites());
-        Site home = !custom.home().isEmpty() ? custom.home() : getSites().stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(getSites().isEmpty() ? new Site() : getSites().get(0));
+        getConfigSites().forEach(site -> site.sync(items.get(site.getKey())));
+        CustomCspSetting.Result custom = CustomCspSetting.inject(getConfigSites());
+        // 脚本源独立存放，不混入配置源站点列表；当前源由持久化开关决定，
+        // 旧版把 PY 站设为首页的也自动进脚本源。无启用脚本时回配置源。
+        pySites = PySourceSetting.sites();
+        pySites.forEach(site -> site.sync(items.get(site.getKey())));
+        scriptSource = !pySites.isEmpty() && (PySourceSetting.isSourceActive() || pySites.stream().anyMatch(item -> item.getKey().equals(config.getHome())));
+        List<Site> active = getSites();
+        Site home = scriptSource ? active.stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(active.get(0))
+                : !custom.home().isEmpty() ? custom.home() : active.stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(active.isEmpty() ? new Site() : active.get(0));
         setHome(config, home, false);
     }
 
@@ -226,8 +235,32 @@ public class VodConfig extends BaseConfig {
         setParse(config, getParses().isEmpty() ? new Parse() : getParses().stream().filter(item -> item.getName().equals(config.getParse())).findFirst().orElse(getParses().get(0)), false);
     }
 
+    /** 当前源的站点：脚本源激活时只返脚本站点，否则只返配置源站点，两边不混。 */
     public List<Site> getSites() {
+        return scriptSource && !getPySites().isEmpty() ? getPySites() : getConfigSites();
+    }
+
+    public List<Site> getConfigSites() {
         return sites == null ? Collections.emptyList() : sites;
+    }
+
+    public List<Site> getPySites() {
+        return pySites == null ? Collections.emptyList() : pySites;
+    }
+
+    public boolean isScriptSource() {
+        return scriptSource && !getPySites().isEmpty();
+    }
+
+    /** 切换 配置源/脚本源：首页切到目标源的第一个站（或该源上次的站），持久化并刷新首页。 */
+    public void setScriptSource(boolean active) {
+        if (active && getPySites().isEmpty()) return;
+        if (scriptSource == active) return;
+        scriptSource = active;
+        PySourceSetting.setSourceActive(active);
+        List<Site> target = getSites();
+        if (!target.isEmpty()) setHome(getConfig(), target.stream().filter(Site::isSelected).findFirst().orElse(target.get(0)), true);
+        RefreshEvent.home();
     }
 
     private void setSites(List<Site> sites) {
@@ -310,6 +343,12 @@ public class VodConfig extends BaseConfig {
     }
 
     public void setHome(Site site) {
+        // 选了哪个源的站就激活哪个源，保证首页与站点列表始终同一源
+        boolean py = PySourceSetting.isPySite(site);
+        if (py != scriptSource && (!py || !getPySites().isEmpty())) {
+            scriptSource = py;
+            PySourceSetting.setSourceActive(py);
+        }
         setHome(getConfig(), site, true);
         RefreshEvent.home();
     }
@@ -323,7 +362,9 @@ public class VodConfig extends BaseConfig {
     }
 
     public Site getSite(String key) {
-        return getSites().stream().filter(item -> item.getKey().equals(key)).findFirst().orElse(new Site());
+        // 详情/播放/历史按 key 查找跨两源都能解析；列表与搜索只看当前源（getSites）
+        return getConfigSites().stream().filter(item -> item.getKey().equals(key)).findFirst()
+                .orElseGet(() -> getPySites().stream().filter(item -> item.getKey().equals(key)).findFirst().orElse(new Site()));
     }
 
     private void setParse(Config config, Parse parse, boolean save) {
@@ -339,7 +380,8 @@ public class VodConfig extends BaseConfig {
         home.setSelected(true);
         config.setHome(home.getKey());
         if (save) config.save();
-        getSites().forEach(item -> item.setSelected(home));
+        getConfigSites().forEach(item -> item.setSelected(home));
+        getPySites().forEach(item -> item.setSelected(home));
     }
 
     private static class Loader {

@@ -37,8 +37,8 @@ import java.util.List;
 
 /**
  * 脚本管理（手机版，仿 OK影视）：默认本地目录扫描、添加文件夹、+URL、导入；
- * 勾选=启用。文件夹作为一个源整体启用，里面全部 .py 站点混入站点列表；
- * 单个脚本启用后作为源接入。JS/HTML 只列出，暂不支持启用。
+ * 勾选=启用。启用的脚本组成独立的「脚本源」，不混入配置源站点列表；
+ * 在站点弹窗顶部切换 配置源/脚本源 进入。文件夹整组启用/停用。JS/HTML 只列出，暂不支持启用。
  */
 public class ScriptManageDialog extends DialogFragment {
 

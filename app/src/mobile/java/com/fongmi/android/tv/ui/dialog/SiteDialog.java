@@ -172,7 +172,8 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private void setGroupView() {
-        if (groups.isEmpty()) {
+        boolean hasPy = !VodConfig.get().getPySites().isEmpty();
+        if (groups.isEmpty() && !hasPy) {
             selectedGroup = "";
             binding.groupScroll.setVisibility(View.GONE);
             return;
@@ -180,8 +181,31 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (!TextUtils.isEmpty(selectedGroup) && !groups.contains(selectedGroup)) selectedGroup = "";
         binding.groupScroll.setVisibility(View.VISIBLE);
         binding.groupList.removeAllViews();
+        // 源切换：配置源 / 脚本源 分开，脚本源里只有启用的 PY 站点，不混在配置源里
+        if (hasPy) {
+            binding.groupList.addView(getSourceView(false));
+            binding.groupList.addView(getSourceView(true));
+        }
         for (String group : groups) binding.groupList.addView(getGroupView(group));
         updateGroupView();
+    }
+
+    private MaterialButton getSourceView(boolean script) {
+        String label = script ? getString(R.string.script_source) + "（" + VodConfig.get().getPySites().size() + "）" : getString(R.string.config_source);
+        MaterialButton button = getGroupView(label);
+        button.setSelected(VodConfig.get().isScriptSource() == script);
+        button.setAlpha(VodConfig.get().isScriptSource() == script ? 1.0f : 0.5f);
+        button.setOnClickListener(v -> {
+            if (VodConfig.get().isScriptSource() == script) return;
+            VodConfig.get().setScriptSource(script);
+            selectedGroup = "";
+            adapter.reloadSource();
+            groups = getGroups();
+            setGroupView();
+            filter();
+            binding.recycler.scrollToPosition(0);
+        });
+        return button;
     }
 
     private MaterialButton getGroupView(String group) {
@@ -215,7 +239,8 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private void updateGroupView() {
-        for (int i = 0; i < binding.groupList.getChildCount(); i++) {
+        int start = VodConfig.get().getPySites().isEmpty() ? 0 : 2;
+        for (int i = start; i < binding.groupList.getChildCount(); i++) {
             View view = binding.groupList.getChildAt(i);
             boolean selected = ((MaterialButton) view).getText().toString().equals(selectedGroup);
             view.setSelected(selected);
