@@ -9,6 +9,9 @@ import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.crawler.SpiderNull;
 
 import java.io.File;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -60,12 +63,17 @@ public class PyLoader {
         try {
             if (TextUtils.isEmpty(api)) throw new IllegalArgumentException("PY api 为空");
             // 本地型 api 是副本绝对路径；文件不在（被删/权限）时直接报路径，别让 Python 抛看不懂的错
+            String source = api;
             if (!api.startsWith("http://") && !api.startsWith("https://")) {
                 File file = new File(api);
                 if (!file.isFile()) throw new IllegalStateException("PY 文件不存在：" + api);
                 if (file.length() == 0) throw new IllegalStateException("PY 文件为空：" + api);
+                // Chaquopy Loader.spider 对非 http 的 api 按内联代码处理（写进 hash 命名的 .py 再执行），
+                // 直接传本地路径会把路径字符串当代码，首行就 SyntaxError。读出明文内容再传，
+                // 新旧两版 loader 都按内联源码执行；BOM 必须去掉，str 带 BOM 编译同样报首行语法错。
+                source = readSource(file);
             }
-            Spider spider = loader().spider(api);
+            Spider spider = loader().spider(source);
             if (spider == null) throw new IllegalStateException("Chaquopy 未返回蜘蛛：" + api);
             spider.siteKey = key;
             spider.init(App.get(), normalizeExt(ext));
@@ -96,6 +104,23 @@ public class PyLoader {
         }
         String text = builder.toString();
         return text.length() > 300 ? text.substring(0, 300) : text;
+    }
+
+    /** 读本地脚本明文：优先 UTF-8，失败退 GBK（老脚本常见）；去掉 BOM 与首行 shebang 外不做任何改写。 */
+    private String readSource(File file) throws Exception {
+        byte[] bytes = Files.readAllBytes(file.toPath());
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            text = new String(bytes, Charset.forName("GBK"));
+        }
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        if (text.trim().isEmpty()) throw new IllegalStateException("PY 文件为空：" + file.getAbsolutePath());
+        return text;
     }
 
     private String normalizeExt(String ext) {
