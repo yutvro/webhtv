@@ -153,7 +153,8 @@ android {
     }
 }
 
-// 浮光掠影图标：选定 PNG 以 base64 文本存仓库（连接器不能推二进制），构建前解码生成 mipmap
+// 图标：选定 PNG 以 base64 文本存仓库（连接器不能推二进制），构建前解码生成 mipmap，
+// 并由同一图标合成 TV banner（320x180）与手机/TV 启动图（居中不拉伸，底色取图标角落色）
 def iconResDir = layout.buildDirectory.dir('generated/iconRes')
 def decodeIcon = tasks.register('decodeIcon') {
     def b64File = layout.projectDirectory.file('icon.b64')
@@ -165,6 +166,22 @@ def decodeIcon = tasks.register('decodeIcon') {
         mipmapDir.mkdirs()
         def bytes = b64File.asFile.text.replaceAll('\\s', '').decodeBase64()
         new File(mipmapDir, 'ic_launcher_img.png').bytes = bytes
+        def icon = javax.imageio.ImageIO.read(new ByteArrayInputStream(bytes))
+        def compose = { String dirName, String fileName, int w, int h, int iconSize, int centerY ->
+            def dir = new File(outDir, dirName)
+            dir.mkdirs()
+            def canvas = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            def g = canvas.createGraphics()
+            g.color = new java.awt.Color(icon.getRGB(5, 5))
+            g.fillRect(0, 0, w, h)
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.drawImage(icon, (w - iconSize).intdiv(2), centerY - iconSize.intdiv(2), iconSize, iconSize, null)
+            g.dispose()
+            javax.imageio.ImageIO.write(canvas, 'png', new File(dir, fileName))
+        }
+        compose('drawable', 'ic_banner_img.png', 320, 180, 160, 90)
+        compose('drawable-nodpi', 'startup_logo_img.png', 1920, 1080, 560, 540)
+        compose('drawable-nodpi', 'mobile_startup_img.png', 1080, 1920, 600, 860)
     }
 }
 android.sourceSets.main.res.srcDirs += iconResDir.get().asFile

@@ -4,6 +4,6 @@
     <item>
         <bitmap
             android:gravity="fill"
-            android:src="@drawable/startup_logo" />
+            android:src="@drawable/startup_logo_img" />
     </item>
 </layer-list>
