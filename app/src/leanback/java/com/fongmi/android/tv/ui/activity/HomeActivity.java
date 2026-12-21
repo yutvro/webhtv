@@ -782,6 +782,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     protected void onResume() {
         super.onResume();
+        if (mBinding != null) setLogo();
         mClock.start();
         if (mWeb != null) mWeb.onResume();
     }

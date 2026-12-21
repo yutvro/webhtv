@@ -43,6 +43,7 @@ public class VodConfig extends BaseConfig {
     private List<Site> sites;
     private List<Site> pySites;
     private boolean scriptSource;
+    private boolean forceConfigSource;
     private List<String> ads;
     private List<String> flags;
     private List<Parse> parses;
@@ -72,7 +73,11 @@ public class VodConfig extends BaseConfig {
     }
 
     public static void load(Config config, Callback callback) {
-        get().clear().config(config).load(callback);
+        // 用户主动选了网络配置源：清脚本源激活，进首页默认配置源，
+        // 不再被上次的脚本源持久化状态压过（脚本管理内部重载走实例 load，不受影响）
+        VodConfig vod = get().clear().config(config);
+        vod.forceConfigSource = true;
+        vod.load(callback);
     }
 
     public VodConfig init() {
@@ -92,6 +97,7 @@ public class VodConfig extends BaseConfig {
         parse = null;
         sites = null;
         pySites = null;
+        forceConfigSource = false;
         flags = null;
         rules = null;
         parses = null;
@@ -158,6 +164,8 @@ public class VodConfig extends BaseConfig {
     }
 
     private void parseConfig(Config config, JsonObject object) {
+        // logo 先解析：配置加载完成刷新首页 logo 时读到的已是新源的 logo
+        config.setLogo(Json.safeString(object, "logo"));
         CustomCspSetting.inject(object);
         initList(object);
         initLive(config, object);
@@ -165,7 +173,6 @@ public class VodConfig extends BaseConfig {
         initSite(config, object);
         initParse(config, object);
         WebHomeExtensionRegistry.get().setGlobalSources(object.get("webHomeExtensions"), config.getUrl());
-        config.setLogo(Json.safeString(object, "logo"));
         config.setNotice(Json.safeString(object, "notice"));
         config.setDanmaku(Json.safeString(object, "danmaku"));
     }
@@ -211,7 +218,10 @@ public class VodConfig extends BaseConfig {
         // 旧版把 PY 站设为首页的也自动进脚本源。无启用脚本时回配置源。
         pySites = PySourceSetting.sites();
         pySites.forEach(site -> site.sync(items.get(site.getKey())));
-        scriptSource = !pySites.isEmpty() && (PySourceSetting.isSourceActive() || pySites.stream().anyMatch(item -> item.getKey().equals(config.getHome())));
+        boolean force = forceConfigSource;
+        forceConfigSource = false;
+        if (force) PySourceSetting.setSourceActive(false);
+        scriptSource = !force && !pySites.isEmpty() && (PySourceSetting.isSourceActive() || pySites.stream().anyMatch(item -> item.getKey().equals(config.getHome())));
         List<Site> active = getSites();
         Site home = scriptSource ? active.stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(active.get(0))
                 : !custom.home().isEmpty() ? custom.home() : active.stream().filter(item -> item.getKey().equals(config.getHome())).findFirst().orElse(active.isEmpty() ? new Site() : active.get(0));

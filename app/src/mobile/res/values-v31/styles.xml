@@ -1,0 +1,12 @@
+<resources>
+
+    <!-- Android 12+ 系统启动屏：背景与图标底色一致，图标用裁边放大的
+         ic_splash_img（透明底），不再显示白框小正方形 -->
+    <style name="Theme.Splash" parent="Theme.Base">
+        <item name="android:windowBackground">@drawable/mobile_startup_window_background</item>
+        <item name="android:windowSplashScreenBackground">@color/startup_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_img</item>
+        <item name="android:windowSplashScreenAnimationDuration">300</item>
+    </style>
+
+</resources>

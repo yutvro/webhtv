@@ -298,6 +298,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             @Override
             public void success() {
                 hideProgress();
+                setLogo();
                 showContent();
             }
 
@@ -547,6 +548,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             }
 
             @Override
+            public void success() {
+                setLogo();
+            }
+
             public void error(String msg) {
                 Notify.dismiss();
                 Notify.show(msg);
@@ -604,6 +609,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     @Override
     public void onResume() {
         super.onResume();
+        if (mBinding != null) setLogo();
         if (mWeb != null) mWeb.onResume();
     }
 

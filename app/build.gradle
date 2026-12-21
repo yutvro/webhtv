@@ -179,6 +179,26 @@ def decodeIcon = tasks.register('decodeIcon') {
             g.dispose()
             javax.imageio.ImageIO.write(canvas, 'png', new File(dir, fileName))
         }
+        // Android 12+ 系统启动屏图标：裁掉图标四周底色边、放大主体、透明底，
+        // 系统圆形遮罩外透出 windowSplashScreenBackground 同底色，不再是白框小正方形
+        def bg = icon.getRGB(5, 5)
+        int minX = icon.width, minY = icon.height, maxX = -1, maxY = -1
+        for (int y = 0; y < icon.height; y++) for (int x = 0; x < icon.width; x++) {
+            int rgb = icon.getRGB(x, y)
+            int diff = Math.abs(((rgb >> 16) & 0xFF) - ((bg >> 16) & 0xFF)) + Math.abs(((rgb >> 8) & 0xFF) - ((bg >> 8) & 0xFF)) + Math.abs((rgb & 0xFF) - (bg & 0xFF))
+            if (diff > 24) { if (x < minX) minX = x; if (y < minY) minY = y; if (x > maxX) maxX = x; if (y > maxY) maxY = y }
+        }
+        def splashDir = new File(outDir, 'drawable-nodpi')
+        splashDir.mkdirs()
+        def splash = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        def sg = splash.createGraphics()
+        sg.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        int cropW = maxX - minX + 1, cropH = maxY - minY + 1
+        int drawW = 860, drawH = (860 * cropH).intdiv(cropW)
+        if (drawH > 920) { drawH = 920; drawW = (920 * cropW).intdiv(cropH) }
+        sg.drawImage(icon, (1024 - drawW).intdiv(2), (1024 - drawH).intdiv(2), (1024 - drawW).intdiv(2) + drawW, (1024 - drawH).intdiv(2) + drawH, minX, minY, maxX + 1, maxY + 1, null)
+        sg.dispose()
+        javax.imageio.ImageIO.write(splash, 'png', new File(splashDir, 'ic_splash_img.png'))
         compose('drawable', 'ic_banner_img.png', 320, 180, 160, 90)
         compose('drawable-nodpi', 'startup_logo_img.png', 1920, 1080, 560, 540)
         compose('drawable-nodpi', 'mobile_startup_img.png', 1080, 1920, 600, 860)

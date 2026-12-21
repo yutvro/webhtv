@@ -28,7 +28,7 @@
                 android:layout_marginEnd="12dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:scaleType="centerCrop"
-                android:src="@mipmap/ic_launcher_img" />
+                tools:src="@mipmap/ic_launcher_img" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/title"

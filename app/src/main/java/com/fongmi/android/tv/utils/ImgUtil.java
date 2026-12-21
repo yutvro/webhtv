@@ -20,6 +20,7 @@ import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.load.model.GlideUrl;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.model.LazyHeaders;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
@@ -44,7 +45,7 @@ public class ImgUtil {
     /**
      * 首页 logo 随源变：优先加载当前配置的 logo 字段（相对路径按配置地址拼绝对，
      * 如 "./files/file_04.gif"），GIF 用 Glide 默认 Drawable 加载可动；
-     * 无 logo 或加载失败回退狗猫图标。手机 VodFragment 与电视 HomeActivity
+     * 无 logo 或重试后仍失败回退应用图标。手机 VodFragment 与电视 HomeActivity
      * 都在配置加载完成（ConfigEvent.VOD）时调用本方法刷新。
      *
      * 显示一律圆形裁切：裁切在 View 层用 outline 完成（见 applyCircleClip），
@@ -52,6 +53,10 @@ public class ImgUtil {
      * outline 裁切只裁绘制区域，GIF 动画保留。CENTER_CROP 让图片填满圆。
      */
     public static void logo(ImageView view) {
+        logo(view, 0);
+    }
+
+    private static void logo(ImageView view, int attempt) {
         try {
             applyCircleClip(view);
             view.setScaleType(CENTER_CROP);
@@ -62,17 +67,24 @@ public class ImgUtil {
             }
             // 不加 circleCrop/centerCrop 等 Glide 变换：变换会让 GIF 只剩首帧，logo 需可动；
             // 圆形由 outline 裁切，填充由 ImageView 的 CENTER_CROP 完成。
-            Glide.with(view).load(getUrl(url))
+            // 加载失败先重试 2 次（跳过缓存，防源站刚恢复/相对路径刚拼好时被旧失败结果粘住），
+            // 仍失败才回退应用图标；重试前核对当前源 logo 没变，防切源后旧重试盖掉新 logo。
+            RequestBuilder<Drawable> builder = Glide.with(view).load(getUrl(url))
                     .placeholder(R.mipmap.ic_launcher_img)
                     .error(R.mipmap.ic_launcher_img)
                     .listener(new RequestListener<Drawable>() {
                         @Override
                         public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                            // 源 logo 加载失败：回退狗猫图标（outline 圆形裁切仍在）。
                             view.post(() -> {
                                 try {
-                                    view.setScaleType(CENTER_CROP);
-                                    Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
+                                    if (attempt < 2 && url.equals(resolveLogoUrl())) {
+                                        view.postDelayed(() -> {
+                                            if (url.equals(resolveLogoUrl())) logo(view, attempt + 1);
+                                        }, attempt == 0 ? 1500 : 3000);
+                                    } else {
+                                        view.setScaleType(CENTER_CROP);
+                                        Glide.with(view).load(R.mipmap.ic_launcher_img).circleCrop().into(view);
+                                    }
                                 } catch (Throwable ignored) {
                                 }
                             });
@@ -83,8 +95,9 @@ public class ImgUtil {
                         public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
                             return false;
                         }
-                    })
-                    .into(view);
+                    });
+            if (attempt > 0) builder = builder.skipMemoryCache(true).diskCacheStrategy(DiskCacheStrategy.NONE);
+            builder.into(view);
         } catch (Throwable e) {
             e.printStackTrace();
             try {
