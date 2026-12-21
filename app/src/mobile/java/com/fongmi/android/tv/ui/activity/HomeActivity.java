@@ -82,6 +82,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         checkAction(intent);
     }
 
@@ -121,7 +122,31 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     }
 
     private void checkAction(Intent intent) {
-        if (intent.hasExtra(EXTRA_NAV_POSITION)) {
+        if (intent == null) return;
+        if (FileImport.isImportIntent(this, intent)) {
+            // 文件管理器打开 .py/.json/.js 导入：先消费 intent，
+            // 避免配置加载回调再次 checkAction 时重复导入。
+            Intent copy = new Intent(intent);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.setData(null);
+            intent.setClipData(null);
+            intent.removeExtra(Intent.EXTRA_STREAM);
+            FileImport.handle(this, copy, result -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (result.pyImported) {
+                    // 与脚本管理增删后一致：重载配置让脚本源站点立即生效。
+                    VodConfig.get().clear().config(VodConfig.get().getConfig()).load(new Callback() {
+                    });
+                }
+                change(result.navPosition);
+                if (result.openScriptManage) {
+                    App.post(() -> {
+                        VodFragment fragment = (VodFragment) mManager.getFragment(0);
+                        if (fragment != null) fragment.openScriptManage();
+                    }, 300);
+                }
+            });
+        } else if (intent.hasExtra(EXTRA_NAV_POSITION)) {
             change(intent.getIntExtra(EXTRA_NAV_POSITION, 0));
             intent.removeExtra(EXTRA_NAV_POSITION);
         } else if (Intent.ACTION_SEND.equals(intent.getAction())) {

@@ -602,6 +602,15 @@
     <string name="script_delete_confirm">Delete script "%1$s"?</string>
     <string name="script_url_hint">Paste a .py link</string>
     <string name="script_url_add">Add link script</string>
+    <string name="file_import_py_done">Imported PY site "%1$s" into the script source</string>
+    <string name="file_import_py_hidden">Imported PY site "%1$s", hidden by adult-content blocking</string>
+    <string name="file_import_json_done">Imported %1$d mini-app rules</string>
+    <string name="file_import_json_hidden">Imported %1$d mini-app rules; some are hidden by adult-content blocking</string>
+    <string name="file_import_js_done">Added "%1$s" to the script manager (JS cannot be enabled yet)</string>
+    <string name="file_import_js_exists">"%1$s" is already in the script manager</string>
+    <string name="file_import_failed">Import failed "%1$s": %2$s</string>
+    <string name="file_import_read_failed">Cannot read the selected file</string>
+    <string name="file_import_too_large">File is too large (max 10 MB)</string>
     <string name="setting_custom_csp_add">Add</string>
     <string name="setting_custom_csp_insert_short">Pos</string>
     <string name="setting_custom_csp_recognize">Detect</string>

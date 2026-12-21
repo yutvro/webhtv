@@ -333,6 +333,15 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.filterRows.setVisibility(mFilterExpanded ? View.VISIBLE : View.GONE);
     }
 
+    /** 打开脚本管理（菜单入口与 .js 文件打开导入共用）。 */
+    public void openScriptManage() {
+        PermissionUtil.requestFile(this, granted -> {
+            if (!isAdded() || isStateSaved() || getActivity() == null) return;
+            if (granted) ScriptManageDialog.show(this);
+            else Notify.show(R.string.setting_py_source_permission_required);
+        });
+    }
+
     private boolean onMenuItemClick(MenuItem item) {
         if (item.getItemId() == R.id.refresh) {
             if (mWeb != null && mWeb.isVisible()) mWeb.reload();
@@ -344,11 +353,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         else if (item.getItemId() == R.id.sync) OneKeySyncDialog.create().show(requireActivity());
         else if (item.getItemId() == R.id.push_apk) ApkPushDialog.create().listener(this::onApkDeviceSelected).show(requireActivity());
         else if (item.getItemId() == R.id.push_play) PushPlayDialog.create().listener(this::onPushPlayDeviceSelected).show(requireActivity());
-        else if (item.getItemId() == R.id.script_manage) PermissionUtil.requestFile(this, granted -> {
-            if (!isAdded() || isStateSaved() || getActivity() == null) return;
-            if (granted) ScriptManageDialog.show(this);
-            else Notify.show(R.string.setting_py_source_permission_required);
-        });
+        else if (item.getItemId() == R.id.script_manage) openScriptManage();
         else if (item.getItemId() == R.id.enhance && homeActivity() != null) homeActivity().openEnhanceFromVod();
         else if (item.getItemId() == R.id.web_home_fullscreen) onWebHomeFullscreen();
         else return false;

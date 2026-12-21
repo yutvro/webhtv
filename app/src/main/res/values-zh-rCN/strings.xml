@@ -600,6 +600,15 @@
     <string name="script_delete_confirm">删除脚本「%1$s」？</string>
     <string name="script_url_hint">粘贴 .py 链接</string>
     <string name="script_url_add">添加链接脚本</string>
+    <string name="file_import_py_done">已导入 PY 站点「%1$s」，在脚本源里</string>
+    <string name="file_import_py_hidden">已导入 PY 站点「%1$s」，但被屏蔽成人内容隐藏</string>
+    <string name="file_import_json_done">已导入 %1$d 个小程序规则</string>
+    <string name="file_import_json_hidden">已导入 %1$d 个小程序规则，其中有规则被屏蔽成人内容隐藏</string>
+    <string name="file_import_js_done">已放入脚本管理「%1$s」（JS 暂不支持启用）</string>
+    <string name="file_import_js_exists">脚本管理里已有「%1$s」</string>
+    <string name="file_import_failed">导入失败「%1$s」：%2$s</string>
+    <string name="file_import_read_failed">无法读取所选文件</string>
+    <string name="file_import_too_large">文件太大（最大 10 MB）</string>
     <string name="setting_custom_csp_add">新增</string>
     <string name="setting_custom_csp_insert_short">位置</string>
     <string name="setting_custom_csp_recognize">识别</string>
