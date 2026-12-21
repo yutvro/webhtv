@@ -2,7 +2,7 @@ package com.fongmi.android.tv.miniapp;
 
 import android.text.TextUtils;
 import android.util.Base64;
-import android.util.ArrayMap;
+import androidx.collection.ArrayMap;
 
 import com.github.catvod.net.OkHttp;
 import com.google.gson.JsonObject;
