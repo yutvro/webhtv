@@ -273,6 +273,15 @@ public class PlayerManager implements ParseCallback {
     // current episode only; restored to IJK on the next user playback.
     private boolean ijkFirstFrameFallback;
     private int ijkFirstFrameRestoreDecode = PlayerEngine.HARD;
+    // MPV live stall watchdog: first frame rendered but position frozen
+    // (phone GPU/hwdec + paused-for-cache). Ladder: soft decode rebuild,
+    // then temporary EXO for this channel; MPV restored on next start.
+    private final Runnable mpvLiveStallRunnable = this::checkMpvLiveStall;
+    private PlaySpec mpvLiveStallSpec;
+    private long mpvLiveStallLastPositionMs = Long.MIN_VALUE;
+    private int mpvLiveStallChecks;
+    private int mpvLiveStallStep;
+    private boolean mpvLiveFallback;
     private boolean pendingIjkRuntimeFallbackReparse;
     private boolean playbackForeground;
     private boolean exoDecoderResourceRecoveryInProgress;
@@ -364,6 +373,7 @@ public class PlayerManager implements ParseCallback {
         clearExoDecoderResourceRecovery(true);
         player.removeListener(listener);
         App.removeCallbacks(runnable);
+        App.removeCallbacks(mpvLiveStallRunnable);
         App.removeCallbacks(networkProtectionRunnable);
         App.removeCallbacks(playbackTelemetryRunnable);
         mpvResourceMemoryRegistration.close();
@@ -435,6 +445,17 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void onPlaybackTimeout() {
+        // The startup watchdog is meant for IDLE (never started). It can
+        // be re-armed after a synchronous BUFFERING transition during
+        // engine.start(), then fire while a first frame is already on
+        // screen; reporting a connection timeout then is false and
+        // kills recoverable playback. Hand off to the stall watchdog.
+        if (player != null && player.getPlaybackState() != Player.STATE_IDLE) {
+            SpiderDebug.log("player", "startup timeout suppressed state=%d position=%d mpv=%s",
+                    player.getPlaybackState(), getPosition(), isMpv());
+            scheduleMpvLiveStallCheck();
+            return;
+        }
         completeIjkBufferManagedReload(
                 false, "timeout", SystemClock.elapsedRealtime(), true);
         if (retryLutWarmupByRefresh("timeout")) return;
@@ -3482,6 +3503,116 @@ public class PlayerManager implements ParseCallback {
         return PlayerSetting.IJK;
     }
 
+    private void resetMpvLiveStallWatchdog() {
+        if (mpvLiveStallSpec != spec) {
+            mpvLiveStallSpec = spec;
+            mpvLiveStallStep = 0;
+        }
+        mpvLiveStallLastPositionMs = Long.MIN_VALUE;
+        mpvLiveStallChecks = 0;
+    }
+
+    private void scheduleMpvLiveStallCheck() {
+        App.removeCallbacks(mpvLiveStallRunnable);
+        if (isMpv() && spec != null) App.post(mpvLiveStallRunnable, 2000);
+    }
+
+    private void checkMpvLiveStall() {
+        if (!isMpv() || spec == null || player == null || engine == null) return;
+        if (!player.getPlayWhenReady()
+                || player.getPlaybackState() == Player.STATE_IDLE
+                || player.getPlaybackState() == Player.STATE_ENDED) {
+            scheduleMpvLiveStallCheck();
+            return;
+        }
+        // Live only: duration unset/short or flagged live. VOD stalls are
+        // the network guard's job, not this ladder's.
+        if (!isLive()) return;
+        long position = getPosition();
+        if (mpvLiveStallLastPositionMs == Long.MIN_VALUE
+                || position - mpvLiveStallLastPositionMs >= 500) {
+            mpvLiveStallLastPositionMs = position;
+            mpvLiveStallChecks = 0;
+            scheduleMpvLiveStallCheck();
+            return;
+        }
+        // Position frozen while supposedly playing/buffering.
+        if (++mpvLiveStallChecks < 3) {
+            scheduleMpvLiveStallCheck();
+            return;
+        }
+        mpvLiveStallChecks = 0;
+        mpvLiveStallLastPositionMs = Long.MIN_VALUE;
+        SpiderDebug.log("mpv-live-stall",
+                "frozen position=%d state=%d step=%d hard=%s",
+                position, player.getPlaybackState(), mpvLiveStallStep,
+                engine.isHard());
+        if (mpvLiveStallStep == 0 && engine.isHard()) {
+            mpvLiveStallStep = 1;
+            engine.setDecode(PlayerEngine.SOFT);
+            rebuildPlayer(true);
+            setMediaItem(Constant.TIMEOUT_PLAY);
+            return;
+        }
+        if (mpvLiveStallStep <= 1) {
+            mpvLiveStallStep = 2;
+            fallbackMpvLiveToExo();
+        }
+    }
+
+    private void fallbackMpvLiveToExo() {
+        if (!isMpv() || spec == null || TextUtils.isEmpty(spec.getUrl())) return;
+        PlayerEngine replacement;
+        try {
+            replacement = buildEngine(PlayerSetting.EXO, PlayerEngine.HARD);
+        } catch (Throwable error) {
+            SpiderDebug.log("mpv-live-stall",
+                    "action=build-exo result=failed errorType=%s",
+                    error.getClass().getSimpleName());
+            return;
+        }
+        prepareSeq++;
+        App.removeCallbacks(runnable);
+        App.removeCallbacks(mpvLiveStallRunnable);
+        resetNetworkProtectionSession("mpv-live-stall-fallback");
+        resetLutRuntimeState("mpv_live_stall_fallback", true);
+        stopNativeAudioSession();
+        stopParse();
+        engine.release();
+        engine = replacement;
+        player = replacement.getPlayer();
+        playerType = PlayerSetting.EXO;
+        mpvLiveFallback = true;
+        hardDecodeSwitchRetryArmed = false;
+        initTrack = false;
+        callback.onPlayerRebuild(player, true);
+        SpiderDebug.log("mpv-live-stall", "action=switch target=exo temporary=true");
+        setMediaItem(Constant.TIMEOUT_PLAY);
+    }
+
+    private void restoreMpvAfterLiveFallback() {
+        if (!mpvLiveFallback) return;
+        mpvLiveFallback = false;
+        if (PlayerSetting.getPlayer() != PlayerSetting.MPV || isMpv()) return;
+        PlayerEngine replacement;
+        try {
+            replacement = buildEngine(PlayerSetting.MPV, PlayerEngine.HARD);
+        } catch (Throwable error) {
+            SpiderDebug.log("mpv-live-stall",
+                    "action=restore result=failed errorType=%s",
+                    error.getClass().getSimpleName());
+            return;
+        }
+        prepareSeq++;
+        stopNativeAudioSession();
+        if (engine != null) engine.release();
+        engine = replacement;
+        player = replacement.getPlayer();
+        playerType = PlayerSetting.MPV;
+        callback.onPlayerRebuild(player, true);
+        SpiderDebug.log("mpv-live-stall", "action=restore target=mpv");
+    }
+
     // IJK first-frame watchdog wiring only: Surface rebind and soft-decode
     // rebuild already failed inside IjkSimplePlayer, so switch this
     // episode to EXO (MPV for rtsp/rtmp, which EXO may not carry).
@@ -3583,6 +3714,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void prepareIjkRuntimeForUserPlayback() {
+        restoreMpvAfterLiveFallback();
         ijkRuntimeManualOverride = false;
         pendingIjkRuntimeFallbackReparse = false;
         if (ijkFirstFrameFallback) {
@@ -5628,6 +5760,8 @@ public class PlayerManager implements ParseCallback {
         scheduleMpvAutoOutputEvaluation();
         startNativeAudioSession(playWhenReady);
         App.post(runnable, timeout);
+        resetMpvLiveStallWatchdog();
+        scheduleMpvLiveStallCheck();
         if (notifyPrepare) callback.onPrepare();
     }
 
@@ -7955,7 +8089,7 @@ public class PlayerManager implements ParseCallback {
             // working even if a slow audio track keeps Exo in BUFFERING briefly.
             // Do not let the generic startup timer turn that valid playback into
             // a false connection-timeout error.
-            if (isExo()) App.removeCallbacks(runnable);
+            if (isExo() || isMpv()) App.removeCallbacks(runnable);
             playbackTrace.mark(PlaybackTrace.Stage.FIRST_FRAME,
                     "source=" + (isMpv() ? "mpv-vo-submitted" : "media3") + " player=" + playerType);
             if (isMpv()) {

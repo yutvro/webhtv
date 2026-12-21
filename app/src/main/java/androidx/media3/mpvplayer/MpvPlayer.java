@@ -155,13 +155,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private static final String LIVE_HLS_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=hls,demuxer-lavf-probesize=1048576,demuxer-lavf-analyzeduration=2"
             + ",cache-secs=" + MpvStartupBufferPolicy.LIVE_CACHE_SECONDS_MAX
             + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
-            + ",cache-pause-initial=no,cache-pause-wait=1";
+            + ",cache-pause=no,cache-pause-initial=no,cache-pause-wait=1";
     // Opaque redirect endpoint (live.php?id=...): live cache caps without
     // forcing the HLS demuxer format, since the proxy sniff may stream a
     // progressive file through instead of a playlist.
     private static final String LIVE_OPAQUE_LOAD_OPTIONS = "cache-secs=" + MpvStartupBufferPolicy.LIVE_CACHE_SECONDS_MAX
             + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
-            + ",cache-pause-initial=no,cache-pause-wait=1";
+            + ",cache-pause=no,cache-pause-initial=no,cache-pause-wait=1";
     private static final String DASH_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=dash,demuxer-lavf-probesize=10485760,demuxer-lavf-analyzeduration=5";
     private static final int RECENT_LOG_LIMIT = 32;
     private static final Object NATIVE_CONTEXT_LOCK = new Object();
@@ -4802,6 +4802,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         long durationMs = cachedDurationMs > 0 ? cachedDurationMs
                 : durationSeconds > 0 ? Math.round(durationSeconds * SECONDS_TO_MS) : C.TIME_UNSET;
         if (!MpvStartupBufferPolicy.isLiveForCachePause(classifiedLive, classifiedVod, durationMs)) return;
+        // Live edge can never fill the VOD rebuffer watermark on some
+        // phone GPU/hwdec paths: paused-for-cache then holds the first
+        // frame forever (position frozen, startup watchdog reports a
+        // connection timeout). TV surface-direct does not hit this.
+        // Disable cache-pause for this live file entirely, like disc
+        // navigation; underruns just stutter instead of freezing.
+        safeSetPropertyString("file-local-options/cache-pause", "no");
         // Covers first-time live discovered only after FILE_LOADED (the
         // known-live loadfile options already cap these). File-local and
         // lower-only, so VOD/config values are never raised.
