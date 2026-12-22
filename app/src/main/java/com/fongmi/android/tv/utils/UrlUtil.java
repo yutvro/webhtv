@@ -60,9 +60,13 @@ public class UrlUtil {
     }
 
     public static String fixHeader(String key) {
-        if (HttpHeaders.USER_AGENT.equalsIgnoreCase(key)) return HttpHeaders.USER_AGENT;
-        if (HttpHeaders.REFERER.equalsIgnoreCase(key)) return HttpHeaders.REFERER;
-        if (HttpHeaders.COOKIE.equalsIgnoreCase(key)) return HttpHeaders.COOKIE;
-        return key;
+        if (key == null) return "";
+        String trimmed = key.trim();
+        // 解析/蜘蛛常用别名 ua，引擎只认 User-Agent，不归一化等于没带 UA。
+        if (HttpHeaders.USER_AGENT.equalsIgnoreCase(trimmed) || "ua".equalsIgnoreCase(trimmed)) return HttpHeaders.USER_AGENT;
+        if (HttpHeaders.REFERER.equalsIgnoreCase(trimmed) || "referrer".equalsIgnoreCase(trimmed)) return HttpHeaders.REFERER;
+        if (HttpHeaders.COOKIE.equalsIgnoreCase(trimmed)) return HttpHeaders.COOKIE;
+        if (HttpHeaders.ORIGIN.equalsIgnoreCase(trimmed)) return HttpHeaders.ORIGIN;
+        return trimmed;
     }
 }

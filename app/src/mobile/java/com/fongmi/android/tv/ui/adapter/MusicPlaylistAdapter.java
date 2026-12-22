@@ -57,14 +57,12 @@ public class MusicPlaylistAdapter extends RecyclerView.Adapter<MusicPlaylistAdap
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         MusicPlaylist item = items.get(position);
         holder.binding.title.setText(item.name);
+        // 来源徽标独立贴封面右下角小药丸；曲数仍在左上角，两者互不顶替。
         String badge = position < badges.size() ? badges.get(position) : "";
-        if (!badge.isEmpty()) {
-            holder.binding.count.setVisibility(View.VISIBLE);
-            holder.binding.count.setText(badge);
-        } else {
-            holder.binding.count.setVisibility(item.trackCount > 0 ? View.VISIBLE : View.GONE);
-            holder.binding.count.setText(holder.itemView.getContext().getString(R.string.music_track_count, item.trackCount));
-        }
+        holder.binding.sourceBadge.setVisibility(badge.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.binding.sourceBadge.setText(badge);
+        holder.binding.count.setVisibility(item.trackCount > 0 ? View.VISIBLE : View.GONE);
+        holder.binding.count.setText(holder.itemView.getContext().getString(R.string.music_track_count, item.trackCount));
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         holder.itemView.setOnClickListener(view -> listener.onPlaylistClick(item));
     }

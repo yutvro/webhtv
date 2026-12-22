@@ -48,11 +48,8 @@ public class MusicActivity extends BaseActivity {
         return super.dispatchKeyEvent(event);
     }
 
-    @Override
-    protected boolean customWall() {
-        // 音乐页自带深色背景，不叠自定义壁纸。
-        return false;
-    }
+    // 不覆写 customWall：同主程序首页，BaseActivity 垫 CustomWallView 壁纸作背景，
+    // fragment 根/顶栏透明透出壁纸，不再自带 surface/primaryContainer 拼色底。
 
     @Override
     protected void initEvent() {

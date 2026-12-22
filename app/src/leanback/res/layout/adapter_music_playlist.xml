@@ -38,38 +38,48 @@
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textColor="@color/white_70"
             android:textSize="12sp"
             android:textStyle="bold" />
 
-        <com.google.android.material.textview.MaterialTextView
-            android:id="@+id/sourceBadge"
+        <!-- 右下角一行：播放钮在左、来源小徽标贴右下角（无徽标时播放钮回右下角），互不重叠 -->
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
-            android:layout_margin="8dp"
-            android:background="@drawable/shape_music_source_badge"
-            android:paddingStart="8dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="3dp"
-            android:textColor="?attr/colorOnPrimaryContainer"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
-
-        <ImageView
-            android:layout_width="34dp"
-            android:layout_height="34dp"
             android:layout_gravity="bottom|end"
-            android:layout_margin="10dp"
-            android:background="@drawable/shape_music_light_badge"
-            android:padding="8dp"
-            android:src="@drawable/ic_music_play_badge"
-            app:tint="?attr/colorOnSurface" />
+            android:layout_margin="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/shape_music_light_badge"
+                android:padding="8dp"
+                android:src="@drawable/ic_music_play_badge"
+                app:tint="@color/white" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/sourceBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/shape_music_source_badge"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:maxWidth="96dp"
+                android:paddingStart="6dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="2dp"
+                android:textColor="@color/white"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
     </FrameLayout>
 
-    <!-- 标题在卡下，深色粗体 -->
+    <!-- 标题在卡下，白粗体 -->
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/title"
         android:layout_width="match_parent"
@@ -80,7 +90,7 @@
         android:ellipsize="end"
         android:maxLines="2"
         android:minHeight="40dp"
-        android:textColor="?attr/colorOnSurface"
+        android:textColor="@color/white"
         android:textSize="15sp"
         android:textStyle="bold" />
 </LinearLayout>

@@ -262,6 +262,9 @@ public class SiteApi {
             if (result.getFlag().isEmpty()) result.setFlag(flag);
             result.setUrl(Source.get().fetch(result, playerType));
             result.setHeader(site.getHeader());
+            // 与 type3 一致补 key：ParseJob 靠它取站点 click 嗅探脚本，
+            // 缺了网页解析点不到播放按钮、嗅不到直链。
+            result.setKey(key);
             return result;
         } else if (site.isEmpty() && "push_agent".equals(key)) {
             Result result = new Result();
@@ -278,6 +281,7 @@ public class SiteApi {
             result.setHeader(site.getHeader());
             result.setPlayUrl(site.getPlayUrl());
             result.setParse(Sniffer.isVideoFormat(id) && result.getPlayUrl().isEmpty() ? 0 : 1);
+            result.setKey(key);
             result.setUrl(Source.get().fetch(result, playerType));
             SpiderDebug.log("player", result.toString());
             return result;

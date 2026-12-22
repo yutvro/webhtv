@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 热歌榜/统一搜索合并行（主题 colorSurface 卡）：同歌多源合并为一行，右侧徽标逐源标音质
+ * 热歌榜/统一搜索合并行（壁纸上玻璃卡）：同歌多源合并为一行，右侧徽标逐源标音质
  * （如 易听 320K / 洛雪·网易云 自动）。紧凑模式（首页热歌榜）只显一个平台徽标、不显时长。
  * 点歌把整表转可播放队列（toPlayableTrack 带全部候选，MusicService 自动容灾）从点击首播。
  */
@@ -96,14 +96,12 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<MusicUnifiedT
         for (int i = 0; i < labels.size(); i++) {
             TextView badge = new TextView(holder.itemView.getContext());
             badge.setText(labels.get(i));
-            badge.setTextColor(themeColor(holder.itemView.getContext(),
-                    com.google.android.material.R.attr.colorOnSecondaryContainer));
+            badge.setTextColor(0xFFFFFFFF);
             badge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             badge.setTextSize(12);
             badge.setSingleLine(true);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(themeColor(holder.itemView.getContext(),
-                    com.google.android.material.R.attr.colorSecondaryContainer));
+            bg.setColor(0x66000000); // 玻璃卡上徽标半透明黑底白字
             bg.setCornerRadius(14 * density);
             badge.setBackground(bg);
             badge.setPadding((int) (12 * density), (int) (5 * density), (int) (12 * density), (int) (5 * density));
@@ -118,14 +116,6 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<MusicUnifiedT
     }
 
 
-    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
-    private static int themeColor(android.content.Context context, int attr) {
-        android.content.res.TypedArray array = context.getTheme()
-                .obtainStyledAttributes(new int[]{attr});
-        int color = array.getColor(0, android.graphics.Color.BLACK);
-        array.recycle();
-        return color;
-    }
 
     /** 紧凑徽标：只取最高音质候选的平台/来源名（如 网易云、QQ音乐、小酷）。 */
     static List<String> compactBadgeLabels(MusicUnified.UnifiedTrack item) {

@@ -7,6 +7,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.widget.ImageView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -22,9 +23,12 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.FragmentMusicBinding;
 import com.fongmi.android.tv.music.MusicDownloads;
+import com.fongmi.android.tv.music.MusicEntryCovers;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicRecent;
+import com.fongmi.android.tv.music.MusicSource;
+import com.fongmi.android.tv.music.MusicSourceManager;
 import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -38,6 +42,7 @@ import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
+import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -48,9 +53,10 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 音乐统一首页（手机，效果图 music-ui-final）：背景/卡片/文字随主程序主题
- * （Material3 DynamicColors DayNight，不写死颜色，仅五入口彩色图标保留固定色）：
- * colorPrimary 顶栏 + colorSurface 圆角搜索框、colorSurfaceVariant 页面底、
+ * 音乐统一首页（手机）：背景同主程序首页——根/顶栏透明透出 CustomWallView 壁纸
+ * （不用 DynamicColors 的 colorPrimary 顶 + colorSurfaceVariant 底拼色），
+ * 卡片/搜索半透明白玻璃、壁纸上白字，五入口显示真实封面图（非图标/色块，
+ * MusicEntryCovers 按歌单/榜单/热歌/歌手/已下载映射，无封面时彩色占位底+音符）：
  * 五入口卡（每日推荐/歌单/排行榜/歌手/已下载）、歌单广场三列卡混排、
  * 热歌榜卡片歌曲列表，底部悬浮播放条。
  * 不用切换源——启用的点播音乐源混排展示、一起搜索，每张卡带来源徽标；
@@ -79,6 +85,15 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     private List<MusicUnified.UnifiedTrack> hotTracks = new ArrayList<>();
     private List<MusicUnified.Category> categories = new ArrayList<>();
     private MusicUnified.Category selectedCategory;
+    // 五入口真实封面：首页快照挑的四张 + 进过分类后覆盖的歌单/榜单/歌手代表封面
+    // + 已下载本地封面；entryCoverUrls 记已上屏 url，同一封面不重复加载闪烁。
+    private MusicEntryCovers homeEntryCovers = MusicEntryCovers.empty();
+    private MusicEntryCovers.Cover categoryPlaylistCover = MusicEntryCovers.Cover.EMPTY;
+    private MusicEntryCovers.Cover categoryChartCover = MusicEntryCovers.Cover.EMPTY;
+    private MusicEntryCovers.Cover categoryArtistCover = MusicEntryCovers.Cover.EMPTY;
+    private MusicEntryCovers.Cover downloadedEntryCover = MusicEntryCovers.Cover.EMPTY;
+    private final String[] entryCoverUrls = {"", "", "", "", ""};
+    private int downloadedCoverGeneration;
     /** 网格是否来自某分类（false=每日推荐首页混排 + 热歌榜）。 */
     private boolean categoryBrowsing;
     private List<MusicTrack> tracks = new ArrayList<>();
@@ -202,14 +217,11 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         refreshSourcePill();
         // 配置可能刚导入/切换，或在搜索页改过音源：启用的点播源集合变了就刷新混排首页。
         boolean sitesChanged = !audioSiteKeys.equals(currentAudioSiteKeys());
-        if (sitesChanged || (!homeLoaded && !loading)) {
-            if (mode == Mode.BROWSE) {
-                categoryBrowsing = false;
-                selectedCategory = null;
-                loadHome();
-            } else {
-                homeLoaded = false;
-            }
+        if (sitesChanged && mode != Mode.BROWSE) homeLoaded = false;
+        if ((sitesChanged || (!homeLoaded && !loading)) && mode == Mode.BROWSE) {
+            categoryBrowsing = false;
+            selectedCategory = null;
+            loadHome();
         } else if (mode == Mode.FAVORITES) {
             showFavorites();
         } else if (mode == Mode.RECENT) {
@@ -218,6 +230,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             showDownloaded();
         }
         updateChrome();
+        if (mode != Mode.DOWNLOADED) refreshDownloadedEntryCover();
     }
 
     @Override
@@ -265,16 +278,23 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     // ---------- 全部源标识 ----------
 
-    /** 启用的点播源 key 集合串，用于检测音源变化后刷新。 */
+    /**
+     * 已启用源集合串（点播站 key + 洛雪源 id），用于检测音源变化后刷新。
+     * 必须含洛雪：在搜索页停用洛雪后回首页，旧网易/QQ/酷我/酷狗歌单不能残留。
+     */
     private String currentAudioSiteKeys() {
         StringBuilder builder = new StringBuilder();
         for (Site site : MusicT4.allMusicSites()) {
             if (MusicT4.isSiteEnabled(site)) builder.append(site.getKey()).append(',');
         }
+        builder.append("|lx:");
+        for (MusicSource source : MusicSourceManager.enabledSources()) {
+            builder.append(source.id).append(',');
+        }
         return builder.toString();
     }
 
-    /** 顶部「全部源 · N」：N=已启用点播源数 + 洛雪（有启用源算 1）。 */
+    /** 顶部「全部源 · N」：N=已启用点播源数 + 已启用洛雪源数（逐个计）。 */
     private void refreshSourcePill() {
         if (binding == null) return;
         int count = MusicLxSourceSheet.allSourceCount(MusicLxSourceSheet.enabledSiteCount());
@@ -283,9 +303,35 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     // ---------- 首页混排（每日推荐 + 歌单广场 + 热歌榜） ----------
 
+    /** 源集合变了/无可用源时清掉旧混排缓存，未启用源的歌单/热歌/分类不残留上屏。 */
+    private void clearBrowseCache() {
+        homeItems = new ArrayList<>();
+        hotTracks = new ArrayList<>();
+        categories = new ArrayList<>();
+        selectedCategory = null;
+        categoryBrowsing = false;
+        pageBase = new ArrayList<>();
+        browseItems.clear();
+        homeLoaded = false;
+        homeEntryCovers = MusicEntryCovers.empty();
+        categoryPlaylistCover = MusicEntryCovers.Cover.EMPTY;
+        categoryChartCover = MusicEntryCovers.Cover.EMPTY;
+        categoryArtistCover = MusicEntryCovers.Cover.EMPTY;
+        applyEntryCovers();
+        if (categoryToken != null) categoryToken.cancel();
+        if (tracksToken != null) tracksToken.cancel();
+        if (binding != null && mode == Mode.BROWSE) {
+            refreshPlaylistAdapter();
+            refreshHot();
+        }
+    }
+
     private void loadHome() {
         if (homeToken != null) homeToken.cancel();
-        audioSiteKeys = currentAudioSiteKeys();
+        String signature = currentAudioSiteKeys();
+        boolean sourcesChanged = !signature.equals(audioSiteKeys);
+        audioSiteKeys = signature;
+        if (sourcesChanged) clearBrowseCache();
         loading = true;
         retryAction = this::loadHome;
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
@@ -299,6 +345,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 homeItems = new ArrayList<>(snapshot.items);
                 hotTracks = snapshot.hotTracks == null
                         ? new ArrayList<>() : new ArrayList<>(snapshot.hotTracks);
+                homeEntryCovers = MusicEntryCovers.fromHome(homeItems, hotEntryCovers());
+                applyEntryCovers();
                 if (mode == Mode.BROWSE && !categoryBrowsing) {
                     browseItems.clear();
                     browseItems.addAll(homeItems);
@@ -323,7 +371,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             public void onError(String message) {
                 if (binding == null) return;
                 loading = false;
-                homeLoaded = false;
+                // 无可用源（全部停用）时旧歌单/热歌/分类必须下屏，不能停用后还显示。
+                clearBrowseCache();
                 refreshSourcePill();
                 if (mode == Mode.BROWSE) setRetryStatus(message + "（仍可搜索，或点「全部源」管理音源）");
             }
@@ -332,7 +381,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     /** 分类集合只存最新快照（五入口按名匹配），选中分类按 id 对齐到新对象。 */
     private void updateCategories(List<MusicUnified.Category> latest) {
-        if (latest == null || latest.isEmpty()) return;
+        if (latest == null) return;
+        // 空快照也要替换：保留旧分类会让入口继续拉已停用源（逻辑层虽过滤，入口不应还在）。
         categories = new ArrayList<>(latest);
         if (selectedCategory != null) {
             for (MusicUnified.Category category : categories) {
@@ -356,7 +406,9 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         binding.sectionTitle.setText("歌单广场");
         updateChrome();
         binding.scroll.scrollTo(0, 0);
-        if (!homeItems.isEmpty() || !hotTracks.isEmpty()) {
+        // 源集合变过（在其它页停用）时不恢复旧缓存，loadHome 会先清再拉。
+        boolean sourcesChanged = !currentAudioSiteKeys().equals(audioSiteKeys);
+        if (!sourcesChanged && (!homeItems.isEmpty() || !hotTracks.isEmpty())) {
             browseItems.clear();
             browseItems.addAll(homeItems);
             refreshPlaylistAdapter();
@@ -437,7 +489,11 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             public void onUpdate(MusicUnified.CategoryPage snapshot) {
                 if (binding == null || mode != Mode.BROWSE || !isSelected(category)) return;
                 // 陆续到达陆续上屏：本页快照替换本页段，前面页保留，按站+id 去重。
-                List<MusicUnified.Item> merged = new ArrayList<>(pageBase);
+                // 分页旧页里来源已被停用的项一并下屏，不只过滤新页。
+                List<MusicUnified.Item> merged = new ArrayList<>();
+                for (MusicUnified.Item item : pageBase) {
+                    if (MusicUnified.isItemEnabled(item)) merged.add(item);
+                }
                 Set<String> seen = new HashSet<>();
                 for (MusicUnified.Item item : merged) seen.add(item.siteKey + "|" + item.id());
                 for (MusicUnified.Item item : snapshot.items) {
@@ -447,6 +503,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 browseItems.addAll(merged);
                 hasMore = snapshot.hasMore;
                 refreshPlaylistAdapter();
+                captureCategoryEntryCover(category);
                 if (!browseItems.isEmpty()) setStatus("");
                 if (snapshot.complete) {
                     loading = false;
@@ -555,6 +612,9 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             List<MusicTrack> list = MusicDownloads.all();
             App.post(() -> {
                 if (binding == null || mode != Mode.DOWNLOADED) return;
+                downloadedCoverGeneration++;
+                downloadedEntryCover = MusicEntryCovers.downloaded(list);
+                applyEntryCovers();
                 downloadAdapter.setItems(list);
                 refreshDownloadBar();
                 setStatus(list.isEmpty() ? getString(R.string.music_downloaded_empty) : "");
@@ -617,7 +677,73 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         updateEntryStyles();
     }
 
-    /** 入口选中态：当前入口标签主题 colorPrimary，其余 colorOnSurface（每日推荐/分类/已下载）。 */
+    // ---------- 五入口真实封面 ----------
+
+    /** 热歌封面序列（每日推荐/排行榜/歌手入口的候选，按榜单名次序）。 */
+    private List<MusicEntryCovers.Cover> hotEntryCovers() {
+        List<MusicEntryCovers.Cover> covers = new ArrayList<>();
+        for (MusicUnified.UnifiedTrack track : hotTracks) {
+            String url = track.cover;
+            if (TextUtils.isEmpty(url) && !track.candidates.isEmpty()) {
+                url = track.candidates.get(0).track.effectiveCover();
+            }
+            if (!TextUtils.isEmpty(url)) covers.add(new MusicEntryCovers.Cover(track.name, url));
+        }
+        return covers;
+    }
+
+    /** 进过歌单/榜单/歌手分类后，用该分类第一张真实封面覆盖对应入口。 */
+    private void captureCategoryEntryCover(MusicUnified.Category category) {
+        String key = MusicEntryCovers.entryKeyForCategory(category == null ? null : category.name);
+        if (key == null) return;
+        MusicEntryCovers.Cover cover = MusicEntryCovers.fromCategory(browseItems);
+        if (cover.isEmpty()) return;
+        if ("playlist".equals(key)) categoryPlaylistCover = cover;
+        else if ("chart".equals(key)) categoryChartCover = cover;
+        else categoryArtistCover = cover;
+        applyEntryCovers();
+    }
+
+    /** 已下载入口封面：后台读本地下载列表取第一首封面（showDownloaded 时直接用现成列表喂）。 */
+    private void refreshDownloadedEntryCover() {
+        int generation = ++downloadedCoverGeneration;
+        Task.execute(() -> {
+            MusicEntryCovers.Cover cover = MusicEntryCovers.downloaded(MusicDownloads.all());
+            App.post(() -> {
+                if (binding == null || generation != downloadedCoverGeneration) return;
+                downloadedEntryCover = cover;
+                applyEntryCovers();
+            });
+        });
+    }
+
+    /** 五入口封面上屏：分类代表封面优先于首页挑的，挑不到的保留彩色占位底+音符。 */
+    private void applyEntryCovers() {
+        if (binding == null) return;
+        applyEntryCover(binding.entryDailyCover, 0, homeEntryCovers.daily);
+        applyEntryCover(binding.entryPlaylistCover, 1,
+                categoryPlaylistCover.isEmpty() ? homeEntryCovers.playlist : categoryPlaylistCover);
+        applyEntryCover(binding.entryChartCover, 2,
+                categoryChartCover.isEmpty() ? homeEntryCovers.chart : categoryChartCover);
+        applyEntryCover(binding.entryArtistCover, 3,
+                categoryArtistCover.isEmpty() ? homeEntryCovers.artist : categoryArtistCover);
+        applyEntryCover(binding.entryDownloadedCover, 4, downloadedEntryCover);
+    }
+
+    private void applyEntryCover(ImageView view, int index, MusicEntryCovers.Cover cover) {
+        String url = cover == null ? "" : cover.url;
+        if (url.equals(entryCoverUrls[index])) return;
+        entryCoverUrls[index] = url;
+        if (url.isEmpty()) {
+            view.setImageDrawable(null);
+            view.setVisibility(View.GONE);
+        } else {
+            view.setVisibility(View.VISIBLE);
+            ImgUtil.load(cover.name, url, view);
+        }
+    }
+
+    /** 入口选中态：壁纸玻璃卡上当前入口标签纯白，其余白70（每日推荐/分类/已下载）。 */
     private void updateEntryStyles() {
         String categoryName = categoryBrowsing && selectedCategory != null
                 && selectedCategory.name != null ? selectedCategory.name : "";
@@ -629,20 +755,10 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     }
 
     private void styleEntry(com.google.android.material.textview.MaterialTextView label, boolean selected) {
-        label.setTextColor(themeColor(label.getContext(), selected
-                ? androidx.appcompat.R.attr.colorPrimary
-                : com.google.android.material.R.attr.colorOnSurface));
+        label.setTextColor(selected ? 0xFFFFFFFF : 0xB3FFFFFF);
     }
 
 
-    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
-    private static int themeColor(android.content.Context context, int attr) {
-        android.content.res.TypedArray array = context.getTheme()
-                .obtainStyledAttributes(new int[]{attr});
-        int color = array.getColor(0, android.graphics.Color.BLACK);
-        array.recycle();
-        return color;
-    }
 
     private int dp(int value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);

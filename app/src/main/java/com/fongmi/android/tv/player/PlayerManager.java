@@ -1471,7 +1471,7 @@ public class PlayerManager implements ParseCallback {
         player = engine.getPlayer();
         playWhenReady = wasPlayWhenReady;
         callback.onPlayerRebuild(player, resetVideoSurface);
-        if (result.needParse() || useParse) {
+        if (!result.isOffline() && (result.needParse() || useParse)) {
             pendingSwitchRestore = true;
             pendingSwitchPositionMs = position;
             pendingSwitchSpeed = speed;
@@ -1504,14 +1504,16 @@ public class PlayerManager implements ParseCallback {
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-player-fresh");
         type = PlayerSetting.sanitizePlayer(type);
-        boolean resetVideoSurface = type != playerType;
+        // 离线集只能 EXO 读下载缓存：本次强制 EXO，用户偏好仍按所选内核保存。
+        int effectiveType = freshSpec.isOffline() ? PlayerSetting.EXO : type;
+        boolean resetVideoSurface = effectiveType != playerType;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         int decode = engine.getDecode();
         prepareSeq++;
         resetLutRuntimeState("switch_player_fresh", true);
         stopNativeAudioSession();
         engine.release();
-        playerType = type;
+        playerType = effectiveType;
         PlayerSetting.putPlayer(type);
         spec = freshSpec;
         bindPlaybackTrace();
@@ -1531,7 +1533,8 @@ public class PlayerManager implements ParseCallback {
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-player-result");
         type = PlayerSetting.sanitizePlayer(type);
-        boolean resetVideoSurface = type != playerType;
+        int effectiveType = result.isOffline() ? PlayerSetting.EXO : type;
+        boolean resetVideoSurface = effectiveType != playerType;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         int decode = engine.getDecode();
         prepareSeq++;
@@ -1539,13 +1542,13 @@ public class PlayerManager implements ParseCallback {
         stopNativeAudioSession();
         stopParse();
         engine.release();
-        playerType = type;
+        playerType = effectiveType;
         PlayerSetting.putPlayer(type);
         engine = buildEngine(playerType, decode);
         player = engine.getPlayer();
         playWhenReady = wasPlayWhenReady;
         callback.onPlayerRebuild(player, resetVideoSurface);
-        if (result.needParse() || useParse) {
+        if (!result.isOffline() && (result.needParse() || useParse)) {
             pendingSwitchRestore = true;
             pendingSwitchPositionMs = position;
             pendingSwitchSpeed = speed;
@@ -5480,6 +5483,11 @@ public class PlayerManager implements ParseCallback {
 
     public void parse(String key, Result result, boolean useParse, MediaMetadata metadata,
                       boolean playWhenReady, long positionMs) {
+        // 离线集误入解析入口时直接播本地/缓存地址，绝不送解析服务。
+        if (result != null && result.isOffline()) {
+            start(PlaySpec.from(result, key, metadata), Constant.TIMEOUT_PLAY, playWhenReady, positionMs);
+            return;
+        }
         endPlaybackTelemetrySession("replace-parse");
         prepareIjkRuntimeForUserPlayback();
         stopParse();
@@ -5570,7 +5578,12 @@ public class PlayerManager implements ParseCallback {
         for (Parse item : web) addParse(queue, item);
         if (!useParse && isPageUrl(result.getUrl().v())) queue.add(null);
         if (queue.isEmpty()) queue.add(null);
-        return queue.size() > 6 ? new ArrayList<>(queue.subList(0, 6)) : queue;
+        if (queue.size() <= 6) return queue;
+        // 截断到 6 个时保留队尾的网页嗅探兜底（null=默认嗅探），
+        // 否则解析多的配置里爱奇艺页最后的嗅探机会被截掉。
+        List<Parse> trimmed = new ArrayList<>(queue.subList(0, 6));
+        if (queue.get(queue.size() - 1) == null && !trimmed.contains(null)) trimmed.set(5, null);
+        return trimmed;
     }
 
     private void addParse(List<Parse> queue, Parse item) {
@@ -5617,7 +5630,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     private boolean reparseForPlayerSwitch(long position, float speed, boolean repeat) {
-        if (spec == null || !spec.canReparse() || !spec.isParseSource()) return false;
+        if (spec == null || spec.isOffline() || !spec.canReparse() || !spec.isParseSource()) return false;
         Result result = spec.getParseResult();
         boolean useParse = spec.isParseUseParse();
         MediaMetadata metadata = spec.getMetadata();
@@ -5698,6 +5711,9 @@ public class PlayerManager implements ParseCallback {
 
     private void setMediaItem(long timeout) {
         if (spec == null || spec.getUrl() == null) return;
+        // 所有入口（切内核/切解码/重试）统一兜底：离线集只能 EXO 读下载缓存，
+        // 切到 MPV/IJK 后再 setMediaItem 也要先切回 EXO，否则播不了。
+        if (spec.isOffline()) forceExoEngine();
         int seq = ++prepareSeq;
         if (rejectMpvDrmMedia()) return;
         if (LocalProxyDebug.shouldAwaitReady(spec.getUrl())) {
@@ -6600,8 +6616,13 @@ public class PlayerManager implements ParseCallback {
             Notify.show(ResUtil.getString(R.string.adult_blocked));
             return;
         }
-        // 解析“成功”但拿回的还是视频站页面地址（如爱奇艺页），播了也无音视频轨，换下一个解析。
-        if (isPageUrl(url) && tryNextParse("page-url")) return;
+        // 解析“成功”但拿回的还是视频站页面地址（如爱奇艺页），播了也无音视频轨，换下一个解析；
+        // 没有下一个时走解析失败兜底，不要把页面地址硬塞给播放器。
+        if (TextUtils.isEmpty(url) || isPageUrl(url)) {
+            if (tryNextParse("page-url")) return;
+            onParseError();
+            return;
+        }
         parseQueue = null;
         parseQueueResult = null;
         if (!TextUtils.isEmpty(from)) Notify.show(ResUtil.getString(R.string.parse_from, from));

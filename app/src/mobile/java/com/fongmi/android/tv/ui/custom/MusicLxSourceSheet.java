@@ -91,9 +91,13 @@ public final class MusicLxSourceSheet {
     private MusicLxSourceSheet() {
     }
 
-    /** 全部源计数：已启用点播源数 + 洛雪（有启用源才算 1）。 */
+    /**
+     * 全部源计数：已启用点播源数 + 已启用洛雪源数（逐个计，不把多个洛雪源合并成 1，
+     * 否则启用 2 个洛雪、点播全停用时显示「全部源 · 1」与弹层「启用 2」对不上，
+     * 用户会以为没启用源却仍显示网易/QQ/酷我/酷狗歌单）。
+     */
     public static int allSourceCount(int enabledAudioSiteCount) {
-        return enabledAudioSiteCount + (MusicSourceManager.hasEnabledSources() ? 1 : 0);
+        return enabledAudioSiteCount + MusicSourceManager.enabledSources().size();
     }
 
     /** 已启用点播音乐源数（全部源·N 的点播部分）。 */

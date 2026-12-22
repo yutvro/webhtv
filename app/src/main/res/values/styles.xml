@@ -13,6 +13,12 @@
         <item name="cornerSize">8dp</item>
     </style>
 
+    <!-- 音乐五入口真实封面：与入口占位底 shape_music_entry_icon 同为 16dp 圆角 -->
+    <style name="Music.EntryCover" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">16dp</item>
+    </style>
+
     <style name="Vod.Circle">
         <item name="cornerFamily">rounded</item>
         <item name="cornerSize">50%</item>

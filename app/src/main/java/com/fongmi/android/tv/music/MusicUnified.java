@@ -200,18 +200,31 @@ public final class MusicUnified {
         public final String kind;
         /** 洛雪项简介/曲数等展示文案；T4 项为空，remarks() 回退 vod remarks。 */
         public final String description;
+        /** 歌手去重合并的其它来源同一歌手项（不含自身）；未合并为空表。点开时各源歌曲合并去重。 */
+        public final List<Item> merged;
 
         Item(Vod vod, String siteKey, String sourceLabel) {
             this(vod, siteKey, sourceLabel, "", KIND_T4, "");
         }
 
         Item(Vod vod, String siteKey, String sourceLabel, String platformId, String kind, String description) {
+            this(vod, siteKey, sourceLabel, platformId, kind, description, new ArrayList<>());
+        }
+
+        Item(Vod vod, String siteKey, String sourceLabel, String platformId, String kind,
+             String description, List<Item> merged) {
             this.vod = vod;
             this.siteKey = siteKey;
             this.sourceLabel = sourceLabel;
             this.platformId = platformId == null ? "" : platformId;
             this.kind = TextUtils.isEmpty(kind) ? KIND_T4 : kind;
             this.description = description == null ? "" : description;
+            this.merged = merged == null ? new ArrayList<>() : merged;
+        }
+
+        /** 合并来源总数（含自身）。 */
+        public int mergedCount() {
+            return merged.size() + 1;
         }
 
         public boolean isLx() {
@@ -413,6 +426,42 @@ public final class MusicUnified {
         }
     }
 
+    // ---------- 已启用源过滤（停用即不展示，含旧快照/在途请求） ----------
+
+    /** 当前已启用点播音乐站 key 集合（每次现读启停状态，不吃旧快照）。 */
+    private static Set<String> enabledSiteKeys() {
+        Set<String> keys = new HashSet<>();
+        for (Site site : MusicT4.audioSites()) keys.add(site.getKey());
+        return keys;
+    }
+
+    /** 分类映射只保留当前已启用来源：T4 站须启用，洛雪伪站点须有启用洛雪源。 */
+    private static Category enabledCategory(Category category) {
+        if (category == null) return null;
+        Set<String> keys = enabledSiteKeys();
+        boolean lxEnabled = MusicSourceManager.hasEnabledSources();
+        List<SiteCategory> kept = new ArrayList<>();
+        for (SiteCategory siteCategory : category.sites) {
+            if (siteCategory.isLx() ? lxEnabled : keys.contains(siteCategory.siteKey)) kept.add(siteCategory);
+        }
+        return kept.size() == category.sites.size() ? category
+                : new Category(category.id, category.name, kept);
+    }
+
+    private static boolean isItemEnabled(Item item, Set<String> keys, boolean lxEnabled) {
+        return item != null && (item.isLx() ? lxEnabled : keys.contains(item.siteKey));
+    }
+
+    /** 该混排项的来源当前是否已启用（UI 过滤分页旧页/恢复缓存用，现读启停状态）。 */
+    public static boolean isItemEnabled(Item item) {
+        return isItemEnabled(item, enabledSiteKeys(), MusicSourceManager.hasEnabledSources());
+    }
+
+    private static boolean isCandidateEnabled(Candidate candidate, Set<String> keys, boolean lxEnabled) {
+        if (candidate == null || candidate.track == null) return false;
+        return "lx".equals(candidate.kind) ? lxEnabled : keys.contains(candidate.track.t4SiteKey);
+    }
+
     // ---------- 首页混排 ----------
 
     /**
@@ -442,6 +491,8 @@ public final class MusicUnified {
                 List<Candidate> hot = new ArrayList<>();
                 String failure = null;
                 try {
+                    // 发起后被停用的站不再拉取（快照层还会再过滤一遍）。
+                    if (!MusicT4.isSiteEnabled(site)) throw new IOException("已停用");
                     Result result = siteCall(site.getKey(), () -> SiteApi.homeContent(site));
                     if (result != null) {
                         if (result.getTypes() != null) types.addAll(result.getTypes());
@@ -449,7 +500,10 @@ public final class MusicUnified {
                     }
                     hot.addAll(hotFromT4(site, items));
                 } catch (Exception e) {
-                    failure = MusicT4.shortName(site) + "：" + messageOf(e);
+                    // 已停用不是失败，不进 failedSources 误报。
+                    if (MusicT4.isSiteEnabled(site)) {
+                        failure = MusicT4.shortName(site) + "：" + messageOf(e);
+                    }
                 }
                 Home snapshot;
                 synchronized (state) {
@@ -471,12 +525,17 @@ public final class MusicUnified {
                 List<Candidate> hot = new ArrayList<>();
                 String failure = null;
                 try {
-                    LxHome lx = loadLxHome(platform);
-                    items.addAll(lx.items);
-                    hot.addAll(lx.hot);
-                    failure = lx.failure;
+                    // 发起后洛雪被全部停用则不再拉平台数据（快照层还会再过滤）。
+                    if (MusicSourceManager.hasEnabledSources()) {
+                        LxHome lx = loadLxHome(platform);
+                        items.addAll(lx.items);
+                        hot.addAll(lx.hot);
+                        failure = lx.failure;
+                    }
                 } catch (Exception e) {
-                    failure = platform.name + "：" + messageOf(e);
+                    if (MusicSourceManager.hasEnabledSources()) {
+                        failure = platform.name + "：" + messageOf(e);
+                    }
                 }
                 Home snapshot;
                 synchronized (state) {
@@ -648,10 +707,14 @@ public final class MusicUnified {
 
         /** 调用方须持有 this 锁。分类合并与混排每次按源固定序重建，顺序不随到达先后漂移。 */
         Home snapshot() {
+            // 现读启停状态：请求发起后被停用的源，其分类/歌单/热歌都不进快照。
+            Set<String> enabledKeys = enabledSiteKeys();
+            boolean lxEnabled = MusicSourceManager.hasEnabledSources();
             Map<String, CategoryBuilder> builders = new LinkedHashMap<>();
             int seq = 0;
             for (int i = 0; i < sites.size(); i++) {
                 Site site = sites.get(i);
+                if (!enabledKeys.contains(site.getKey())) continue;
                 boolean regular = MusicT4.isRegularSite(site);
                 for (Class type : types.get(i)) {
                     if (type == null || TextUtils.isEmpty(type.getTypeId())) continue;
@@ -667,8 +730,10 @@ public final class MusicUnified {
                             new SiteCategory(site.getKey(), MusicT4.shortName(site), type.getTypeId(), typeName));
                 }
             }
-            // 洛雪伪站点并入歌单/榜单/歌手/新碟：没有 T4 时分类也齐全。
+            // 洛雪伪站点并入歌单/榜单/歌手/新碟：没有 T4 时分类也齐全；
+            // 洛雪已全部停用时伪站点分类一并消失。
             for (MusicPlatforms.Platform platform : platforms) {
+                if (!lxEnabled) break;
                 addLxCategory(builders, "歌单", KIND_PLAYLIST, platform);
                 addLxCategory(builders, "榜单", KIND_CHART, platform);
                 addLxCategory(builders, "歌手", KIND_ARTIST, platform);
@@ -680,8 +745,16 @@ public final class MusicUnified {
             for (CategoryBuilder builder : sorted) {
                 categories.add(new Category(builder.name, builder.name, new ArrayList<>(builder.sites.values())));
             }
-            return new Home(categories, interleave(items), mergeHot(hot), new ArrayList<>(failures),
-                    done, total(), done >= total());
+            List<List<Item>> visibleItems = new ArrayList<>();
+            List<List<Candidate>> visibleHot = new ArrayList<>();
+            for (int i = 0; i < items.size(); i++) {
+                boolean sourceEnabled = i < sites.size()
+                        ? enabledKeys.contains(sites.get(i).getKey()) : lxEnabled;
+                visibleItems.add(sourceEnabled ? items.get(i) : new ArrayList<>());
+                visibleHot.add(sourceEnabled ? hot.get(i) : new ArrayList<>());
+            }
+            return new Home(categories, interleave(visibleItems), mergeHot(visibleHot),
+                    new ArrayList<>(failures), done, total(), done >= total());
         }
 
         private void addLxCategory(Map<String, CategoryBuilder> builders, String name, String kind,
@@ -782,10 +855,12 @@ public final class MusicUnified {
      * （无分页，第一页全量、后续页为空且不贡献 hasMore）。
      * category 应取自最新 Home 快照（首页未 complete 时站点映射可能不全）。
      */
-    public static Token loadCategory(Category category, int page, CategoryCallback callback) {
+    public static Token loadCategory(Category rawCategory, int page, CategoryCallback callback) {
         Token token = new Token();
+        // 旧分类快照可能含已停用源：只拉当前已启用来源，全部停用直接报错不清旧网格靠 UI。
+        Category category = enabledCategory(rawCategory);
         if (category == null || category.sites.isEmpty()) {
-            postError(token, () -> callback.onError("该分类暂无可用来源"));
+            postError(token, () -> callback.onError("该分类暂无已启用来源，请在全部源中启用"));
             return token;
         }
         int requestPage = Math.max(1, page);
@@ -799,8 +874,10 @@ public final class MusicUnified {
                 String failure = null;
                 try {
                     if (siteCategory.isLx()) {
-                        if (requestPage == 1) items.addAll(lxCategoryItems(siteCategory));
-                    } else {
+                        if (requestPage == 1 && MusicSourceManager.hasEnabledSources()) {
+                            items.addAll(lxCategoryItems(siteCategory));
+                        }
+                    } else if (enabledSiteKeys().contains(siteCategory.siteKey)) {
                         Site site = findSite(siteCategory.siteKey);
                         Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
                                 siteCategory.siteKey, siteCategory.typeId, String.valueOf(requestPage), false, new HashMap<>()));
@@ -821,7 +898,19 @@ public final class MusicUnified {
                     state.hasMore = state.hasMore || hasMore;
                     if (failure != null) state.failures.add(failure);
                     state.done++;
-                    snapshot = new CategoryPage(category, requestPage, interleave(state.items), state.hasMore,
+                    // 在途被停用的源不进快照（hasMore 若只来自停用源，下一页拉取会被过滤报错兜底）。
+                    Set<String> enabledKeys = enabledSiteKeys();
+                    boolean lxEnabled = MusicSourceManager.hasEnabledSources();
+                    List<List<Item>> visible = new ArrayList<>();
+                    for (List<Item> perSite : state.items) {
+                        List<Item> kept = new ArrayList<>();
+                        for (Item item : perSite) {
+                            if (isItemEnabled(item, enabledKeys, lxEnabled)) kept.add(item);
+                        }
+                        visible.add(kept);
+                    }
+                    snapshot = new CategoryPage(category, requestPage,
+                            isArtistCategory(category) ? mergeArtists(interleave(visible)) : interleave(visible), state.hasMore,
                             new ArrayList<>(state.failures), state.done, category.sites.size(),
                             state.done >= category.sites.size());
                 }
@@ -869,7 +958,55 @@ public final class MusicUnified {
      */
     public static List<MusicTrack> tracksSync(Item item) throws IOException {
         if (item == null || TextUtils.isEmpty(item.id())) throw new IOException("歌单无效");
-        if (item.isLx()) return lxTracksSync(item);
+        if (!item.merged.isEmpty()) return mergedTracksSync(item);
+        return tracksSyncSingle(item);
+    }
+
+    /** 合并歌手点开：各来源歌曲轮转混排、同名同歌手去重；单源失败/停用跳过，全失败才报错。 */
+    private static List<MusicTrack> mergedTracksSync(Item item) throws IOException {
+        List<Item> sources = new ArrayList<>();
+        sources.add(item);
+        sources.addAll(item.merged);
+        List<List<MusicTrack>> perSource = new ArrayList<>();
+        String firstError = null;
+        for (Item source : sources) {
+            try {
+                // merged 里的项自身 merged 为空表，走单源拉取不递归。
+                perSource.add(tracksSyncSingle(source));
+            } catch (Exception e) {
+                if (firstError == null) firstError = messageOf(e);
+                perSource.add(new ArrayList<>());
+            }
+        }
+        List<MusicTrack> merged = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int max = 0;
+        for (List<MusicTrack> tracks : perSource) max = Math.max(max, tracks.size());
+        for (int i = 0; i < max; i++) {
+            for (List<MusicTrack> tracks : perSource) {
+                if (i >= tracks.size()) continue;
+                MusicTrack track = tracks.get(i);
+                String key = normalize(track.name) + "|" + singerKey(track, track.sourceLabel);
+                if (seen.add(key)) merged.add(track);
+            }
+        }
+        if (merged.isEmpty()) {
+            throw new IOException(TextUtils.isEmpty(firstError) ? "该歌手暂无歌曲" : firstError);
+        }
+        return merged;
+    }
+
+    private static List<MusicTrack> tracksSyncSingle(Item item) throws IOException {
+        // 旧列表里的歌单若来源已停用，不再拉详情（启用后刷新列表即可）。
+        if (item.isLx()) {
+            if (!MusicSourceManager.hasEnabledSources()) {
+                throw new IOException("洛雪音源未启用，请在全部源中启用后重试");
+            }
+            return lxTracksSync(item);
+        }
+        if (!enabledSiteKeys().contains(item.siteKey)) {
+            throw new IOException("该音乐源未启用，请在全部源中启用后重试");
+        }
         Site site = findSite(item.siteKey);
         if (site != null && !site.isEmpty() && MusicT4.isAdultMusicSite(site)) {
             throw new IOException("该来源已被成人过滤屏蔽");
@@ -980,10 +1117,11 @@ public final class MusicUnified {
      * （T4 与洛雪伪站点同口径），逐个拉歌曲汇总队列（单项失败跳过）。
      * 主线程回调，队列顺序为混排项序、项内原序。
      */
-    public static Token loadCategoryTracks(Category category, int limitItems, TracksCallback callback) {
+    public static Token loadCategoryTracks(Category rawCategory, int limitItems, TracksCallback callback) {
         Token token = new Token();
+        Category category = enabledCategory(rawCategory);
         if (category == null || category.sites.isEmpty()) {
-            postError(token, () -> callback.onError("该分类暂无可用来源"));
+            postError(token, () -> callback.onError("该分类暂无已启用来源，请在全部源中启用"));
             return token;
         }
         EXECUTOR.execute(() -> {
@@ -993,8 +1131,10 @@ public final class MusicUnified {
                     List<Item> items = new ArrayList<>();
                     try {
                         if (siteCategory.isLx()) {
-                            items.addAll(lxCategoryItems(siteCategory));
-                        } else {
+                            if (MusicSourceManager.hasEnabledSources()) {
+                                items.addAll(lxCategoryItems(siteCategory));
+                            }
+                        } else if (enabledSiteKeys().contains(siteCategory.siteKey)) {
                             Site site = findSite(siteCategory.siteKey);
                             Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
                                     siteCategory.siteKey, siteCategory.typeId, "1", false, new HashMap<>()));
@@ -1005,7 +1145,7 @@ public final class MusicUnified {
                     }
                     perSite.add(items);
                 }
-                List<Item> mixed = interleave(perSite);
+                List<Item> mixed = isArtistCategory(category) ? mergeArtists(interleave(perSite)) : interleave(perSite);
                 int limit = Math.min(mixed.size(), Math.max(1, limitItems));
                 List<MusicTrack> all = new ArrayList<>();
                 for (int i = 0; i < limit; i++) {
@@ -1123,9 +1263,11 @@ public final class MusicUnified {
                 List<Candidate> found = new ArrayList<>();
                 String failure = null;
                 try {
-                    found.addAll(searchSite(site, query));
+                    if (MusicT4.isSiteEnabled(site)) found.addAll(searchSite(site, query));
                 } catch (Exception e) {
-                    failure = MusicT4.shortName(site) + "：" + messageOf(e);
+                    if (MusicT4.isSiteEnabled(site)) {
+                        failure = MusicT4.shortName(site) + "：" + messageOf(e);
+                    }
                 }
                 SearchResult snapshot;
                 synchronized (state) {
@@ -1142,9 +1284,13 @@ public final class MusicUnified {
                 List<Candidate> found = new ArrayList<>();
                 String failure = null;
                 try {
-                    found.addAll(searchPlatform(platform, query));
+                    if (MusicSourceManager.hasEnabledSources()) {
+                        found.addAll(searchPlatform(platform, query));
+                    }
                 } catch (Exception e) {
-                    failure = platform.name + "：" + messageOf(e);
+                    if (MusicSourceManager.hasEnabledSources()) {
+                        failure = platform.name + "：" + messageOf(e);
+                    }
                 }
                 SearchResult snapshot;
                 synchronized (state) {
@@ -1247,7 +1393,14 @@ public final class MusicUnified {
 
         /** 调用方须持有 this 锁。每次按已到达候选全量重合并，增量快照自洽。 */
         SearchResult snapshot(String query) {
-            return new SearchResult(query, merge(candidates, query), new ArrayList<>(failures),
+            // 在途被停用的源候选不进合并结果（同歌其它已启用源候选保留）。
+            Set<String> enabledKeys = enabledSiteKeys();
+            boolean lxEnabled = MusicSourceManager.hasEnabledSources();
+            List<Candidate> visible = new ArrayList<>();
+            for (Candidate candidate : candidates) {
+                if (isCandidateEnabled(candidate, enabledKeys, lxEnabled)) visible.add(candidate);
+            }
+            return new SearchResult(query, merge(visible, query), new ArrayList<>(failures),
                     done, total, done >= total);
         }
     }
@@ -1549,6 +1702,63 @@ public final class MusicUnified {
             items.add(new Item(vod, siteKey, label));
         }
         return items;
+    }
+
+    private static boolean isArtistCategory(Category category) {
+        if (category == null) return false;
+        if ("歌手".equals(category.name)) return true;
+        for (SiteCategory siteCategory : category.sites) {
+            if (KIND_ARTIST.equals(siteCategory.kind)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 歌手去重合并源：同名歌手（归一化）只留一张卡，保留首现位置与封面（首现无封面取后续），
+     * 其余来源挂到 merged，徽标拼全部来源名，点开各源歌曲合并（见 mergedTracksSync）。
+     * 同源重复同名也合并；名字归一化为空的不合并。
+     */
+    private static List<Item> mergeArtists(List<Item> items) {
+        Map<String, Item> firstByKey = new LinkedHashMap<>();
+        Map<String, List<Item>> alternates = new LinkedHashMap<>();
+        List<Item> order = new ArrayList<>();
+        for (Item item : items) {
+            String key = normalize(item.name());
+            if (key.isEmpty() || !firstByKey.containsKey(key)) {
+                if (!key.isEmpty()) {
+                    firstByKey.put(key, item);
+                    alternates.put(key, new ArrayList<>());
+                }
+                order.add(item);
+            } else {
+                alternates.get(key).add(item);
+            }
+        }
+        List<Item> result = new ArrayList<>();
+        for (Item item : order) {
+            List<Item> others = alternates.get(normalize(item.name()));
+            if (others == null || others.isEmpty()) {
+                result.add(item);
+                continue;
+            }
+            List<String> labels = new ArrayList<>();
+            if (!TextUtils.isEmpty(item.sourceLabel)) labels.add(item.sourceLabel);
+            String cover = item.cover();
+            for (Item other : others) {
+                if (!TextUtils.isEmpty(other.sourceLabel) && !labels.contains(other.sourceLabel)) {
+                    labels.add(other.sourceLabel);
+                }
+                if (TextUtils.isEmpty(cover)) cover = other.cover();
+            }
+            Vod vod = new Vod();
+            vod.setId(item.id());
+            vod.setName(item.name());
+            vod.setPic(cover == null ? "" : cover);
+            String label = String.join("·", labels);
+            String description = "歌手 · " + (others.size() + 1) + "个源";
+            result.add(new Item(vod, item.siteKey, label, item.platformId, item.kind, description, others));
+        }
+        return result;
     }
 
     /** 按源序轮转混排并按 站+kind+id 去重（洛雪歌单/榜单 id 可能同号），任一源排前面都不会整段霸屏。 */

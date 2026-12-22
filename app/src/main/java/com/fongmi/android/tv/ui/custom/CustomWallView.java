@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -98,10 +99,42 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     private void refresh() {
         if (!isReady()) return;
         long start = System.currentTimeMillis();
-        stop();
-        load();
+        try {
+            stop();
+            load();
+        } catch (Throwable e) {
+            // 壁纸是装饰层：加载失败只回退静态图，绝不崩、绝不弹配置错误。
+            SpiderDebug.log("startup", "wall load fallback error=%s", e.toString());
+            fallbackStatic();
+        }
         theme();
         SpiderDebug.log("startup", "wall refresh cost=%sms", System.currentTimeMillis() - start);
+    }
+
+    /** 视频/GIF 播放失败或文件不可用时：停掉动态层，显示静态快照，无快照则内置静态图。 */
+    private void fallbackStatic() {
+        try {
+            if (player != null) {
+                player.stop();
+                player.clearMediaItems();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (video != null) {
+            video.setPlayer(null);
+            video.setVisibility(GONE);
+        }
+        if (drawable != null) {
+            drawable.stop();
+            drawable.recycle();
+            drawable = null;
+        }
+        try {
+            loadImage();
+        } catch (Throwable e) {
+            // 连静态图都显示不了时退到纯色，仍然不崩。
+            if (binding != null && binding.image != null) binding.image.setImageDrawable(new ColorDrawable(DEFAULT_WALL_COLOR));
+        }
     }
 
     private boolean isReady() {
@@ -176,7 +209,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         else if (isBuiltInDesign(wall, type)) loadDesign(wall);
         else if (isGreen(wall, type)) binding.image.setImageResource(R.drawable.wallpaper_1);
         else if (cache != null) binding.image.setImageDrawable(cache);
-        else binding.image.setImageDrawable(new ColorDrawable(DEFAULT_WALL_COLOR));
+        else loadDesign(Setting.WALL_DREAM_PURPLE);
     }
 
     private int getDesignResId(int wall) {
@@ -214,13 +247,25 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
 
     private void loadVideo(File file) {
         if (!isReady()) return;
-        ensurePlayer();
-        ensureVideoView();
-        video.setPlayer(player);
-        video.setVisibility(VISIBLE);
-        binding.image.setImageDrawable(cache());
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)));
-        player.prepare();
+        if (file == null || !file.exists() || file.length() == 0) {
+            loadImage();
+            return;
+        }
+        try {
+            ensurePlayer();
+            ensureVideoView();
+            // 视频首帧出来前先垫静态图：有快照用快照，没有用内置静态图，不留空白。
+            Drawable cache = cache();
+            if (cache != null) binding.image.setImageDrawable(cache);
+            else loadDesign(Setting.WALL_DREAM_PURPLE);
+            video.setPlayer(player);
+            video.setVisibility(VISIBLE);
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)));
+            player.prepare();
+        } catch (Throwable e) {
+            SpiderDebug.log("startup", "wall video fallback error=%s", e.toString());
+            fallbackStatic();
+        }
     }
 
     private void loadGif(File file) {
@@ -265,7 +310,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     private GifDrawable gif(File file) {
         try {
             return new GifDrawable(file);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             return null;
         }
     }
@@ -276,6 +321,14 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         player.setRepeatMode(Player.REPEAT_MODE_ALL);
         player.setPlayWhenReady(true);
         player.mute();
+        // 解码/容器不支持等播放错误：隐藏视频层回退静态图，不黑屏、不报错。
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                SpiderDebug.log("startup", "wall video error fallback code=%s", error.errorCode);
+                if (isReady()) fallbackStatic();
+            }
+        });
     }
 
     private void ensureVideoView() {

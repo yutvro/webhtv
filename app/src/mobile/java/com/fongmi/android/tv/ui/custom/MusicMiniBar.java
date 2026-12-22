@@ -12,7 +12,7 @@ import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
 import com.fongmi.android.tv.utils.ImgUtil;
 
 /**
- * 底部悬浮播放条（主题 colorPrimary 底 / colorOnPrimary 字），首页、搜索和歌单页共用。
+ * 底部悬浮播放条（半透明黑玻璃透壁纸 + 白字，三键同圆圈），首页、搜索和歌单页共用。
  * 按钮序：关闭 X（暂停左侧）→ 暂停/播放 → 下一首；X 停播并收起（MusicPlayer.close）。
  */
 public class MusicMiniBar implements MusicPlayer.Listener {

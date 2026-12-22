@@ -61,6 +61,7 @@ public class CustomWebView extends WebView implements DialogInterface.OnDismissL
     private String from;
     private String key;
     private String url;
+    private Map<String, String> pageHeaders;
 
     public static CustomWebView create(@NonNull Context context) {
         return new CustomWebView(context);
@@ -109,7 +110,7 @@ public class CustomWebView extends WebView implements DialogInterface.OnDismissL
 
     private void start(Map<String, String> headers) {
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true);
-        Map<String, String> pageHeaders = WebSniffHeaders.forPage(headers, getSettings().getUserAgentString());
+        pageHeaders = WebSniffHeaders.forPage(headers, getSettings().getUserAgentString());
         checkHeader(url, pageHeaders);
         SpiderDebug.log("webview-parse", "page headers input=%s applied=%s ua=%s", headers == null ? "[]" : headers.keySet(), pageHeaders.keySet(), getSettings().getUserAgentString());
         loadUrl(url, pageHeaders);
@@ -223,20 +224,44 @@ public class CustomWebView extends WebView implements DialogInterface.OnDismissL
             Spider spider = VodConfig.get().getSite(key).spider();
             if (spider.manualVideoCheck()) return spider.isVideoFormat(url);
             return Sniffer.isVideoFormat(url);
-        } catch (Exception ignored) {
-            return Sniffer.isVideoFormat(url);
+        } catch (Throwable ignored) {
+            // 规则正则非法等异常不能从 shouldInterceptRequest 抛出去，
+            // 否则整页嗅探中断；退回内置嗅探，仍失败就当不是视频。
+            try {
+                return Sniffer.isVideoFormat(url);
+            } catch (Throwable ignoredAgain) {
+                return false;
+            }
         }
     }
 
     private void onParseAdd(Map<String, String> headers, String url) {
         ParseCallback cb = callbackRef.get();
         if (cb == null) return;
-        post(() -> CustomWebView.create(App.get()).start(key, from, headers, url, click, cb, false));
+        // 子播放页接力嗅探：父页计时不能再把整条解析判失败（子页刚开始
+        // 加载父页就超时，子页嗅到的直链会被 done 守卫丢弃）。停父页
+        // 但不报错，子页自带计时。
+        Map<String, String> merged = mergeHeaders(headers);
+        App.removeCallbacks(timer);
+        post(() -> CustomWebView.create(App.get()).start(key, from, merged, url, click, cb, false));
+    }
+
+    /** 嗅探成功头：页面头打底，实际媒体请求头覆盖；缺 UA/Referer 时补齐。 */
+    private Map<String, String> mergeHeaders(Map<String, String> requestHeaders) {
+        Map<String, String> merged = new java.util.HashMap<>();
+        if (pageHeaders != null) merged.putAll(pageHeaders);
+        if (requestHeaders != null) merged.putAll(requestHeaders);
+        boolean hasUa = merged.keySet().stream().anyMatch(HttpHeaders.USER_AGENT::equalsIgnoreCase);
+        if (!hasUa && getSettings().getUserAgentString() != null) merged.put(HttpHeaders.USER_AGENT, getSettings().getUserAgentString());
+        boolean hasReferer = merged.keySet().stream().anyMatch(HttpHeaders.REFERER::equalsIgnoreCase);
+        String current = getUrl();
+        if (!hasReferer && current != null && current.startsWith("http")) merged.put(HttpHeaders.REFERER, current);
+        return merged;
     }
 
     private void onParseSuccess(Map<String, String> headers, String url) {
         ParseCallback cb = callbackRef.getAndSet(null);
-        if (cb != null) cb.onParseSuccess(headers, url, from);
+        if (cb != null) cb.onParseSuccess(mergeHeaders(headers), url, from);
         post(() -> stop(false));
     }
 

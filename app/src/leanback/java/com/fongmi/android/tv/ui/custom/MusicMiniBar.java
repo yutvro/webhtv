@@ -11,7 +11,7 @@ import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
 import com.fongmi.android.tv.utils.ImgUtil;
 
-/** 底部播放条（深色条）：整条进播放页，关闭 X 在暂停左侧（X → 暂停 → 下一首）。 */
+/** 底部播放条（半透明黑玻璃透壁纸，三键同圆圈）：整条进播放页，关闭 X 在暂停左侧（X → 暂停 → 下一首）。 */
 public class MusicMiniBar implements MusicPlayer.Listener {
 
     private final ViewMusicMiniBinding binding;

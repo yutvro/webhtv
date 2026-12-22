@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 壁纸上玻璃卡：半透明白 + 白描边，透出主程序壁纸（同首页），不用主题 surface/primary 拼色 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:radius="26dp" />
-    <solid android:color="?attr/colorSurface" />
+    <corners android:radius="22dp" />
+    <solid android:color="@color/white_20" />
+    <stroke android:width="1dp" android:color="@color/white_30" />
 </shape>

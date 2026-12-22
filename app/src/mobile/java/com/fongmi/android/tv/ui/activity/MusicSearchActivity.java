@@ -25,6 +25,7 @@ import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -142,6 +143,8 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         lastKeyword = keyword;
         hideKeyboard();
         if (searchToken != null) searchToken.cancel();
+        // 先清旧结果：停用源后重搜，未启用源的旧结果不能在等待/无源报错时残留。
+        adapter.setItems(new ArrayList<>());
         setStatus(""); // 加载中不显示「正在加载…」文字，靠 summary 报已搜源数
         setSummary("正在搜全部源…");
         searchToken = MusicUnified.search(keyword, new MusicUnified.SearchCallback() {
@@ -169,6 +172,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             @Override
             public void onError(String message) {
                 if (binding == null || !keyword.equals(lastKeyword)) return;
+                adapter.setItems(new ArrayList<>());
                 setSummary("");
                 setStatus("搜索失败：" + message);
             }

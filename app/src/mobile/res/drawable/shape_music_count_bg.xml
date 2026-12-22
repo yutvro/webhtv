@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 歌单来源徽标：主题 colorSecondaryContainer 底（文字 colorOnSecondaryContainer） -->
+<!-- 歌单来源徽标：封面图上半透明黑底 + 白字 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:radius="12dp" />
-    <solid android:color="?attr/colorSecondaryContainer" />
+    <solid android:color="@color/black_60" />
 </shape>

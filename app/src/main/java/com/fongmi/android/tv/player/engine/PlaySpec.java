@@ -51,7 +51,9 @@ public class PlaySpec {
     }
 
     public static PlaySpec fromParse(Result result, String key, MediaMetadata metadata, boolean useParse) {
-        return new PlaySpec(key, null, null, result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata).setSource(result, true, useParse);
+        // 离线标记必须带上：误入解析路径时引擎选择/下载缓存仍靠它，
+        // 丢了会切到 MPV/IJK 或读在线缓存，已下载集反而播不了。
+        return new PlaySpec(key, null, null, result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata).setSource(result, true, useParse).setOffline(result.isOffline());
     }
 
     private PlaySpec(String key, String url, Map<String, String> headers, String format, Drm drm, List<Sub> subs, List<Danmaku> danmakus, MediaMetadata metadata) {
@@ -60,7 +62,9 @@ public class PlaySpec {
         this.drm = drm;
         this.subs = subs;
         this.format = format;
-        this.headers = headers;
+        // 拷贝一份：入参常与站点/解析配置共用同一 Map，后续 checkUa 补 UA、
+        // 删 Range 等不能污染配置，否则换集/换源会带上上一源的 Referer/Cookie。
+        this.headers = headers == null ? null : new HashMap<>(headers);
         this.danmakus = danmakus;
         this.metadata = metadata;
     }
@@ -91,7 +95,7 @@ public class PlaySpec {
     }
 
     public void setHeaders(Map<String, String> headers) {
-        this.headers = headers;
+        this.headers = headers == null ? null : new HashMap<>(headers);
     }
 
     public String getFormat() {
@@ -180,6 +184,14 @@ public class PlaySpec {
 
     public PlaySpec checkUa() {
         if (headers == null) headers = new HashMap<>();
+        // 归一化别名键：源给的 ua/referrer 引擎不认，还会被默认 UA 覆盖。
+        for (String key : new ArrayList<>(headers.keySet())) {
+            if (key == null) continue;
+            String fixed = UrlUtil.fixHeader(key);
+            if (!fixed.equals(key) && headers.keySet().stream().noneMatch(fixed::equalsIgnoreCase)) {
+                headers.put(fixed, headers.remove(key));
+            }
+        }
         if (headers.keySet().stream().noneMatch(HttpHeaders.USER_AGENT::equalsIgnoreCase)) headers.put(HttpHeaders.USER_AGENT, Setting.getUa().isEmpty() ? PlayerHelper.getDefaultUa() : Setting.getUa());
         return this;
     }

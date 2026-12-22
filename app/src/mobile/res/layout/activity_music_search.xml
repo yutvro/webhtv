@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 统一搜索：搜全部源合并去重，颜色与主程序统一（主紫底/浅紫卡/深紫徽标） -->
+<!-- 统一搜索：搜全部源合并去重；背景同主程序首页（根透明透壁纸），卡片/搜索半透明白玻璃，白字 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurfaceVariant"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -14,7 +13,7 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="20dp"
-        android:paddingTop="20dp"
+        android:paddingTop="12dp"
         android:paddingEnd="20dp">
 
         <com.google.android.material.textview.MaterialTextView
@@ -22,28 +21,32 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="搜索"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="28sp"
+            android:textColor="@color/white"
+            android:textSize="22sp"
             android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/source"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:backgroundTint="?attr/colorPrimary"
+            android:layout_height="36dp"
+            android:backgroundTint="@color/white_20"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
             android:maxLines="1"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:text="全部源"
             android:textAllCaps="false"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="15sp"
-            app:cornerRadius="21dp" />
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            app:cornerRadius="18dp" />
     </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="20dp"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="10dp"
         android:layout_marginEnd="20dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
@@ -51,29 +54,33 @@
         <EditText
             android:id="@+id/keyword"
             android:layout_width="0dp"
-            android:layout_height="52dp"
+            android:layout_height="44dp"
             android:layout_weight="1"
             android:background="@drawable/shape_music_search_input"
             android:hint="搜索全部音乐源"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
-            android:textColor="?attr/colorOnSurface"
-            android:textColorHint="?attr/colorOnSurfaceVariant"
-            android:textSize="16sp" />
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:textColor="@color/white"
+            android:textColorHint="@color/white_70"
+            android:textSize="15sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/search"
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="12dp"
-            android:backgroundTint="?attr/colorPrimary"
+            android:layout_height="44dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="@color/white_20"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/music_search"
             android:textAllCaps="false"
-            android:textColor="?attr/colorOnSurface"
-            app:cornerRadius="24dp" />
+            android:textColor="@color/white"
+            app:cornerRadius="22dp" />
     </LinearLayout>
 
     <com.google.android.material.textview.MaterialTextView
@@ -83,7 +90,7 @@
         android:layout_marginStart="20dp"
         android:layout_marginTop="12dp"
         android:layout_marginEnd="20dp"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="@color/white_70"
         android:textSize="13sp"
         android:visibility="gone" />
 
@@ -93,7 +100,7 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:padding="12dp"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="@color/white_70"
         android:textSize="14sp"
         android:visibility="gone" />
 
@@ -128,7 +135,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="洛雪音源"
-                android:textColor="?attr/colorOnSurface"
+                android:textColor="@color/white"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -136,7 +143,7 @@
                 android:id="@+id/lxStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textColor="@color/white_70"
                 android:textSize="13sp" />
         </LinearLayout>
 
@@ -145,7 +152,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:text="链接 / 本地 .js 导入，网易·QQ·酷我·酷狗·咪咕"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textColor="@color/white_70"
             android:textSize="13sp" />
 
         <LinearLayout
@@ -159,10 +166,10 @@
                 android:layout_width="0dp"
                 android:layout_height="44dp"
                 android:layout_weight="1"
-                android:backgroundTint="?attr/colorSurface"
+                android:backgroundTint="@color/white_20"
                 android:text="＋ 导入洛雪源"
                 android:textAllCaps="false"
-                android:textColor="?attr/colorOnSurface"
+                android:textColor="@color/white"
                 android:textSize="14sp"
                 app:cornerRadius="22dp" />
 
@@ -172,10 +179,10 @@
                 android:layout_height="44dp"
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
-                android:backgroundTint="?attr/colorSecondaryContainer"
+                android:backgroundTint="@color/white_20"
                 android:text="管理音源"
                 android:textAllCaps="false"
-                android:textColor="?attr/colorOnSurface"
+                android:textColor="@color/white"
                 android:textSize="14sp"
                 app:cornerRadius="22dp" />
         </LinearLayout>

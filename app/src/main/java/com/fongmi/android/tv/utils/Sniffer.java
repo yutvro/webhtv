@@ -33,13 +33,23 @@ public class Sniffer {
     }
 
     public static boolean isVideoFormat(String url) {
+        if (url == null || url.isEmpty()) return false;
         Rule rule = getRule(UrlUtil.uri(url));
         for (String exclude : rule.getExclude()) if (url.contains(exclude)) return false;
-        for (String exclude : rule.getExclude()) if (Pattern.compile(exclude).matcher(url).find()) return false;
+        for (String exclude : rule.getExclude()) if (matches(exclude, url)) return false;
         for (String regex : rule.getRegex()) if (url.contains(regex)) return true;
-        for (String regex : rule.getRegex()) if (Pattern.compile(regex).matcher(url).find()) return true;
+        for (String regex : rule.getRegex()) if (matches(regex, url)) return true;
         if (url.contains("url=http") || url.contains("v=http") || url.contains(".html")) return false;
         return SNIFFER.matcher(url).find();
+    }
+
+    /** 配置里的规则未必是合法正则（常是纯字符串），非法时按不匹配处理。 */
+    private static boolean matches(String regex, String url) {
+        try {
+            return Pattern.compile(regex).matcher(url).find();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static List<String> getScript(Uri uri) {

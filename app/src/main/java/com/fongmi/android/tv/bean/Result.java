@@ -224,7 +224,14 @@ public class Result implements Parcelable {
     }
 
     public void setHeader(Map<String, String> header) {
-        if (getHeader().isEmpty()) this.header = header;
+        if (header == null || header.isEmpty()) return;
+        // 合并补齐而非只在为空时整体替换：站点 header 与蜘蛛返回的 header
+        // 往往各带一半（UA 在站点、Referer 在蜘蛛），旧逻辑会丢掉其中一半，
+        // 导致部分源 403 播不了。已有键优先（蜘蛛/解析返回的更具体）；
+        // 同时拷贝一份，避免与站点配置共用同一个 Map 被后续 checkUa 等污染。
+        Map<String, String> merged = new HashMap<>(header);
+        merged.putAll(getHeader());
+        this.header = merged;
     }
 
     public String getPlayUrl() {
@@ -352,9 +359,16 @@ public class Result implements Parcelable {
     }
 
     public boolean shouldUseParse() {
+        // 离线（已下载）/直链结果绝不走解析：离线集的线路名常是爱奇艺等，
+        // 旧逻辑仅凭线路名就把 file:// 或已解析直链送进解析服务，必然失败，
+        // 且 PlaySpec.fromParse 还会丢离线标记、读不到下载缓存。
+        if (offline || direct) return false;
         if (!VodConfig.hasParse()) return false;
-        if (getJx() == 1) return true;
         if (!getPlayUrl().isEmpty()) return false;
+        // 蜘蛛已给出媒体直链时不要再解析：解析服务对 m3u8/mp4 直链经常
+        // 返回空或页面地址，反而把能播的源弄成播不了。
+        if (isDirectMediaUrl(getUrl().v())) return false;
+        if (getJx() == 1) return true;
         // 线路名常带前后缀（爱奇艺线路/爱奇艺4K），包含匹配，不能只等值。
         String flag = getFlag() == null ? "" : getFlag().toLowerCase();
         for (String item : VodConfig.get().getFlags()) if (!item.isEmpty() && flag.contains(item.toLowerCase())) return true;
@@ -362,7 +376,24 @@ public class Result implements Parcelable {
     }
 
     public boolean needParse() {
+        if (offline || direct) return false;
+        // 已是媒体直链（直播 m3u8 常见 parse=1）直接播，不要送网页嗅探/解析，
+        // 否则能播的直播会卡在解析超时上。显式 playUrl 前缀时仍尊重站点。
+        if (getPlayUrl().isEmpty() && isDirectMediaUrl(getUrl().v())) return false;
         return getParse() == 1 || getJx() == 1;
+    }
+
+    /** 地址本身已是媒体直链（按路径扩展名判断，query 里的 .m3u8 不算）。 */
+    static boolean isDirectMediaUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.trim().toLowerCase();
+        if (lower.startsWith("data:application/vnd.apple.mpegurl")
+                || lower.startsWith("data:application/x-mpegurl")
+                || lower.startsWith("data:application/dash+xml")) return true;
+        String path = lower.split("[?#]")[0];
+        return path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".mpd")
+                || path.endsWith(".flv") || path.endsWith(".mkv") || path.endsWith(".ts")
+                || path.endsWith(".mov") || path.endsWith(".webm");
     }
 
     public String getRealUrl() {

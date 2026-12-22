@@ -367,7 +367,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
             onError(result.getMsg());
         } else if (result.getRealUrl().isEmpty()) {
             onError(ResUtil.getString(R.string.error_play_url));
-        } else if (result.needParse() || useParse) {
+        } else if (!result.isOffline() && (result.needParse() || useParse)) {
             attachSurface();
             player().parse(key, result, useParse, metadata, PlayerSetting.isAutoPlay(), startPositionMs);
         } else {

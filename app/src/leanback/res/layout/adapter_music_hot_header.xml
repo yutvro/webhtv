@@ -9,6 +9,6 @@
     android:paddingEnd="8dp"
     android:paddingBottom="8dp"
     android:text="热歌榜 · 正在热播"
-    android:textColor="?attr/colorOnSurface"
+    android:textColor="@color/white"
     android:textSize="20sp"
     android:textStyle="bold" />

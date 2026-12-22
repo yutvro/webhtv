@@ -50,7 +50,9 @@ public class PlayerHelper {
 
     public static Bundle toBundle(Map<String, String> headers) {
         Bundle bundle = new Bundle();
-        headers.forEach(bundle::putString);
+        if (headers != null) headers.forEach((key, value) -> {
+            if (key != null && value != null) bundle.putString(key, value);
+        });
         return bundle;
     }
 

@@ -72,14 +72,6 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
     }
 
 
-    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
-    private static int themeColor(android.content.Context context, int attr) {
-        android.content.res.TypedArray array = context.getTheme()
-                .obtainStyledAttributes(new int[]{attr});
-        int color = array.getColor(0, android.graphics.Color.BLACK);
-        array.recycle();
-        return color;
-    }
 
     private Set<String> paths() {
         Set<String> result = new HashSet<>();
@@ -106,10 +98,9 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         float density = holder.itemView.getResources().getDisplayMetrics().density;
-        if (checked) circle.setColor(themeColor(holder.itemView.getContext(),
-                androidx.appcompat.R.attr.colorPrimary));
-        else circle.setStroke((int) (2 * density), themeColor(holder.itemView.getContext(),
-                com.google.android.material.R.attr.colorOutlineVariant));
+        // 玻璃卡上勾选圈：选中白底黑 ✓（布局字色黑），未选白70描边。
+        if (checked) circle.setColor(0xFFFFFFFF);
+        else circle.setStroke((int) (2 * density), 0xB3FFFFFF);
         holder.binding.check.setBackground(circle);
         holder.itemView.setOnClickListener(view -> {
             // 用点击时的实时位置，列表刷新/删除后不定位到错的那首。

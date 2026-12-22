@@ -56,9 +56,8 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
         boolean current = highlightCurrent && position == MusicPlayer.index() && MusicPlayer.current() != null && item.id.equals(MusicPlayer.current().id);
         holder.binding.title.setText((current ? "♪ " : "") + item.name);
         holder.binding.title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        holder.binding.title.setTextColor(themeColor(holder.itemView.getContext(), current
-                ? androidx.appcompat.R.attr.colorPrimary
-                : com.google.android.material.R.attr.colorOnSurface));
+        // 玻璃卡上白字：当前曲纯白（另有 ♪ 前缀），其余白90。
+        holder.binding.title.setTextColor(current ? 0xFFFFFFFF : 0xE6FFFFFF);
         holder.binding.subtitle.setText(item.subtitle());
         holder.binding.duration.setText(item.durationMs > 0 ? format(item.durationMs) : "");
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
@@ -71,14 +70,6 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
     }
 
 
-    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
-    private static int themeColor(android.content.Context context, int attr) {
-        android.content.res.TypedArray array = context.getTheme()
-                .obtainStyledAttributes(new int[]{attr});
-        int color = array.getColor(0, android.graphics.Color.BLACK);
-        array.recycle();
-        return color;
-    }
 
     public static String format(long durationMs) {
         long seconds = Math.max(0, durationMs / 1000);
