@@ -56,7 +56,7 @@ import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.LinkDialog;
 import com.fongmi.android.tv.ui.dialog.OneKeySyncDialog;
 import com.fongmi.android.tv.ui.dialog.PushPlayDialog;
-import com.fongmi.android.tv.ui.dialog.ScriptManageDialog;
+import com.fongmi.android.tv.ui.activity.ScriptManageActivity;
 import com.fongmi.android.tv.ui.dialog.PushPlayUrlDialog;
 import com.fongmi.android.tv.ui.dialog.ReceiveDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
@@ -338,7 +338,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     public void openScriptManage() {
         PermissionUtil.requestFile(this, granted -> {
             if (!isAdded() || isStateSaved() || getActivity() == null) return;
-            if (granted) ScriptManageDialog.show(this);
+            if (granted) ScriptManageActivity.start(requireActivity());
             else Notify.show(R.string.setting_py_source_permission_required);
         });
     }

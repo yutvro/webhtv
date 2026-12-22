@@ -190,6 +190,12 @@
             android:screenOrientation="fullUser" />
 
         <activity
+            android:name=".ui.activity.ScriptManageActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout"
+            android:screenOrientation="fullUser"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ui.activity.DownloadActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
             android:screenOrientation="fullUser" />

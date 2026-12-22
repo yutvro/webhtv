@@ -89,4 +89,5 @@
     <string name="script_localize_note_title">說明</string>
     <string name="script_register">登記</string>
     <string name="script_register_and_load">登記並載入</string>
+    <string name="script_import_file">匯入檔案</string>
 </resources>

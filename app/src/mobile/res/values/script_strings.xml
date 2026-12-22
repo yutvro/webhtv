@@ -89,4 +89,5 @@
     <string name="script_localize_note_title">Note</string>
     <string name="script_register">Register</string>
     <string name="script_register_and_load">Register and load</string>
+    <string name="script_import_file">Import file</string>
 </resources>
