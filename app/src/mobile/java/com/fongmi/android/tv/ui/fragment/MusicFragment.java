@@ -182,7 +182,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         binding.downloadCancel.setOnClickListener(view -> downloadAdapter.setSelecting(false));
         binding.downloadDelete.setOnClickListener(view -> confirmDeleteDownloads());
         // 分类网格在整页滚动容器内，靠外层滚动到底触发分页。
-        binding.scroll.setOnScrollChangeListener((view, scrollX, scrollY, oldX, oldY) -> {
+        binding.scroll.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener) (view, scrollX, scrollY, oldX, oldY) -> {
             if (scrollY <= oldY || mode != Mode.BROWSE || !categoryBrowsing
                     || loading || loadingMore || !hasMore) return;
             View child = binding.scroll.getChildAt(0);

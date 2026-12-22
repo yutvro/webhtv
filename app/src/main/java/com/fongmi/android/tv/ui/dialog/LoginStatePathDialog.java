@@ -755,7 +755,7 @@ public class LoginStatePathDialog extends BaseAlertDialog {
         @Override
         public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             TextView text = new TextView(parent.getContext());
-            text.setTextColor(ResUtil.colorOnSurface(requireContext()));
+            text.setTextColor(ResUtil.colorOnSurface(parent.getContext()));
             text.setTextSize(12);
             text.setTypeface(Typeface.MONOSPACE);
             text.setLineSpacing(0, 1.08f);

@@ -3229,7 +3229,7 @@ public final class RemoteTrustDialog {
 
     private static void applyDeviceStyle(Context context, MaterialButton button, boolean online) {
         button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(online ? "#E6F4EA" : "#FCE8E6")));
-        button.setTextColor(Color.parseColor(online ? "#137333" : ResUtil.colorError(context)));
+        button.setTextColor(online ? Color.parseColor("#137333") : ResUtil.colorError(context));
         button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(online ? "#CEEAD6" : "#F2B8B5")));
     }
 
@@ -3263,7 +3263,7 @@ public final class RemoteTrustDialog {
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
         button.setIconPadding(dp(context, 8));
         button.setIconSize(dp(context, 18));
-        button.setIconTint(ColorStateList.valueOf(Color.parseColor(online ? "#137333" : ResUtil.colorError(context))));
+        button.setIconTint(ColorStateList.valueOf(online ? Color.parseColor("#137333") : ResUtil.colorError(context)));
         return button;
     }
 
