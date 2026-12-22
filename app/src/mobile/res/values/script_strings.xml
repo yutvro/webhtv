@@ -72,4 +72,20 @@
     <string name="script_code_empty">No code to show</string>
     <string name="script_code_truncated">(Too long, showing the first part only)</string>
     <string name="script_share_failed">Share failed: %1$s</string>
+    <string name="script_interface_add">+ Interface</string>
+    <string name="script_interface_subscribe">+ Subscribe</string>
+    <string name="script_interface_current_zone">Current interface</string>
+    <string name="script_interface_saved">Saved interfaces · %1$d</string>
+    <string name="script_site_all">All sites</string>
+    <string name="script_site_enabled">Enabled</string>
+    <string name="script_site_disabled">Disabled</string>
+    <string name="script_site_sort">Sort</string>
+    <string name="script_site_sort_hint"> · tap Sort, then use ↑ ↓</string>
+    <string name="script_localize_engine">Engine</string>
+    <string name="script_localize_run">Run now</string>
+    <string name="script_localize_zone">Interface zone</string>
+    <string name="script_localize_all_short">All</string>
+    <string name="script_localize_invert_short">Invert</string>
+    <string name="script_localize_note_title">Note</string>
+    <string name="script_register">Register</string>
 </resources>

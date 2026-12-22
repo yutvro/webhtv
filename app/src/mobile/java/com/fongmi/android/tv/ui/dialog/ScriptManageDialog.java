@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,6 +17,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -43,6 +46,7 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Task;
 import com.github.catvod.utils.Path;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textview.MaterialTextView;
 
@@ -75,14 +79,24 @@ public class ScriptManageDialog extends DialogFragment {
     private String filterType = "ALL";
     private String nameFilter = "";
     private boolean urlFormVisible;
+    private boolean interfaceFormVisible;
+    private boolean localizeFormVisible;
+    private int siteFilter;
+    private boolean siteSort;
     private final Set<String> selectedScripts = new HashSet<>();
     private final Set<String> selectedInterfaces = new HashSet<>();
     private final Set<String> selectedLocalize = new HashSet<>();
 
-    private static final String TEAL = "#0E7C6B";
-    private static final String INK = "#17202A";
-    private static final String MUTED = "#6B7A89";
-    private static final String STROKE = "#D9E2E8";
+    // 紫色紧凑风格：与主功能小药丸标签一致（效果图 script-redesign-1..4）
+    private static final String DEEP = "#2D145E";
+    private static final String PURPLE_BG = "#6A5ACD";
+    private static final String CARD = "#7B6AD6";
+    private static final String CARD_SELECTED = "#8674DE";
+    private static final String INK = "#FFFFFF";
+    private static final String MUTED = "#D9D3FF";
+    private static final String STROKE = "#9A8CE8";
+    private static final String GREEN = "#69E6A5";
+    private static final String DARK = "#17202A";
 
     private boolean filterVisible;
     private LinearLayout headerPanel;
@@ -145,12 +159,35 @@ public class ScriptManageDialog extends DialogFragment {
     @NonNull
     @Override
     public Dialog onCreateDialog(@Nullable Bundle savedInstanceState) {
-        return LightDialog.create(requireContext(), null, createContent());
+        Dialog dialog = new Dialog(requireContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(createContent());
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnShowListener(d -> {
+            Window window = dialog.getWindow();
+            if (window == null) return;
+            WindowManager.LayoutParams params = window.getAttributes();
+            params.width = Math.min(Math.round(ResUtil.getScreenWidth(requireContext()) * 0.94f), ResUtil.dp2px(560));
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            params.dimAmount = 0.58f;
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.getDecorView().setPadding(0, 0, 0, 0);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setAttributes(params);
+            window.setLayout(params.width, params.height);
+        });
+        return dialog;
     }
 
     private View createContent() {
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setColor(Color.parseColor(PURPLE_BG));
+        rootBg.setCornerRadius(ResUtil.dp2px(20));
+        root.setBackground(rootBg);
+        int pad = ResUtil.dp2px(16);
+        root.setPadding(pad, pad, pad, pad);
         headerPanel = new LinearLayout(requireContext());
         headerPanel.setOrientation(LinearLayout.HORIZONTAL);
         headerPanel.setGravity(Gravity.CENTER_VERTICAL);
@@ -166,12 +203,12 @@ public class ScriptManageDialog extends DialogFragment {
         ScrollView scroll = new ScrollView(requireContext());
         scroll.setFillViewport(true);
         scroll.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        int height = Math.round(ResUtil.getScreenHeight(requireContext()) * 0.66f);
+        int height = Math.round(ResUtil.getScreenHeight(requireContext()) * 0.64f);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
         tabsPanel = new LinearLayout(requireContext());
         tabsPanel.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams tabsParams = matchWrap();
-        tabsParams.topMargin = ResUtil.dp2px(12);
+        tabsParams.topMargin = ResUtil.dp2px(10);
         root.addView(tabsPanel, tabsParams);
         rebuild();
         return root;
@@ -182,7 +219,7 @@ public class ScriptManageDialog extends DialogFragment {
         if (!attached()) return;
         headerPanel.removeAllViews();
         int[] titles = {R.string.script_tab_interface, R.string.script_tab_script, R.string.script_tab_site, R.string.script_tab_localize};
-        MaterialTextView title = textView(getString(titles[tab]), 22, INK);
+        MaterialTextView title = textView(getString(titles[tab]), 20, INK);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         headerPanel.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         MaterialButton filter = chip(getString(R.string.script_filter_name), filterVisible || !TextUtils.isEmpty(nameFilter));
@@ -244,14 +281,14 @@ public class ScriptManageDialog extends DialogFragment {
         for (int i = 0; i < titles.length; i++) {
             int index = i;
             MaterialButton button = chip(getString(titles[i]), tab == i);
-            button.setTextSize(15);
-            button.setCornerRadius(ResUtil.dp2px(24));
+            button.setTextSize(14);
+            button.setCornerRadius(ResUtil.dp2px(20));
             button.setOnClickListener(v -> {
                 tab = index;
                 rebuild();
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ResUtil.dp2px(48), 1);
-            if (i > 0) params.leftMargin = ResUtil.dp2px(8);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ResUtil.dp2px(40), 1);
+            if (i > 0) params.leftMargin = ResUtil.dp2px(6);
             tabsPanel.addView(button, params);
         }
     }
@@ -260,7 +297,7 @@ public class ScriptManageDialog extends DialogFragment {
         if (!attached()) return;
         toolbarPanel.removeAllViews();
         if (filterVisible || !TextUtils.isEmpty(nameFilter)) {
-            TextInputEditText nameInput = input(getString(R.string.script_filter_name_hint));
+            TextInputEditText nameInput = inputOnPurple(getString(R.string.script_filter_name_hint));
             nameInput.setText(nameFilter);
             nameInput.setSelection(nameFilter.length());
             nameInput.addTextChangedListener(new TextWatcher() {
@@ -271,7 +308,7 @@ public class ScriptManageDialog extends DialogFragment {
                 }
                 @Override public void afterTextChanged(Editable s) { }
             });
-            toolbarPanel.addView(nameInput, topMargin(10));
+            toolbarPanel.addView(nameInput, topMargin(8));
         }
 
         if (tab == TAB_SCRIPT) buildScriptToolbar();
@@ -299,7 +336,7 @@ public class ScriptManageDialog extends DialogFragment {
                 }
             });
             LinearLayout.LayoutParams params = wrapWrap();
-            params.rightMargin = ResUtil.dp2px(8);
+            params.rightMargin = ResUtil.dp2px(6);
             folders.addView(folder, params);
         }
         MaterialButton addFolder = chip(getString(R.string.script_add_folder), false);
@@ -311,19 +348,19 @@ public class ScriptManageDialog extends DialogFragment {
             buildToolbar();
         });
         LinearLayout.LayoutParams urlParams = wrapWrap();
-        urlParams.leftMargin = ResUtil.dp2px(8);
+        urlParams.leftMargin = ResUtil.dp2px(6);
         folders.addView(addUrl, urlParams);
         MaterialButton importFile = chip(getString(R.string.script_import), false);
         importFile.setOnClickListener(v -> FileChooser.from(fileLauncher).show("*/*", new String[]{"*/*"}));
         LinearLayout.LayoutParams importParams = wrapWrap();
-        importParams.leftMargin = ResUtil.dp2px(8);
+        importParams.leftMargin = ResUtil.dp2px(6);
         folders.addView(importFile, importParams);
-        toolbarPanel.addView(scrollRow(folders), topMargin(12));
+        toolbarPanel.addView(scrollRow(folders), topMargin(10));
 
-        MaterialTextView path = textView(PySourceSetting.defaultDir().getAbsolutePath(), 12, MUTED);
+        MaterialTextView path = textView(PySourceSetting.defaultDir().getAbsolutePath(), 11, MUTED);
         path.setSingleLine(true);
         path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        toolbarPanel.addView(path, topMargin(8));
+        toolbarPanel.addView(path, topMargin(6));
 
         if (urlFormVisible) toolbarPanel.addView(urlForm(), topMargin(8));
 
@@ -339,25 +376,25 @@ public class ScriptManageDialog extends DialogFragment {
                 refreshList();
             });
             LinearLayout.LayoutParams params = wrapWrap();
-            params.rightMargin = ResUtil.dp2px(8);
+            params.rightMargin = ResUtil.dp2px(6);
             types.addView(chip, params);
         }
         List<PySourceSetting.ScriptEntry> all = visibleEntries();
         int enabledCount = 0;
         for (PySourceSetting.ScriptEntry entry : all) if (entry.isEnabled()) enabledCount++;
-        countView = textView(getString(R.string.script_enabled_count, enabledCount, all.size()), 13, MUTED);
+        countView = textView(getString(R.string.script_enabled_count, enabledCount, all.size()), 12, MUTED);
         countView.setGravity(Gravity.END);
         types.addView(countView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        toolbarPanel.addView(types, topMargin(10));
+        toolbarPanel.addView(types, topMargin(8));
     }
 
     /** +URL 表单：名称 / 地址 / 代理开关。 */
     private View urlForm() {
         LinearLayout form = new LinearLayout(requireContext());
         form.setOrientation(LinearLayout.VERTICAL);
-        TextInputEditText name = input(getString(R.string.script_url_name_hint));
+        TextInputEditText name = inputOnPurple(getString(R.string.script_url_name_hint));
         form.addView(name, matchWrap());
-        TextInputEditText url = input(getString(R.string.script_url_address_hint));
+        TextInputEditText url = inputOnPurple(getString(R.string.script_url_address_hint));
         form.addView(url, topMargin(4));
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -365,6 +402,7 @@ public class ScriptManageDialog extends DialogFragment {
         CheckBox proxy = new CheckBox(requireContext());
         proxy.setText(R.string.script_url_proxy);
         proxy.setTextColor(Color.parseColor(INK));
+        proxy.setButtonTintList(ColorStateList.valueOf(Color.WHITE));
         row.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         MaterialButton add = chip(getString(R.string.script_url_add), true);
         add.setOnClickListener(v -> {
@@ -384,71 +422,191 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void buildInterfaceToolbar() {
-        LinearLayout batch = new LinearLayout(requireContext());
-        batch.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        MaterialButton add = chip(getString(R.string.script_interface_add), interfaceFormVisible);
+        add.setOnClickListener(v -> {
+            interfaceFormVisible = !interfaceFormVisible;
+            buildToolbar();
+        });
+        row.addView(add, wrapWrap());
+        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), false);
+        subscribe.setOnClickListener(v -> {
+            interfaceFormVisible = true;
+            buildToolbar();
+        });
+        LinearLayout.LayoutParams subParams = wrapWrap();
+        subParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(subscribe, subParams);
         MaterialButton load = chip(getString(R.string.script_interface_load_selected), false);
         load.setOnClickListener(v -> {
             PySourceSetting.InterfaceEntry entry = selectedInterface();
             if (entry == null) Notify.show(R.string.script_interface_select_first);
             else loadInterface(entry, false);
         });
-        batch.addView(load, wrapWrap());
-        MaterialButton current = chip(getString(R.string.script_interface_set_current), false);
-        current.setOnClickListener(v -> {
-            PySourceSetting.InterfaceEntry entry = selectedInterface();
-            if (entry == null) Notify.show(R.string.script_interface_select_first);
-            else loadInterface(entry, true);
-        });
-        batch.addView(current, wrapWrap());
-        MaterialButton offline = chip(getString(R.string.script_interface_offline), false);
-        offline.setOnClickListener(v -> {
-            PySourceSetting.InterfaceEntry entry = selectedInterface();
-            if (entry == null) Notify.show(R.string.script_interface_select_first);
-            else offlineInterface(entry);
-        });
-        batch.addView(offline, wrapWrap());
-        toolbarPanel.addView(scrollRow(batch), topMargin(6));
+        LinearLayout.LayoutParams loadParams = wrapWrap();
+        loadParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(load, loadParams);
+        MaterialButton refresh = chip(getString(R.string.script_refresh), false);
+        refresh.setOnClickListener(v -> onChanged());
+        LinearLayout.LayoutParams refreshParams = wrapWrap();
+        refreshParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(refresh, refreshParams);
+        toolbarPanel.addView(scrollRow(row), topMargin(10));
+        if (interfaceFormVisible) toolbarPanel.addView(interfaceForm(), topMargin(8));
     }
 
-    private void buildSiteToolbar() {
-        boolean script = VodConfig.get().isScriptSource();
-        String title = script ? getString(R.string.script_site_current_script)
-                : getString(R.string.script_site_current_config, VodConfig.getDesc());
-        toolbarPanel.addView(textView(title, 13, MUTED), topMargin(6));
-    }
-
-    private void buildLocalizeToolbar() {
-        toolbarPanel.addView(textView(getString(R.string.script_localize_hint), 13, MUTED), topMargin(6));
-        TextInputEditText name = input(getString(R.string.script_url_name_hint));
-        toolbarPanel.addView(name, topMargin(4));
-        TextInputEditText url = input(getString(R.string.script_url_address_hint));
-        toolbarPanel.addView(url, topMargin(4));
+    private View interfaceForm() {
+        LinearLayout form = new LinearLayout(requireContext());
+        form.setOrientation(LinearLayout.VERTICAL);
+        TextInputEditText name = inputOnPurple(getString(R.string.script_url_name_hint));
+        form.addView(name, matchWrap());
+        TextInputEditText url = inputOnPurple(getString(R.string.script_url_address_hint));
+        form.addView(url, topMargin(4));
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         CheckBox proxy = new CheckBox(requireContext());
         proxy.setText(R.string.script_url_proxy);
         proxy.setTextColor(Color.parseColor(INK));
+        proxy.setButtonTintList(ColorStateList.valueOf(Color.WHITE));
         row.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        MaterialButton add = chip(getString(R.string.script_localize_add), true);
-        add.setOnClickListener(v -> localizeNew(text(name), text(url), proxy.isChecked()));
+        MaterialButton add = chip(getString(R.string.script_register), true);
+        add.setOnClickListener(v -> {
+            try {
+                PySourceSetting.addUrl(text(name), text(url), proxy.isChecked());
+                Notify.show(R.string.script_url_added);
+                interfaceFormVisible = false;
+                buildToolbar();
+                onChanged();
+            } catch (Throwable e) {
+                Notify.show(message(e));
+            }
+        });
         row.addView(add, wrapWrap());
-        toolbarPanel.addView(row, topMargin(4));
+        form.addView(row, topMargin(4));
+        return form;
+    }
 
-        LinearLayout batch = new LinearLayout(requireContext());
-        batch.setOrientation(LinearLayout.HORIZONTAL);
-        MaterialButton selected = chip(getString(R.string.script_localize_selected), false);
-        selected.setOnClickListener(v -> localizeIds(new ArrayList<>(selectedLocalize)));
-        batch.addView(selected, wrapWrap());
-        MaterialButton all = chip(getString(R.string.script_localize_all), false);
-        all.setOnClickListener(v -> {
+    private void buildSiteToolbar() {
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        int[] labels = {R.string.script_site_all, R.string.script_site_enabled, R.string.script_site_disabled};
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            MaterialButton chip = chip(getString(labels[i]), siteFilter == i);
+            chip.setOnClickListener(v -> {
+                siteFilter = index;
+                buildToolbar();
+                refreshList();
+            });
+            LinearLayout.LayoutParams params = wrapWrap();
+            if (i > 0) params.leftMargin = ResUtil.dp2px(6);
+            row.addView(chip, params);
+        }
+        MaterialButton sort = chip(getString(R.string.script_site_sort), siteSort);
+        sort.setOnClickListener(v -> {
+            siteSort = !siteSort;
+            buildToolbar();
+            refreshList();
+        });
+        LinearLayout.LayoutParams sortParams = wrapWrap();
+        sortParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(sort, sortParams);
+        toolbarPanel.addView(scrollRow(row), topMargin(10));
+        boolean script = VodConfig.get().isScriptSource();
+        String title = script ? getString(R.string.script_site_current_script)
+                : getString(R.string.script_site_current_config, VodConfig.getDesc());
+        toolbarPanel.addView(textView(title + getString(R.string.script_site_sort_hint), 12, MUTED), topMargin(8));
+    }
+
+    private void buildLocalizeToolbar() {
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        MaterialButton add = chip(getString(R.string.script_interface_add), localizeFormVisible);
+        add.setOnClickListener(v -> {
+            localizeFormVisible = !localizeFormVisible;
+            buildToolbar();
+        });
+        row.addView(add, wrapWrap());
+        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), false);
+        subscribe.setOnClickListener(v -> {
+            localizeFormVisible = true;
+            buildToolbar();
+        });
+        LinearLayout.LayoutParams subParams = wrapWrap();
+        subParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(subscribe, subParams);
+        MaterialButton engine = chip(getString(R.string.script_localize_engine), false);
+        engine.setOnClickListener(v -> Notify.show(R.string.script_localize_hint));
+        LinearLayout.LayoutParams engineParams = wrapWrap();
+        engineParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(engine, engineParams);
+        MaterialButton run = chip(getString(R.string.script_localize_run), false);
+        run.setOnClickListener(v -> {
             List<String> ids = new ArrayList<>();
             for (PySourceSetting.Item item : PySourceSetting.remoteItems()) ids.add(item.getId());
             localizeIds(ids);
         });
-        batch.addView(all, wrapWrap());
-        toolbarPanel.addView(scrollRow(batch), topMargin(6));
-        localizeStatus = textView("", 13, MUTED);
+        LinearLayout.LayoutParams runParams = wrapWrap();
+        runParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(run, runParams);
+        toolbarPanel.addView(scrollRow(row), topMargin(10));
+        String currentUrl = VodConfig.getUrl();
+        if (!TextUtils.isEmpty(currentUrl)) {
+            MaterialTextView url = textView(currentUrl, 11, MUTED);
+            url.setSingleLine(true);
+            url.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            toolbarPanel.addView(url, topMargin(8));
+        }
+        if (localizeFormVisible) {
+            TextInputEditText name = inputOnPurple(getString(R.string.script_url_name_hint));
+            toolbarPanel.addView(name, topMargin(6));
+            TextInputEditText url = inputOnPurple(getString(R.string.script_url_address_hint));
+            toolbarPanel.addView(url, topMargin(4));
+            LinearLayout formRow = new LinearLayout(requireContext());
+            formRow.setOrientation(LinearLayout.HORIZONTAL);
+            formRow.setGravity(Gravity.CENTER_VERTICAL);
+            CheckBox proxy = new CheckBox(requireContext());
+            proxy.setText(R.string.script_url_proxy);
+            proxy.setTextColor(Color.parseColor(INK));
+            proxy.setButtonTintList(ColorStateList.valueOf(Color.WHITE));
+            formRow.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            MaterialButton download = chip(getString(R.string.script_localize_add), true);
+            download.setOnClickListener(v -> localizeNew(text(name), text(url), proxy.isChecked()));
+            formRow.addView(download, wrapWrap());
+            toolbarPanel.addView(formRow, topMargin(4));
+        }
+        LinearLayout batch = new LinearLayout(requireContext());
+        batch.setOrientation(LinearLayout.HORIZONTAL);
+        batch.setGravity(Gravity.CENTER_VERTICAL);
+        MaterialButton zone = chip(getString(R.string.script_localize_zone), true);
+        batch.addView(zone, wrapWrap());
+        MaterialButton all = chip(getString(R.string.script_localize_all_short), false);
+        all.setOnClickListener(v -> {
+            for (PySourceSetting.Item item : PySourceSetting.remoteItems()) selectedLocalize.add(item.getId());
+            refreshList();
+        });
+        LinearLayout.LayoutParams allParams = wrapWrap();
+        allParams.leftMargin = ResUtil.dp2px(6);
+        batch.addView(all, allParams);
+        MaterialButton invert = chip(getString(R.string.script_localize_invert_short), false);
+        invert.setOnClickListener(v -> {
+            for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
+                if (!selectedLocalize.remove(item.getId())) selectedLocalize.add(item.getId());
+            }
+            refreshList();
+        });
+        LinearLayout.LayoutParams invertParams = wrapWrap();
+        invertParams.leftMargin = ResUtil.dp2px(6);
+        batch.addView(invert, invertParams);
+        MaterialButton selected = chip(getString(R.string.script_localize_selected), false);
+        selected.setOnClickListener(v -> localizeIds(new ArrayList<>(selectedLocalize)));
+        LinearLayout.LayoutParams selectedParams = wrapWrap();
+        selectedParams.leftMargin = ResUtil.dp2px(6);
+        batch.addView(selected, selectedParams);
+        toolbarPanel.addView(scrollRow(batch), topMargin(8));
+        localizeStatus = textView("", 12, MUTED);
         toolbarPanel.addView(localizeStatus, topMargin(4));
     }
 
@@ -523,7 +681,7 @@ public class ScriptManageDialog extends DialogFragment {
             LinearLayout header = new LinearLayout(requireContext());
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            MaterialTextView title = textView(getString(enabled ? R.string.script_enabled_zone : R.string.script_disabled_zone), 16, INK);
+            MaterialTextView title = textView(getString(enabled ? R.string.script_enabled_zone : R.string.script_disabled_zone), 15, INK);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (enabled) {
@@ -542,19 +700,19 @@ public class ScriptManageDialog extends DialogFragment {
                 header.addView(textAction(getString(R.string.script_discard), v -> confirmBatch(false)), wrapWrap());
                 header.addView(textAction(getString(R.string.script_delete_with_file), v -> confirmBatch(true)), wrapWrap());
             }
-            listPanel.addView(header, topMargin(16));
+            listPanel.addView(header, topMargin(12));
             if (zone.isEmpty()) {
-                listPanel.addView(cardGrid(null, null), topMargin(8));
+                listPanel.addView(cardGrid(null, null), topMargin(6));
             } else {
                 for (int i = 0; i < zone.size(); i += 2) {
                     View left = entryRow(zone.get(i));
                     View right = i + 1 < zone.size() ? entryRow(zone.get(i + 1)) : dashedPlaceholder();
-                    listPanel.addView(cardGrid(left, right), topMargin(8));
+                    listPanel.addView(cardGrid(left, right), topMargin(6));
                 }
                 any = true;
             }
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_empty), 14, MUTED), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_empty), 13, MUTED), topMargin(12));
     }
 
     private View cardGrid(View left, View right) {
@@ -562,7 +720,7 @@ public class ScriptManageDialog extends DialogFragment {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.addView(left == null ? dashedPlaceholder() : left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        params.leftMargin = ResUtil.dp2px(10);
+        params.leftMargin = ResUtil.dp2px(8);
         row.addView(right == null ? dashedPlaceholder() : right, params);
         return row;
     }
@@ -571,16 +729,16 @@ public class ScriptManageDialog extends DialogFragment {
         View view = new View(requireContext());
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.TRANSPARENT);
-        bg.setCornerRadius(ResUtil.dp2px(14));
+        bg.setCornerRadius(ResUtil.dp2px(12));
         bg.setStroke(ResUtil.dp2px(1), Color.parseColor(STROKE), ResUtil.dp2px(5), ResUtil.dp2px(4));
         view.setBackground(bg);
-        view.setMinimumHeight(ResUtil.dp2px(56));
+        view.setMinimumHeight(ResUtil.dp2px(48));
         return view;
     }
 
     private MaterialTextView textAction(String text, View.OnClickListener listener) {
-        MaterialTextView view = textView(text, 13, MUTED);
-        view.setPadding(ResUtil.dp2px(6), ResUtil.dp2px(4), ResUtil.dp2px(2), ResUtil.dp2px(4));
+        MaterialTextView view = textView(text, 12, MUTED);
+        view.setPadding(ResUtil.dp2px(5), ResUtil.dp2px(4), ResUtil.dp2px(1), ResUtil.dp2px(4));
         view.setOnClickListener(listener);
         return view;
     }
@@ -590,21 +748,21 @@ public class ScriptManageDialog extends DialogFragment {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(10), ResUtil.dp2px(10));
-        row.setMinimumHeight(ResUtil.dp2px(56));
+        row.setPadding(ResUtil.dp2px(10), ResUtil.dp2px(8), ResUtil.dp2px(8), ResUtil.dp2px(8));
+        row.setMinimumHeight(ResUtil.dp2px(48));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(selected ? "#E6F2EF" : "#FFFFFF"));
-        bg.setCornerRadius(ResUtil.dp2px(14));
-        bg.setStroke(ResUtil.dp2px(selected ? 2 : 1), Color.parseColor(selected ? TEAL : STROKE));
+        bg.setColor(Color.parseColor(selected ? CARD_SELECTED : CARD));
+        bg.setCornerRadius(ResUtil.dp2px(12));
+        if (selected) bg.setStroke(ResUtil.dp2px(2), Color.WHITE);
         row.setBackground(bg);
         // 左侧圆点：实心=启用，空心=停用，点按切换启停
-        MaterialTextView dot = textView(entry.isEnabled() ? "●" : "○", 15, entry.isEnabled() ? TEAL : "#9AA7B4");
-        dot.setPadding(0, 0, ResUtil.dp2px(8), 0);
+        MaterialTextView dot = textView(entry.isEnabled() ? "●" : "○", 14, entry.isEnabled() ? GREEN : INK);
+        dot.setPadding(0, 0, ResUtil.dp2px(6), 0);
         dot.setOnClickListener(v -> toggleEntry(entry));
         row.addView(dot, wrapWrap());
         LinearLayout texts = new LinearLayout(requireContext());
         texts.setOrientation(LinearLayout.VERTICAL);
-        MaterialTextView name = textView(entry.getDisplayName(), 15, INK);
+        MaterialTextView name = textView(entry.getDisplayName(), 14, INK);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(name, matchWrap());
@@ -624,17 +782,17 @@ public class ScriptManageDialog extends DialogFragment {
             badge.append(getString(R.string.script_adult_badge));
         }
         if (badge.length() > 0) {
-            MaterialTextView detail = textView(badge.toString(), 11, adult ? "#C0392B" : MUTED);
+            MaterialTextView detail = textView(badge.toString(), 11, adult ? "#FFB4A2" : MUTED);
             detail.setSingleLine(true);
             detail.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(detail, matchWrap());
         }
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        MaterialTextView type = textView(entry.getType().toLowerCase(Locale.ROOT), 12, TEAL);
-        type.setPadding(ResUtil.dp2px(8), ResUtil.dp2px(3), ResUtil.dp2px(8), ResUtil.dp2px(3));
+        MaterialTextView type = textView(entry.getType().toLowerCase(Locale.ROOT), 11, INK);
+        type.setPadding(ResUtil.dp2px(7), ResUtil.dp2px(2), ResUtil.dp2px(7), ResUtil.dp2px(2));
         GradientDrawable typeBg = new GradientDrawable();
-        typeBg.setColor(Color.parseColor("#E6F2EF"));
-        typeBg.setCornerRadius(ResUtil.dp2px(10));
+        typeBg.setColor(Color.parseColor(DEEP));
+        typeBg.setCornerRadius(ResUtil.dp2px(9));
         type.setBackground(typeBg);
         row.addView(type, wrapWrap());
         // 点按卡片勾选批量选择，长按出菜单
@@ -685,7 +843,7 @@ public class ScriptManageDialog extends DialogFragment {
                     default -> loadEntry(entry);
                 }
             });
-            rows.addView(row, i == 0 ? matchWrap() : topMargin(8));
+            rows.addView(row, i == 0 ? matchWrap() : topMargin(6));
         }
         String title = entry.getDisplayName() + " [" + entry.getType().toLowerCase(Locale.ROOT) + "]";
         holder[0] = LightDialog.create(requireContext(), title, rows);
@@ -696,17 +854,17 @@ public class ScriptManageDialog extends DialogFragment {
         MaterialButton button = new MaterialButton(requireContext());
         button.setAllCaps(false);
         button.setText(text);
-        button.setTextSize(15);
+        button.setTextSize(14);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        button.setTextColor(Color.parseColor(INK));
+        button.setTextColor(Color.parseColor(DARK));
         button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#F7FAFB")));
         button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(STROKE)));
         button.setStrokeWidth(ResUtil.dp2px(1));
-        button.setCornerRadius(ResUtil.dp2px(22));
-        button.setMinHeight(ResUtil.dp2px(44));
+        button.setCornerRadius(ResUtil.dp2px(16));
+        button.setMinHeight(ResUtil.dp2px(40));
         button.setInsetTop(0);
         button.setInsetBottom(0);
-        button.setPadding(ResUtil.dp2px(18), 0, ResUtil.dp2px(18), 0);
+        button.setPadding(ResUtil.dp2px(14), 0, ResUtil.dp2px(14), 0);
         return button;
     }
 
@@ -775,7 +933,7 @@ public class ScriptManageDialog extends DialogFragment {
         form.addView(ext, topMargin(4));
         CheckBox proxy = new CheckBox(requireContext());
         proxy.setText(R.string.script_url_proxy);
-        proxy.setTextColor(Color.parseColor(INK));
+        proxy.setTextColor(Color.parseColor(DARK));
         proxy.setChecked(item != null && item.isProxy());
         form.addView(proxy, topMargin(4));
         Dialog[] holder = new Dialog[1];
@@ -806,7 +964,7 @@ public class ScriptManageDialog extends DialogFragment {
             String shown = code;
             App.post(() -> {
                 if (!attached()) return;
-                MaterialTextView text = textView(TextUtils.isEmpty(shown) ? getString(R.string.script_code_empty) : shown, 12, INK);
+                MaterialTextView text = textView(TextUtils.isEmpty(shown) ? getString(R.string.script_code_empty) : shown, 12, DARK);
                 text.setTypeface(Typeface.MONOSPACE);
                 text.setTextIsSelectable(true);
                 ScrollView scroll = new ScrollView(requireContext());
@@ -916,72 +1074,114 @@ public class ScriptManageDialog extends DialogFragment {
 
     private void refreshInterfaces() {
         if (!attached()) return;
-        List<PySourceSetting.InterfaceEntry> entries = PySourceSetting.listInterfaces();
-        boolean any = false;
-        for (PySourceSetting.InterfaceEntry entry : entries) {
+        List<PySourceSetting.InterfaceEntry> current = new ArrayList<>();
+        List<PySourceSetting.InterfaceEntry> saved = new ArrayList<>();
+        for (PySourceSetting.InterfaceEntry entry : PySourceSetting.listInterfaces()) {
             if (!nameMatches(entry.getName(), entry.getDetail())) continue;
-            listPanel.addView(interfaceRow(entry), topMargin(8));
-            any = true;
+            if (entry.isCurrent()) current.add(entry);
+            else saved.add(entry);
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_interface_empty), 14, MUTED), topMargin(12));
+        if (current.isEmpty() && saved.isEmpty()) {
+            listPanel.addView(textView(getString(R.string.script_interface_empty), 13, MUTED), topMargin(12));
+            return;
+        }
+        if (!current.isEmpty()) {
+            listPanel.addView(sectionTitle(getString(R.string.script_interface_current_zone)), topMargin(12));
+            for (PySourceSetting.InterfaceEntry entry : current) listPanel.addView(interfaceRow(entry), topMargin(6));
+        }
+        if (!saved.isEmpty()) {
+            listPanel.addView(sectionTitle(getString(R.string.script_interface_saved, saved.size())), topMargin(12));
+            for (PySourceSetting.InterfaceEntry entry : saved) listPanel.addView(interfaceRow(entry), topMargin(6));
+        }
+    }
+
+    private MaterialTextView sectionTitle(String text) {
+        MaterialTextView title = textView(text, 14, MUTED);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        return title;
     }
 
     private View interfaceRow(PySourceSetting.InterfaceEntry entry) {
-        LinearLayout card = new LinearLayout(requireContext());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(10), ResUtil.dp2px(10));
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.WHITE);
-        cardBg.setCornerRadius(ResUtil.dp2px(14));
-        cardBg.setStroke(ResUtil.dp2px(1), Color.parseColor(STROKE));
-        card.setBackground(cardBg);
-        LinearLayout row = new LinearLayout(requireContext());
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        CheckBox select = new CheckBox(requireContext());
-        select.setChecked(selectedInterfaces.contains(entry.getId()));
-        select.setOnCheckedChangeListener((button, checked) -> {
-            if (checked) selectedInterfaces.add(entry.getId());
-            else selectedInterfaces.remove(entry.getId());
-        });
-        row.addView(select, wrapWrap());
+        boolean selected = selectedInterfaces.contains(entry.getId());
+        LinearLayout row = cardRow();
+        if (selected) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor(CARD_SELECTED));
+            bg.setCornerRadius(ResUtil.dp2px(12));
+            bg.setStroke(ResUtil.dp2px(2), Color.WHITE);
+            row.setBackground(bg);
+        }
+        MaterialTextView dot = textView(entry.isCurrent() ? "●" : "○", 14, entry.isCurrent() ? GREEN : INK);
+        dot.setPadding(0, 0, ResUtil.dp2px(8), 0);
+        row.addView(dot, wrapWrap());
         LinearLayout texts = new LinearLayout(requireContext());
         texts.setOrientation(LinearLayout.VERTICAL);
         StringBuilder title = new StringBuilder(entry.getName());
-        if (entry.isCurrent()) title.append(" · ").append(getString(R.string.script_interface_current));
         if (entry.isOffline()) title.append(" · ").append(getString(R.string.script_offline_badge));
         if (entry.isProxy()) title.append(" · ").append(getString(R.string.script_proxy_badge));
-        texts.addView(textView(title.toString(), 15, INK), matchWrap());
-        MaterialTextView detail = textView(entry.getKind() + " · " + entry.getDetail(), 12, MUTED);
+        MaterialTextView name = textView(title.toString(), 14, INK);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(name, matchWrap());
+        MaterialTextView detail = textView(entry.getDetail(), 11, MUTED);
         detail.setSingleLine(true);
         detail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         texts.addView(detail, matchWrap());
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        card.addView(row, matchWrap());
-
-        LinearLayout actions = new LinearLayout(requireContext());
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        MaterialButton current = chip(getString(R.string.script_interface_set_current), entry.isCurrent());
-        current.setOnClickListener(v -> loadInterface(entry, true));
-        actions.addView(current, wrapWrap());
-        MaterialButton load = chip(getString(R.string.script_interface_load), false);
-        load.setOnClickListener(v -> loadInterface(entry, false));
-        actions.addView(load, wrapWrap());
-        MaterialButton offline = chip(getString(entry.isOffline() ? R.string.script_interface_online : R.string.script_interface_offline), false);
-        offline.setOnClickListener(v -> {
-            if (entry.isOffline()) {
-                PySourceSetting.setInterfaceOffline(entry.getId(), false);
-                refreshList();
-            } else {
-                offlineInterface(entry);
-            }
+        String actionText = entry.isCurrent() ? getString(R.string.script_interface_current) + " ✓"
+                : getString("SCRIPT".equals(entry.getKind()) || "FOLDER".equals(entry.getKind())
+                        ? R.string.script_interface_load : R.string.script_interface_set_current);
+        MaterialTextView action = textView(actionText, 12, MUTED);
+        action.setPadding(ResUtil.dp2px(8), ResUtil.dp2px(6), ResUtil.dp2px(2), ResUtil.dp2px(6));
+        action.setOnClickListener(v -> {
+            if (!entry.isCurrent()) loadInterface(entry, !"SCRIPT".equals(entry.getKind()) && !"FOLDER".equals(entry.getKind()));
         });
-        actions.addView(offline, wrapWrap());
-        MaterialButton alias = chip(getString(R.string.script_interface_alias), false);
-        alias.setOnClickListener(v -> aliasDialog(entry));
-        actions.addView(alias, wrapWrap());
-        card.addView(scrollRow(actions), topMargin(4));
-        return card;
+        row.addView(action, wrapWrap());
+        row.setOnClickListener(v -> {
+            if (!selectedInterfaces.remove(entry.getId())) selectedInterfaces.add(entry.getId());
+            refreshList();
+        });
+        row.setOnLongClickListener(v -> {
+            interfaceMenu(entry);
+            return true;
+        });
+        return row;
+    }
+
+    /** 长按接口：设为当前 / 加载 / 下线·上线 / 别名（原行内小按钮功能保留）。 */
+    private void interfaceMenu(PySourceSetting.InterfaceEntry entry) {
+        LinearLayout rows = new LinearLayout(requireContext());
+        rows.setOrientation(LinearLayout.VERTICAL);
+        Dialog[] holder = new Dialog[1];
+        String[] labels = {
+                getString(R.string.script_interface_set_current),
+                getString(R.string.script_interface_load),
+                getString(entry.isOffline() ? R.string.script_interface_online : R.string.script_interface_offline),
+                getString(R.string.script_interface_alias)};
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            MaterialButton row = menuRow(labels[i]);
+            row.setOnClickListener(v -> {
+                holder[0].dismiss();
+                switch (index) {
+                    case 0 -> loadInterface(entry, true);
+                    case 1 -> loadInterface(entry, false);
+                    case 2 -> {
+                        if (entry.isOffline()) {
+                            PySourceSetting.setInterfaceOffline(entry.getId(), false);
+                            refreshList();
+                        } else {
+                            offlineInterface(entry);
+                        }
+                    }
+                    default -> aliasDialog(entry);
+                }
+            });
+            rows.addView(row, i == 0 ? matchWrap() : topMargin(6));
+        }
+        holder[0] = LightDialog.create(requireContext(), entry.getName(), rows);
+        holder[0].show();
     }
 
     private PySourceSetting.InterfaceEntry selectedInterface() {
@@ -1095,40 +1295,46 @@ public class ScriptManageDialog extends DialogFragment {
         boolean any = false;
         for (PySourceSetting.Item item : PySourceSetting.scriptSiteItems()) {
             if (!nameMatches(item.getDisplayName(), item.getName())) continue;
+            boolean enabled = item.isEnabled() && !item.isOffline();
+            if (siteFilter == 1 && !enabled) continue;
+            if (siteFilter == 2 && enabled) continue;
             LinearLayout row = cardRow();
-            CheckBox check = new CheckBox(requireContext());
-            check.setChecked(item.isEnabled() && !item.isOffline());
-            check.setOnCheckedChangeListener((button, checked) -> {
-                PySourceSetting.setItemEnabled(item.getId(), checked);
-                onChanged();
-            });
-            row.addView(check, wrapWrap());
             LinearLayout texts = new LinearLayout(requireContext());
             texts.setOrientation(LinearLayout.VERTICAL);
-            texts.addView(textView(item.getDisplayName(), 15, INK), matchWrap());
+            MaterialTextView siteName = textView(item.getDisplayName(), 14, INK);
+            siteName.setTypeface(Typeface.DEFAULT_BOLD);
+            siteName.setSingleLine(true);
+            siteName.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(siteName, matchWrap());
             StringBuilder detail = new StringBuilder(item.getType()).append(" · ")
                     .append(item.isUrl() ? item.getUrl() : item.getFile());
             if (item.isOffline()) detail.append(" · ").append(getString(R.string.script_offline_badge));
             if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(item.site())) {
                 detail.append(" · ").append(getString(R.string.script_adult_badge));
             }
-            MaterialTextView path = textView(detail.toString(), 12, MUTED);
+            MaterialTextView path = textView(detail.toString(), 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            row.addView(moveButton(true, () -> {
-                PySourceSetting.moveItem(item.getId(), -1);
+            row.addView(siteSwitch(enabled, checked -> {
+                PySourceSetting.setItemEnabled(item.getId(), checked);
                 onChanged();
             }), wrapWrap());
-            row.addView(moveButton(false, () -> {
-                PySourceSetting.moveItem(item.getId(), 1);
-                onChanged();
-            }), wrapWrap());
+            if (siteSort) {
+                row.addView(moveButton(true, () -> {
+                    PySourceSetting.moveItem(item.getId(), -1);
+                    onChanged();
+                }), wrapWrap());
+                row.addView(moveButton(false, () -> {
+                    PySourceSetting.moveItem(item.getId(), 1);
+                    onChanged();
+                }), wrapWrap());
+            }
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 14, MUTED), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, MUTED), topMargin(12));
     }
 
     private void refreshConfigSites() {
@@ -1137,35 +1343,41 @@ public class ScriptManageDialog extends DialogFragment {
         boolean any = false;
         for (Site site : sites) {
             if (!nameMatches(site.getName(), site.getKey())) continue;
-            LinearLayout row = cardRow();
             boolean disabled = PySourceSetting.isConfigSiteDisabled(configUrl, site.getKey());
-            CheckBox check = new CheckBox(requireContext());
-            check.setChecked(!disabled && !site.isHide());
-            check.setOnCheckedChangeListener((button, checked) -> {
-                PySourceSetting.setConfigSiteDisabled(configUrl, site.getKey(), !checked);
-                site.setHide(checked ? 0 : 1);
-                refreshList();
-            });
-            row.addView(check, wrapWrap());
+            boolean enabled = !disabled && !site.isHide();
+            if (siteFilter == 1 && !enabled) continue;
+            if (siteFilter == 2 && enabled) continue;
+            LinearLayout row = cardRow();
             LinearLayout texts = new LinearLayout(requireContext());
             texts.setOrientation(LinearLayout.VERTICAL);
-            texts.addView(textView(site.getName(), 15, INK), matchWrap());
+            MaterialTextView siteName = textView(site.getName(), 14, INK);
+            siteName.setTypeface(Typeface.DEFAULT_BOLD);
+            siteName.setSingleLine(true);
+            siteName.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(siteName, matchWrap());
             StringBuilder detail = new StringBuilder(site.getKey()).append(" · ").append(site.getApi());
             if (site.isHide() && !disabled) detail.append(" · ").append(getString(R.string.script_site_config_hidden));
             if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(site)) {
                 detail.append(" · ").append(getString(R.string.script_adult_badge));
             }
-            MaterialTextView path = textView(detail.toString(), 12, MUTED);
+            MaterialTextView path = textView(detail.toString(), 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            row.addView(moveButton(true, () -> moveConfigSite(configUrl, site, -1)), wrapWrap());
-            row.addView(moveButton(false, () -> moveConfigSite(configUrl, site, 1)), wrapWrap());
+            row.addView(siteSwitch(enabled, checked -> {
+                PySourceSetting.setConfigSiteDisabled(configUrl, site.getKey(), !checked);
+                site.setHide(checked ? 0 : 1);
+                refreshList();
+            }), wrapWrap());
+            if (siteSort) {
+                row.addView(moveButton(true, () -> moveConfigSite(configUrl, site, -1)), wrapWrap());
+                row.addView(moveButton(false, () -> moveConfigSite(configUrl, site, 1)), wrapWrap());
+            }
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 14, MUTED), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, MUTED), topMargin(12));
     }
 
     private void moveConfigSite(String configUrl, Site site, int delta) {
@@ -1176,11 +1388,24 @@ public class ScriptManageDialog extends DialogFragment {
         refreshList();
     }
 
-    private MaterialButton moveButton(boolean up, Runnable action) {
-        MaterialButton button = chip(up ? "↑" : "↓", false);
+    private MaterialTextView moveButton(boolean up, Runnable action) {
+        MaterialTextView button = textView(up ? "↑" : "↓", 14, MUTED);
+        button.setPadding(ResUtil.dp2px(6), ResUtil.dp2px(6), ResUtil.dp2px(2), ResUtil.dp2px(6));
         button.setContentDescription(getString(up ? R.string.script_site_move_up : R.string.script_site_move_down));
         button.setOnClickListener(v -> action.run());
         return button;
+    }
+
+    private SwitchMaterial siteSwitch(boolean checked, java.util.function.Consumer<Boolean> onChange) {
+        SwitchMaterial toggle = new SwitchMaterial(requireContext());
+        toggle.setChecked(checked);
+        toggle.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        toggle.setTrackTintList(ColorStateList.valueOf(Color.parseColor(checked ? GREEN : DEEP)));
+        toggle.setOnCheckedChangeListener((button, value) -> {
+            toggle.setTrackTintList(ColorStateList.valueOf(Color.parseColor(value ? GREEN : DEEP)));
+            onChange.accept(value);
+        });
+        return toggle;
     }
 
     // ---------------------------------------------------------------- 本地化
@@ -1190,32 +1415,58 @@ public class ScriptManageDialog extends DialogFragment {
         boolean any = false;
         for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
             if (!nameMatches(item.getDisplayName(), item.getName(), item.getUrl())) continue;
+            boolean selected = selectedLocalize.contains(item.getId());
             LinearLayout row = cardRow();
-            CheckBox select = new CheckBox(requireContext());
-            select.setChecked(selectedLocalize.contains(item.getId()));
-            select.setOnCheckedChangeListener((button, checked) -> {
-                if (checked) selectedLocalize.add(item.getId());
-                else selectedLocalize.remove(item.getId());
-            });
-            row.addView(select, wrapWrap());
+            if (selected) {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.parseColor(CARD_SELECTED));
+                bg.setCornerRadius(ResUtil.dp2px(12));
+                bg.setStroke(ResUtil.dp2px(2), Color.WHITE);
+                row.setBackground(bg);
+            }
+            MaterialTextView dot = textView(selected ? "●" : "○", 14, selected ? GREEN : INK);
+            dot.setPadding(0, 0, ResUtil.dp2px(8), 0);
+            row.addView(dot, wrapWrap());
             LinearLayout texts = new LinearLayout(requireContext());
             texts.setOrientation(LinearLayout.VERTICAL);
-            texts.addView(textView(item.getDisplayName(), 15, INK), matchWrap());
+            MaterialTextView name = textView(item.getDisplayName(), 14, INK);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(name, matchWrap());
             StringBuilder detail = new StringBuilder(item.getType()).append(" · ").append(item.getUrl());
             if (item.isProxy()) detail.append(" · ").append(getString(R.string.script_proxy_badge));
             if (!item.isEnabled()) detail.append(" · ").append(getString(R.string.script_disable));
-            MaterialTextView path = textView(detail.toString(), 12, MUTED);
+            MaterialTextView path = textView(detail.toString(), 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             MaterialButton localize = chip(getString(R.string.script_localize_one), false);
             localize.setOnClickListener(v -> localizeIds(List.of(item.getId())));
-            row.addView(localize, wrapWrap());
+            LinearLayout.LayoutParams localizeParams = wrapWrap();
+            localizeParams.leftMargin = ResUtil.dp2px(6);
+            row.addView(localize, localizeParams);
+            row.setOnClickListener(v -> {
+                if (!selectedLocalize.remove(item.getId())) selectedLocalize.add(item.getId());
+                refreshList();
+            });
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 14, MUTED), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 13, MUTED), topMargin(12));
+        LinearLayout note = new LinearLayout(requireContext());
+        note.setOrientation(LinearLayout.VERTICAL);
+        note.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(12), ResUtil.dp2px(10));
+        GradientDrawable noteBg = new GradientDrawable();
+        noteBg.setColor(Color.parseColor("#5D4DBE"));
+        noteBg.setCornerRadius(ResUtil.dp2px(12));
+        note.setBackground(noteBg);
+        MaterialTextView noteTitle = textView(getString(R.string.script_localize_note_title), 13, INK);
+        noteTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        note.addView(noteTitle, matchWrap());
+        note.addView(textView(getString(R.string.script_localize_hint), 12, MUTED), topMargin(4));
+        listPanel.addView(note, topMargin(10));
     }
 
     private void localizeIds(List<String> ids) {
@@ -1293,11 +1544,10 @@ public class ScriptManageDialog extends DialogFragment {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(10), ResUtil.dp2px(10));
+        row.setPadding(ResUtil.dp2px(10), ResUtil.dp2px(8), ResUtil.dp2px(10), ResUtil.dp2px(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(ResUtil.dp2px(14));
-        bg.setStroke(ResUtil.dp2px(1), Color.parseColor(STROKE));
+        bg.setColor(Color.parseColor(CARD));
+        bg.setCornerRadius(ResUtil.dp2px(12));
         row.setBackground(bg);
         return row;
     }
@@ -1313,21 +1563,23 @@ public class ScriptManageDialog extends DialogFragment {
         MaterialButton button = new MaterialButton(requireContext());
         button.setAllCaps(false);
         button.setText(text);
-        button.setTextSize(14);
+        button.setTextSize(13);
+        button.setIncludeFontPadding(false);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
-        button.setPadding(ResUtil.dp2px(14), 0, ResUtil.dp2px(14), 0);
-        button.setCornerRadius(ResUtil.dp2px(20));
-        button.setMinHeight(ResUtil.dp2px(38));
+        button.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
+        button.setCornerRadius(ResUtil.dp2px(16));
+        button.setMinHeight(ResUtil.dp2px(32));
         button.setInsetTop(0);
         button.setInsetBottom(0);
         if (selected) {
-            button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(TEAL)));
+            button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(DEEP)));
             button.setTextColor(Color.WHITE);
+            button.setTypeface(Typeface.DEFAULT_BOLD);
             button.setStrokeWidth(0);
         } else {
-            button.setBackgroundTintList(ColorStateList.valueOf(Color.WHITE));
-            button.setTextColor(Color.parseColor(INK));
+            button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(CARD)));
+            button.setTextColor(Color.WHITE);
             button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(STROKE)));
             button.setStrokeWidth(ResUtil.dp2px(1));
         }
@@ -1338,7 +1590,16 @@ public class ScriptManageDialog extends DialogFragment {
         TextInputEditText input = new TextInputEditText(requireContext());
         input.setHint(hint);
         input.setSingleLine(true);
+        input.setTextSize(14);
         input.setTextColor(Color.BLACK);
+        return input;
+    }
+
+    /** 紫底表单输入框：白字、浅紫提示。 */
+    private TextInputEditText inputOnPurple(String hint) {
+        TextInputEditText input = input(hint);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.parseColor(MUTED));
         return input;
     }
 

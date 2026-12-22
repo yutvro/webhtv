@@ -72,4 +72,20 @@
     <string name="script_code_empty">沒有可查看的程式碼</string>
     <string name="script_code_truncated">（內容過長，只顯示前一部分）</string>
     <string name="script_share_failed">分享失敗：%1$s</string>
+    <string name="script_interface_add">+ 介面</string>
+    <string name="script_interface_subscribe">+ 訂閱</string>
+    <string name="script_interface_current_zone">目前介面</string>
+    <string name="script_interface_saved">已儲存介面 · %1$d</string>
+    <string name="script_site_all">全部站點</string>
+    <string name="script_site_enabled">已啟用</string>
+    <string name="script_site_disabled">已停用</string>
+    <string name="script_site_sort">排序</string>
+    <string name="script_site_sort_hint"> · 點排序後用 ↑ ↓ 調整</string>
+    <string name="script_localize_engine">影視引擎</string>
+    <string name="script_localize_run">立即執行</string>
+    <string name="script_localize_zone">介面區</string>
+    <string name="script_localize_all_short">全</string>
+    <string name="script_localize_invert_short">反</string>
+    <string name="script_localize_note_title">說明</string>
+    <string name="script_register">登記</string>
 </resources>
