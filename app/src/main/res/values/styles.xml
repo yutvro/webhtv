@@ -49,8 +49,14 @@
     <!-- 弹窗随主程序主题（不再写死白底深字）：手机 DynamicColors DayNight，
          电视在 leanback values 里覆盖为 Material3 Dark；容器底/字色成套取主题
          colorSurface/colorOnSurface 系，布局与代码里亦用 ?attr/ResUtil.themeColor。
-         名字保留 LightDialog 以免改全部调用点。 -->
-    <style name="Theme.WebHTV.LightDialog" parent="Theme.Material3.DynamicColors.DayNight.Dialog.Alert">
+         Material 没有 DynamicColors.DayNight.Dialog.Alert 变体（只有 DayNight 与
+         DayNight.NoActionBar），故以 DynamicColors.DayNight 为父主题保留动态色，
+         再补齐 Dialog.Alert 的窗口属性。名字保留 LightDialog 以免改全部调用点。 -->
+    <style name="Theme.WebHTV.LightDialog" parent="Theme.Material3.DynamicColors.DayNight">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/transparent</item>
         <item name="android:fontFamily">sans</item>
