@@ -56,4 +56,20 @@
     <string name="script_localize_doing">Downloading…</string>
     <string name="script_localize_done">Localized, %1$d registered</string>
     <string name="script_localize_failed">Localize failed: %1$s</string>
+    <string name="script_filter_name">Filter by name</string>
+    <string name="script_settings">Settings</string>
+    <string name="script_enabled_count">%1$d enabled · %2$d total</string>
+    <string name="script_share">Share script</string>
+    <string name="script_edit_entry">Edit entry</string>
+    <string name="script_delete_interface">Delete interface</string>
+    <string name="script_to_disabled">Move to disabled</string>
+    <string name="script_to_enabled">Move to enabled</string>
+    <string name="script_view_code">View code</string>
+    <string name="script_load_script">Load script</string>
+    <string name="script_edit_alias_hint">Display name (empty = original)</string>
+    <string name="script_edit_ext_hint">ext parameter (optional)</string>
+    <string name="script_saved">Saved</string>
+    <string name="script_code_empty">No code to show</string>
+    <string name="script_code_truncated">(Too long, showing the first part only)</string>
+    <string name="script_share_failed">Share failed: %1$s</string>
 </resources>

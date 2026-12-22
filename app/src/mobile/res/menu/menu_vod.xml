@@ -64,7 +64,7 @@
 
             <item
                 android:id="@+id/script_manage"
-                android:icon="@drawable/ic_popup_enhance"
+                android:icon="@drawable/ic_popup_script"
                 android:title="@string/script_manage" />
 
             <item

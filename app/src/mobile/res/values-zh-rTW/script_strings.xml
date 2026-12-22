@@ -56,4 +56,20 @@
     <string name="script_localize_doing">正在下載…</string>
     <string name="script_localize_done">本地化完成，登記 %1$d 個</string>
     <string name="script_localize_failed">本地化失敗：%1$s</string>
+    <string name="script_filter_name">篩選名稱</string>
+    <string name="script_settings">設定</string>
+    <string name="script_enabled_count">已啟用 %1$d · 共 %2$d</string>
+    <string name="script_share">分享腳本</string>
+    <string name="script_edit_entry">編輯條目</string>
+    <string name="script_delete_interface">刪除接口</string>
+    <string name="script_to_disabled">轉停用區</string>
+    <string name="script_to_enabled">轉啟用區</string>
+    <string name="script_view_code">查看程式碼</string>
+    <string name="script_load_script">載入腳本</string>
+    <string name="script_edit_alias_hint">顯示名稱（清空恢復原名）</string>
+    <string name="script_edit_ext_hint">ext 參數（可不填）</string>
+    <string name="script_saved">已儲存</string>
+    <string name="script_code_empty">沒有可查看的程式碼</string>
+    <string name="script_code_truncated">（內容過長，只顯示前一部分）</string>
+    <string name="script_share_failed">分享失敗：%1$s</string>
 </resources>

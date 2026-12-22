@@ -795,6 +795,22 @@ public class PySourceSetting {
         return items;
     }
 
+    /** 按 id 取已登记条目（编辑条目预填用），没有返回 null。 */
+    public static Item findItem(String id) {
+        return id == null ? null : load().find(id);
+    }
+
+    /** 编辑条目：显示名称（别名，清空恢复原名）/ ext / 代理，落盘。 */
+    public static void updateItem(String id, String alias, String ext, boolean proxy) {
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) return;
+        item.setAlias(alias == null ? "" : alias.trim());
+        item.setExt(ext);
+        item.setProxy(proxy);
+        save(registry);
+    }
+
     public static void setItemEnabled(String id, boolean enabled) {
         Registry registry = load();
         Item item = registry.find(id);
