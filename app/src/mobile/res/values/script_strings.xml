@@ -90,4 +90,29 @@
     <string name="script_register">Register</string>
     <string name="script_register_and_load">Register and load</string>
     <string name="script_import_file">Import file</string>
+    <string name="script_localize_pause">Pause</string>
+    <string name="script_localize_resume">Resume</string>
+    <string name="script_localize_settings">Localize settings</string>
+    <string name="script_localize_path">Save path</string>
+    <string name="script_localize_threads">Threads</string>
+    <string name="script_localize_speed">Speed limit KB/s (0=unlimited)</string>
+    <string name="script_localize_retries">Retries</string>
+    <string name="script_localize_queue">Download queue</string>
+    <string name="script_localize_local_packages">Localized packages</string>
+    <string name="script_localize_update">Update</string>
+    <string name="script_localize_check">Check and repair</string>
+    <string name="script_localize_state_queued">Queued</string>
+    <string name="script_localize_state_running">Localizing</string>
+    <string name="script_localize_state_paused">Paused</string>
+    <string name="script_localize_state_done">Localized</string>
+    <string name="script_localize_state_failed">Failed</string>
+    <string name="script_localize_progress">%1$d/%2$d files · %3$s · %4$s/s</string>
+    <string name="script_localize_missing">%1$d kept remote</string>
+    <string name="script_localize_reused">reused %1$d</string>
+    <string name="script_localize_queued_done">Queued %1$d</string>
+    <string name="script_localize_check_done">Check done, repaired %1$d</string>
+    <string name="script_code_save">Save</string>
+    <string name="script_code_invalid_json">Not valid JSON</string>
+    <string name="script_code_too_large">File too large to edit online</string>
+    <string name="script_code_remote_saved_local">Saved as local copy, remote disabled</string>
 </resources>

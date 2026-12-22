@@ -90,4 +90,29 @@
     <string name="script_register">登記</string>
     <string name="script_register_and_load">登記並載入</string>
     <string name="script_import_file">匯入檔案</string>
+    <string name="script_localize_pause">暫停</string>
+    <string name="script_localize_resume">繼續</string>
+    <string name="script_localize_settings">本地化設定</string>
+    <string name="script_localize_path">保存路徑</string>
+    <string name="script_localize_threads">執行緒數</string>
+    <string name="script_localize_speed">限速 KB/s（0=不限）</string>
+    <string name="script_localize_retries">失敗重試次數</string>
+    <string name="script_localize_queue">下載區</string>
+    <string name="script_localize_local_packages">已本地化</string>
+    <string name="script_localize_update">更新本地化</string>
+    <string name="script_localize_check">體檢補全</string>
+    <string name="script_localize_state_queued">待處理</string>
+    <string name="script_localize_state_running">本地化中</string>
+    <string name="script_localize_state_paused">已暫停</string>
+    <string name="script_localize_state_done">已本地化</string>
+    <string name="script_localize_state_failed">失敗</string>
+    <string name="script_localize_progress">%1$d/%2$d 檔案 · %3$s · %4$s/s</string>
+    <string name="script_localize_missing">%1$d 個保留遠端</string>
+    <string name="script_localize_reused">複用 %1$d</string>
+    <string name="script_localize_queued_done">已加入佇列 %1$d 個</string>
+    <string name="script_localize_check_done">體檢完成，修復 %1$d 個</string>
+    <string name="script_code_save">保存</string>
+    <string name="script_code_invalid_json">程式碼不是有效的 JSON</string>
+    <string name="script_code_too_large">檔案過大，拒絕線上編輯</string>
+    <string name="script_code_remote_saved_local">已保存為本地副本，遠端條目已停用</string>
 </resources>

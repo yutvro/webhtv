@@ -47,7 +47,7 @@
     <string name="script_site_config_hidden">配置里已隐藏</string>
     <string name="script_site_move_up">上移</string>
     <string name="script_site_move_down">下移</string>
-    <string name="script_localize_hint">把远程脚本/接口文件下载成本地包并登记，之后离线可用；成功后原远程条目自动停用。</string>
+    <string name="script_localize_hint">把整个接口连同 spider/脚本/ext/logo/直播等引用下载成本地包并改写为本地路径，断网可用；失败文件保留远程引用，成功后原远程条目自动停用。</string>
     <string name="script_localize_add">下载并登记</string>
     <string name="script_localize_selected">本地化选中</string>
     <string name="script_localize_all">本地化全部远程</string>
@@ -90,4 +90,29 @@
     <string name="script_register">登记</string>
     <string name="script_register_and_load">登记并加载</string>
     <string name="script_import_file">导入文件</string>
+    <string name="script_localize_pause">暂停</string>
+    <string name="script_localize_resume">继续</string>
+    <string name="script_localize_settings">本地化设置</string>
+    <string name="script_localize_path">保存路径</string>
+    <string name="script_localize_threads">线程数</string>
+    <string name="script_localize_speed">限速 KB/s（0=不限）</string>
+    <string name="script_localize_retries">失败重试次数</string>
+    <string name="script_localize_queue">下载区</string>
+    <string name="script_localize_local_packages">已本地化</string>
+    <string name="script_localize_update">更新本地化</string>
+    <string name="script_localize_check">体检补全</string>
+    <string name="script_localize_state_queued">待处理</string>
+    <string name="script_localize_state_running">本地化中</string>
+    <string name="script_localize_state_paused">已暂停</string>
+    <string name="script_localize_state_done">已本地化</string>
+    <string name="script_localize_state_failed">失败</string>
+    <string name="script_localize_progress">%1$d/%2$d 文件 · %3$s · %4$s/s</string>
+    <string name="script_localize_missing">%1$d 个保留远程</string>
+    <string name="script_localize_reused">复用 %1$d</string>
+    <string name="script_localize_queued_done">已加入队列 %1$d 个</string>
+    <string name="script_localize_check_done">体检完成，修复 %1$d 个</string>
+    <string name="script_code_save">保存</string>
+    <string name="script_code_invalid_json">代码不是有效的 JSON</string>
+    <string name="script_code_too_large">文件过大，拒绝在线编辑</string>
+    <string name="script_code_remote_saved_local">已保存为本地副本，远程条目已停用</string>
 </resources>

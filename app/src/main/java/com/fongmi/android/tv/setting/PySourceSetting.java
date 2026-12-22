@@ -10,11 +10,14 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Style;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.setting.script.ScriptArchive;
+import com.fongmi.android.tv.setting.script.Localizer;
 import com.fongmi.android.tv.setting.script.ScriptDownloader;
 import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Prefers;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 
 import java.io.File;
@@ -294,6 +297,7 @@ public class PySourceSetting {
         registry.getItems().remove(item);
         save(registry);
         if (!item.isUrl()) deleteFiles(item.getId());
+        deleteLocalizedPackage(item);
     }
 
     // ---------------------------------------------------------------- 本地化
@@ -310,6 +314,11 @@ public class PySourceSetting {
         Item item = registry.find(id);
         if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
         if (!item.isUrl()) throw new IllegalArgumentException("该条目已经是本地文件");
+        if ("URL".equals(item.getType())) {
+            Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getUrl(), item.isProxy(), null);
+            registerLocalized(item.getDisplayName(), result.configFile, item.getUrl(), item.isProxy());
+            return result.files;
+        }
         int count = downloadAndRegister(item.getName(), item.getUrl(), item.isProxy());
         Registry after = load();
         Item remote = after.find(id);
@@ -324,6 +333,196 @@ public class PySourceSetting {
     public static int localizeUrl(String name, String url, boolean proxy) throws Exception {
         Item item = addUrl(name, url, proxy);
         return localize(item.getId());
+    }
+
+    /** 登记本地化包：本地接口条目指向包内 config，远程同源条目停用防重复。 */
+    public static Item registerLocalized(String name, String configFile, String originUrl, boolean proxy) {
+        ensureFileAccess();
+        File config = new File(configFile);
+        if (!config.isFile()) throw new IllegalArgumentException("本地化包不存在");
+        Registry registry = load();
+        Item target = null;
+        for (Item item : registry.getItems()) {
+            if (!TextUtils.isEmpty(originUrl) && originUrl.equals(item.getOrigin())
+                    && !TextUtils.isEmpty(item.getLocalPath())) { target = item; break; }
+        }
+        if (target == null) {
+            target = newItem();
+            registry.getItems().add(target);
+        }
+        target.setType("URL");
+        target.setName(resolveName(name, stripExtension(config.getParentFile() == null ? config.getName() : config.getParentFile().getName())));
+        target.setFile(config.getName());
+        target.setLocalPath(config.getAbsolutePath());
+        target.setUrl("");
+        target.setOrigin(originUrl);
+        target.setGroup("localize");
+        target.setProxy(proxy);
+        target.setEnabled(true);
+        target.setOffline(false);
+        for (Item item : registry.getItems()) {
+            if (item != target && !TextUtils.isEmpty(originUrl) && originUrl.equals(item.getUrl())) item.setEnabled(false);
+        }
+        save(registry);
+        return target;
+    }
+
+    /** 已本地化条目（本地包带清单），供更新/体检。 */
+    public static List<Item> localizedItems() {
+        List<Item> items = new ArrayList<>();
+        for (Item item : load().getItems()) {
+            if (!TextUtils.isEmpty(item.getLocalPath())
+                    && Localizer.hasManifest(new File(item.getLocalPath()).getParentFile())) items.add(item);
+        }
+        return items;
+    }
+
+    /** 增量更新本地化包（只下变化文件，引擎内复用未变文件）。同步网络操作。 */
+    public static int updateLocalized(String id) throws Exception {
+        Item item = findItem(id);
+        if (item == null || TextUtils.isEmpty(item.getOrigin())) throw new IllegalArgumentException("没有原始接口地址，无法更新");
+        Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getOrigin(), item.isProxy(), null);
+        registerLocalized(item.getDisplayName(), result.configFile, item.getOrigin(), item.isProxy());
+        return result.files;
+    }
+
+    /** 本地包体检补全：按清单查缺失/校验不符并补下。同步网络操作。@return 修复文件数 */
+    public static int checkLocalized(String id) throws Exception {
+        Item item = findItem(id);
+        if (item == null || TextUtils.isEmpty(item.getLocalPath())) throw new IllegalArgumentException("不是本地化包");
+        return Localizer.checkAndRepair(new File(item.getLocalPath()).getParentFile(), item.isProxy(), null);
+    }
+
+    private static void deleteLocalizedPackage(Item item) {
+        try {
+            if (item == null || TextUtils.isEmpty(item.getLocalPath())) return;
+            File config = new File(item.getLocalPath()).getCanonicalFile();
+            File parent = config.getParentFile();
+            // 只删带本地化清单的包目录本身，防误删用户任意目录
+            if (parent != null && Localizer.hasManifest(parent)
+                    && parent.getCanonicalPath().length() > 8) Path.clear(parent);
+        } catch (Throwable e) {
+            SpiderDebug.log("py-source", "delete localized package failed error=%s", e.toString());
+        }
+    }
+
+    // ---------------------------------------------------------------- 编辑条目/代码
+
+    /** 编辑条目用的站点 JSON 全文（照 OK：key/name/type/api/ext/proxy/searchable/changeable/quickSearch）。 */
+    public static String entryJson(String id) {
+        Item item = findItem(id);
+        if (item == null) return "{}";
+        JsonObject object = new JsonObject();
+        object.addProperty("key", item.getKey());
+        object.addProperty("name", item.getDisplayName());
+        object.addProperty("type", "URL".equals(item.getType()) ? 0 : 3);
+        String api;
+        if (item.isUrl()) api = item.getUrl();
+        else if (!TextUtils.isEmpty(item.getLocalPath())) api = "file://" + item.getLocalPath();
+        else if ("HTML".equals(item.getType())) api = "csp_Builtin";
+        else api = "file://" + new File(new File(dir(), item.getId()), item.getFile()).getAbsolutePath();
+        object.addProperty("api", api);
+        object.addProperty("ext", item.getExt());
+        object.addProperty("proxy", item.isProxy() ? "1" : "");
+        object.addProperty("searchable", item.getSearchable());
+        object.addProperty("changeable", item.getChangeable());
+        object.addProperty("quickSearch", item.getQuickSearch());
+        return new com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(object);
+    }
+
+    /**
+     * 保存编辑条目 JSON：校验合法性后写回登记。api 改成远程地址则变远程条目，
+     * 改成本地路径则指向该文件；成人内容不拦截保存，但加载时仍被成人过滤隐藏，不绕过。
+     */
+    public static void applyEntryJson(String id, String json) {
+        JsonObject object;
+        try {
+            object = JsonParser.parseString(json == null ? "" : json).getAsJsonObject();
+        } catch (Throwable e) {
+            throw new IllegalArgumentException("代码不是有效的 JSON");
+        }
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
+        String key = stringOf(object, "key");
+        if (!TextUtils.isEmpty(key)) {
+            for (Item other : registry.getItems()) {
+                if (other != item && key.equals(other.getKey())) throw new IllegalArgumentException("key 已被其它条目使用");
+            }
+            item.setKey(key);
+        }
+        String name = stringOf(object, "name");
+        if (!TextUtils.isEmpty(name)) { item.setName(name); item.setAlias(""); }
+        if (object.has("ext")) item.setExt(object.get("ext").isJsonPrimitive() ? object.get("ext").getAsString() : object.get("ext").toString());
+        if (object.has("proxy")) {
+            String proxy = stringOf(object, "proxy");
+            item.setProxy("1".equals(proxy) || "true".equalsIgnoreCase(proxy));
+        }
+        if (object.has("searchable")) item.setSearchable(intOf(object, "searchable", item.getSearchable()));
+        if (object.has("changeable")) item.setChangeable(intOf(object, "changeable", item.getChangeable()));
+        if (object.has("quickSearch")) item.setQuickSearch(intOf(object, "quickSearch", item.getQuickSearch()));
+        String api = stringOf(object, "api");
+        if (!TextUtils.isEmpty(api) && !"csp_Builtin".equals(api)) {
+            if (isHttpUrl(api)) {
+                for (Item other : registry.getItems()) {
+                    if (other != item && api.equals(other.getUrl())) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_url_exists));
+                }
+                item.setUrl(api);
+                item.setLocalPath("");
+                String type = typeFromName(urlPath(api));
+                item.setType(type == null ? "URL" : type);
+            } else {
+                String path = api.startsWith("file://") ? api.substring("file://".length()) : api;
+                File file = new File(path);
+                item.setUrl("");
+                item.setLocalPath(file.getAbsolutePath());
+                item.setFile(file.getName());
+                String type = typeFromName(file.getName());
+                if (type != null) item.setType(type);
+            }
+        }
+        save(registry);
+    }
+
+    private static String stringOf(JsonObject object, String field) {
+        try {
+            return object.has(field) && object.get(field).isJsonPrimitive() ? object.get(field).getAsString().trim() : "";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static int intOf(JsonObject object, String field, int fallback) {
+        try {
+            return object.has(field) ? object.get(field).getAsInt() : fallback;
+        } catch (Throwable e) {
+            return fallback;
+        }
+    }
+
+    /** 查看代码保存：本地条目写回副本文件；远程条目落地为本地副本并停用远程。 */
+    public static void saveScriptCode(String id, String code) {
+        ensureFileAccess();
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
+        byte[] data = (code == null ? "" : code).getBytes(StandardCharsets.UTF_8);
+        if (item.isUrl()) {
+            String fileName = sanitizeFileName(fileNameFromUrl(item.getUrl()), item.getType());
+            File target = new File(new File(dir(), item.getId()), fileName);
+            Path.write(target, data);
+            item.setFile(fileName);
+            item.setOrigin(item.getUrl());
+            item.setUrl("");
+            item.setLocalPath("");
+            item.setEnabled(true);
+            item.setOffline(false);
+        } else if (!TextUtils.isEmpty(item.getLocalPath())) {
+            Path.write(new File(item.getLocalPath()), data);
+        } else {
+            Path.write(new File(new File(dir(), item.getId()), item.getFile()), data);
+        }
+        save(registry);
     }
 
     private static int downloadAndRegister(String name, String url, boolean proxy) throws Exception {
@@ -670,7 +869,7 @@ public class PySourceSetting {
         }
         for (Item item : registry.getItems()) {
             if (!"URL".equals(item.getType())) continue;
-            String detail = item.isUrl() ? item.getUrl() : item.getFile();
+            String detail = item.isUrl() ? item.getUrl() : (!TextUtils.isEmpty(item.getLocalPath()) ? item.getLocalPath() : item.getFile());
             boolean current = item.getId().equals(registry.getCurrentInterface())
                     || (item.isUrl() && item.getUrl().equals(safeConfigUrl()));
             entries.add(new InterfaceEntry(item.getId(), item.isUrl() ? "URL" : "LOCAL",
@@ -693,6 +892,7 @@ public class PySourceSetting {
         Item item = load().find(entry.getItemId());
         if (item == null) return "";
         if (item.isUrl()) return item.getUrl();
+        if (!TextUtils.isEmpty(item.getLocalPath())) return "file://" + item.getLocalPath();
         return "file://" + DIR + "/" + item.getId() + "/" + item.getFile();
     }
 
@@ -1188,6 +1388,14 @@ public class PySourceSetting {
         private String group;
         @SerializedName("origin")
         private String origin;
+        @SerializedName("localPath")
+        private String localPath;
+        @SerializedName("searchable")
+        private Integer searchable;
+        @SerializedName("changeable")
+        private Integer changeable;
+        @SerializedName("quickSearch")
+        private Integer quickSearch;
 
         public void normalize() {
             if (TextUtils.isEmpty(id)) id = "py_" + Math.abs(Objects.hash(getUrl(), getFile(), getName()));
@@ -1205,6 +1413,7 @@ public class PySourceSetting {
                 if (!isHttpUrl(getUrl())) return false;
                 return !"PY".equals(type) || isPyUrl(getUrl());
             }
+            if (!TextUtils.isEmpty(getLocalPath())) return new File(getLocalPath()).getName().length() > 0;
             String lower = getFile().toLowerCase(Locale.ROOT);
             return switch (type) {
                 case "JS" -> lower.endsWith(".js");
@@ -1234,19 +1443,20 @@ public class PySourceSetting {
                 // WebHome：内置蜘蛛 + homePage 页面，本地页面走本地服务器 file:// 转换。
                 site.setApi("csp_Builtin");
                 site.setHomePage(isUrl() ? getUrl()
-                        : UrlUtil.convert("file://" + DIR + "/" + getId() + "/" + getFile()));
-                site.setSearchable(0);
-                site.setQuickSearch(0);
+                        : UrlUtil.convert("file://" + (!TextUtils.isEmpty(getLocalPath()) ? getLocalPath() : DIR + "/" + getId() + "/" + getFile())));
+                site.setSearchable(searchable == null ? 0 : searchable);
+                site.setQuickSearch(quickSearch == null ? 0 : quickSearch);
             } else {
                 // PY/JS：api 含 .py 走 PyLoader，含 .js 走 JsLoader（drpy 引擎型同理，规则在 ext）。
                 // 本地型 api 用副本的绝对路径，不依赖本地服务器。
-                site.setApi(isUrl() ? getUrl() : new File(new File(dir(), getId()), getFile()).getAbsolutePath());
-                site.setSearchable(1);
-                site.setQuickSearch(1);
+                site.setApi(isUrl() ? getUrl()
+                        : (!TextUtils.isEmpty(getLocalPath()) ? getLocalPath() : new File(new File(dir(), getId()), getFile()).getAbsolutePath()));
+                site.setSearchable(searchable == null ? 1 : searchable);
+                site.setQuickSearch(quickSearch == null ? 1 : quickSearch);
             }
             site.setExt(getExt());
             site.setHide(0);
-            site.setChangeable(1);
+            site.setChangeable(changeable == null ? 1 : changeable);
             site.setStyle(Style.rect());
             return site;
         }
@@ -1317,6 +1527,14 @@ public class PySourceSetting {
         public void setGroup(String group) { this.group = group; }
         public String getOrigin() { return TextUtils.isEmpty(origin) ? "" : origin.trim(); }
         public void setOrigin(String origin) { this.origin = origin; }
+        public String getLocalPath() { return TextUtils.isEmpty(localPath) ? "" : localPath.trim(); }
+        public void setLocalPath(String localPath) { this.localPath = localPath; }
+        public int getSearchable() { return searchable == null ? ("HTML".equals(getType()) ? 0 : 1) : searchable; }
+        public void setSearchable(int searchable) { this.searchable = searchable; }
+        public int getChangeable() { return changeable == null ? 1 : changeable; }
+        public void setChangeable(int changeable) { this.changeable = changeable; }
+        public int getQuickSearch() { return quickSearch == null ? ("HTML".equals(getType()) ? 0 : 1) : quickSearch; }
+        public void setQuickSearch(int quickSearch) { this.quickSearch = quickSearch; }
 
         public String getExt() {
             return TextUtils.isEmpty(ext) ? "" : ext.trim();

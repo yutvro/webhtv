@@ -38,6 +38,8 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.ui.dialog.LightDialog;
 import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.setting.PySourceSetting;
+import com.fongmi.android.tv.setting.script.Localizer;
+import com.fongmi.android.tv.ui.dialog.CodeEditorDialog;
 import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
@@ -107,6 +109,7 @@ public class ScriptManageFragment extends Fragment {
     private MaterialTextView localizeStatus;
     private MaterialTextView countView;
     private boolean dismissed;
+    private final Set<String> registeredTasks = new HashSet<>();
 
     private boolean attached() {
         return !dismissed && isAdded() && getContext() != null;
@@ -150,6 +153,20 @@ public class ScriptManageFragment extends Fragment {
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         dismissed = false;
+        Localizer.setListener(task -> App.post(() -> {
+            if (!attached()) return;
+            if (task.state == Localizer.State.DONE && !TextUtils.isEmpty(task.configFile)
+                    && registeredTasks.add(task.id)) {
+                try {
+                    PySourceSetting.registerLocalized(task.name, task.configFile, task.url, task.proxy);
+                    Notify.show(getString(R.string.script_localize_done, Math.max(1, task.doneFiles)));
+                    VodConfig.get().refreshScriptSites();
+                } catch (Throwable e) {
+                    Notify.show(message(e));
+                }
+            }
+            if (tab == TAB_LOCALIZE) refreshList();
+        }));
         return createContent();
     }
 
@@ -531,8 +548,8 @@ public class ScriptManageFragment extends Fragment {
         LinearLayout.LayoutParams subParams = wrapWrap();
         subParams.leftMargin = ResUtil.dp2px(6);
         row.addView(subscribe, subParams);
-        MaterialButton engine = chip(getString(R.string.script_localize_engine), false);
-        engine.setOnClickListener(v -> Notify.show(R.string.script_localize_hint));
+        MaterialButton engine = chip(getString(R.string.script_localize_settings), false);
+        engine.setOnClickListener(v -> localizeSettingsDialog());
         LinearLayout.LayoutParams engineParams = wrapWrap();
         engineParams.leftMargin = ResUtil.dp2px(6);
         row.addView(engine, engineParams);
@@ -545,6 +562,15 @@ public class ScriptManageFragment extends Fragment {
         LinearLayout.LayoutParams runParams = wrapWrap();
         runParams.leftMargin = ResUtil.dp2px(6);
         row.addView(run, runParams);
+        MaterialButton pause = chip(getString(Localizer.isPaused() ? R.string.script_localize_resume : R.string.script_localize_pause), Localizer.isPaused());
+        pause.setOnClickListener(v -> {
+            if (Localizer.isPaused()) Localizer.resumeAll(); else Localizer.pauseAll();
+            buildToolbar();
+            refreshList();
+        });
+        LinearLayout.LayoutParams pauseParams = wrapWrap();
+        pauseParams.leftMargin = ResUtil.dp2px(6);
+        row.addView(pause, pauseParams);
         toolbarPanel.addView(scrollRow(row), topMargin(10));
         String currentUrl = VodConfig.getUrl();
         if (!TextUtils.isEmpty(currentUrl)) {
@@ -916,6 +942,7 @@ public class ScriptManageFragment extends Fragment {
         return null;
     }
 
+    /** 编辑条目：站点 JSON 全文编辑，校验后保存（照 OK）。 */
     private void editEntry(PySourceSetting.ScriptEntry entry) {
         String itemId;
         try {
@@ -928,74 +955,72 @@ public class ScriptManageFragment extends Fragment {
             Notify.show(message(new IllegalStateException()));
             return;
         }
-        PySourceSetting.Item item = PySourceSetting.findItem(itemId);
-        LinearLayout form = new LinearLayout(requireContext());
-        form.setOrientation(LinearLayout.VERTICAL);
-        TextInputEditText alias = input(getString(R.string.script_edit_alias_hint));
-        alias.setText(item == null ? "" : item.getAlias());
-        form.addView(alias, matchWrap());
-        TextInputEditText ext = input(getString(R.string.script_edit_ext_hint));
-        ext.setText(item == null ? "" : item.getExt());
-        form.addView(ext, topMargin(4));
-        CheckBox proxy = new CheckBox(requireContext());
-        proxy.setText(R.string.script_url_proxy);
-        proxy.setTextColor(Color.parseColor(DARK));
-        proxy.setChecked(item != null && item.isProxy());
-        form.addView(proxy, topMargin(4));
-        Dialog[] holder = new Dialog[1];
-        holder[0] = LightDialog.create(requireContext(), getString(R.string.script_edit_entry), form,
-                getString(R.string.dialog_positive), view -> {
-                    PySourceSetting.updateItem(itemId, text(alias), text(ext), proxy.isChecked());
-                    Notify.show(R.string.script_saved);
-                    onChanged();
-                    holder[0].dismiss();
-                }, getString(R.string.dialog_negative), null);
-        holder[0].show();
+        String json = PySourceSetting.entryJson(itemId);
+        CodeEditorDialog.show(requireContext(), entry.getDisplayName() + " · " + getString(R.string.script_edit_entry), json, text -> {
+            try {
+                PySourceSetting.applyEntryJson(itemId, text);
+                Notify.show(R.string.script_saved);
+                onChanged();
+                return true;
+            } catch (Throwable e) {
+                Notify.show(message(e));
+                return false;
+            }
+        });
     }
 
+    /** 查看代码：带行号可编辑，保存写回文件；远程条目保存为本地副本。 */
     private void viewCode(PySourceSetting.ScriptEntry entry) {
         File file = entryFile(entry);
         if (file == null && !PySourceSetting.isHttpUrl(entry.getPath())) {
             Notify.show(R.string.script_code_empty);
             return;
         }
+        if (file != null && file.length() > 1024 * 1024) {
+            Notify.show(R.string.script_code_too_large);
+            return;
+        }
         Task.execute(() -> {
             String code;
             try {
-                code = file != null ? readCapped(new FileInputStream(file))
-                        : readCapped(new URL(entry.getPath()).openStream());
+                code = file != null ? readAll(new FileInputStream(file))
+                        : readAll(new URL(entry.getPath()).openStream());
             } catch (Throwable e) {
-                code = message(e);
+                App.post(() -> { if (attached()) Notify.show(message(e)); });
+                return;
             }
             String shown = code;
             App.post(() -> {
                 if (!attached()) return;
-                MaterialTextView text = textView(TextUtils.isEmpty(shown) ? getString(R.string.script_code_empty) : shown, 12, DARK);
-                text.setTypeface(Typeface.MONOSPACE);
-                text.setTextIsSelectable(true);
-                ScrollView scroll = new ScrollView(requireContext());
-                scroll.addView(text, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                int height = Math.round(ResUtil.getScreenHeight(requireContext()) * 0.6f);
-                LinearLayout box = new LinearLayout(requireContext());
-                box.setOrientation(LinearLayout.VERTICAL);
-                box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
-                LightDialog.create(requireContext(), entry.getDisplayName(), box).show();
+                CodeEditorDialog.show(requireContext(), entry.getDisplayName() + " · " + getString(R.string.script_view_code), shown, text -> {
+                    try {
+                        if (entry.getItemId() != null) {
+                            boolean wasRemote = PySourceSetting.isHttpUrl(entry.getPath());
+                            PySourceSetting.saveScriptCode(entry.getItemId(), text);
+                            if (wasRemote) Notify.show(R.string.script_code_remote_saved_local);
+                        } else if (file != null) {
+                            Path.write(file, text.getBytes(StandardCharsets.UTF_8));
+                        }
+                        Notify.show(R.string.script_saved);
+                        onChanged();
+                        return true;
+                    } catch (Throwable e) {
+                        Notify.show(message(e));
+                        return false;
+                    }
+                });
             });
         });
     }
 
-    private String readCapped(InputStream input) throws Exception {
+    private String readAll(InputStream input) throws Exception {
         StringBuilder builder = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-            char[] buffer = new char[4096];
+            char[] buffer = new char[8192];
             int read;
             while ((read = reader.read(buffer)) != -1) {
                 builder.append(buffer, 0, read);
-                if (builder.length() > 200_000) {
-                    builder.setLength(200_000);
-                    builder.append("\n").append(App.get().getString(R.string.script_code_truncated));
-                    break;
-                }
+                if (builder.length() > 1024 * 1024) throw new IllegalStateException(App.get().getString(R.string.script_code_too_large));
             }
         }
         return builder.toString();
@@ -1401,7 +1426,14 @@ public class ScriptManageFragment extends Fragment {
 
     private void refreshLocalize() {
         if (!attached()) return;
+        // 下载区：队列任务（进度/网速/排序/移除）
+        List<Localizer.Task> tasks = Localizer.tasks();
+        if (!tasks.isEmpty()) {
+            listPanel.addView(sectionTitle(getString(R.string.script_localize_queue)), topMargin(12));
+            for (Localizer.Task task : tasks) listPanel.addView(localizeTaskRow(task), topMargin(6));
+        }
         boolean any = false;
+        listPanel.addView(sectionTitle(getString(R.string.script_localize_zone)), topMargin(12));
         for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
             if (!nameMatches(item.getDisplayName(), item.getName(), item.getUrl())) continue;
             boolean selected = selectedLocalize.contains(item.getId());
@@ -1446,6 +1478,44 @@ public class ScriptManageFragment extends Fragment {
             any = true;
         }
         if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 13, MUTED), topMargin(12));
+        // 已本地化包：增量更新 / 体检补全
+        List<PySourceSetting.Item> packages = PySourceSetting.localizedItems();
+        if (!packages.isEmpty()) {
+            listPanel.addView(sectionTitle(getString(R.string.script_localize_local_packages)), topMargin(12));
+            for (PySourceSetting.Item item : packages) {
+                LinearLayout row = cardRow();
+                LinearLayout texts = new LinearLayout(requireContext());
+                texts.setOrientation(LinearLayout.VERTICAL);
+                MaterialTextView name = textView(item.getDisplayName(), 14, INK);
+                name.setTypeface(Typeface.DEFAULT_BOLD);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                texts.addView(name, matchWrap());
+                MaterialTextView path = textView(item.getLocalPath(), 11, MUTED);
+                path.setSingleLine(true);
+                path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                texts.addView(path, matchWrap());
+                if (AdultFilter.isEnabled() && AdultFilter.matches(item.getDisplayName(), item.getName(), item.getOrigin())) addAdultBadge(texts);
+                row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                MaterialButton update = chip(getString(R.string.script_localize_update), false);
+                update.setOnClickListener(v -> {
+                    if (!TextUtils.isEmpty(item.getOrigin())) {
+                        Localizer.enqueue(item.getDisplayName(), item.getOrigin(), item.isProxy());
+                        Notify.show(getString(R.string.script_localize_queued_done, 1));
+                        refreshList();
+                    }
+                });
+                LinearLayout.LayoutParams updateParams = wrapWrap();
+                updateParams.leftMargin = ResUtil.dp2px(6);
+                row.addView(update, updateParams);
+                MaterialButton check = chip(getString(R.string.script_localize_check), false);
+                check.setOnClickListener(v -> checkLocalized(item.getId()));
+                LinearLayout.LayoutParams checkParams = wrapWrap();
+                checkParams.leftMargin = ResUtil.dp2px(6);
+                row.addView(check, checkParams);
+                listPanel.addView(row, topMargin(6));
+            }
+        }
         LinearLayout note = new LinearLayout(requireContext());
         note.setOrientation(LinearLayout.VERTICAL);
         note.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(12), ResUtil.dp2px(10));
@@ -1460,33 +1530,155 @@ public class ScriptManageFragment extends Fragment {
         listPanel.addView(note, topMargin(10));
     }
 
+    private View localizeTaskRow(Localizer.Task task) {
+        LinearLayout row = cardRow();
+        LinearLayout texts = new LinearLayout(requireContext());
+        texts.setOrientation(LinearLayout.VERTICAL);
+        MaterialTextView name = textView(task.name + " · " + localizeStateText(task.state), 14, INK);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(name, matchWrap());
+        StringBuilder detail = new StringBuilder(getString(R.string.script_localize_progress,
+                task.doneFiles, task.totalFiles, formatBytes(task.doneBytes), formatBytes(task.speedBps)));
+        if (task.reused > 0) detail.append(" · ").append(getString(R.string.script_localize_reused, task.reused));
+        if (task.missing > 0) detail.append(" · ").append(getString(R.string.script_localize_missing, task.missing));
+        if (!TextUtils.isEmpty(task.message)) detail.append(" · ").append(task.message);
+        MaterialTextView progress = textView(detail.toString(), 11, MUTED);
+        progress.setSingleLine(true);
+        progress.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(progress, matchWrap());
+        if (AdultFilter.isEnabled() && AdultFilter.matches(task.name, task.url)) addAdultBadge(texts);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (task.state == Localizer.State.QUEUED || task.state == Localizer.State.PAUSED) {
+            row.addView(moveButton(true, () -> { Localizer.move(task.id, -1); refreshList(); }), wrapWrap());
+            row.addView(moveButton(false, () -> { Localizer.move(task.id, 1); refreshList(); }), wrapWrap());
+        }
+        if (task.state != Localizer.State.RUNNING) {
+            MaterialTextView remove = textView("✕", 14, MUTED);
+            remove.setPadding(ResUtil.dp2px(8), ResUtil.dp2px(6), ResUtil.dp2px(2), ResUtil.dp2px(6));
+            remove.setOnClickListener(v -> { Localizer.remove(task.id); refreshList(); });
+            row.addView(remove, wrapWrap());
+        }
+        return row;
+    }
+
+    private String localizeStateText(Localizer.State state) {
+        return switch (state) {
+            case QUEUED -> getString(R.string.script_localize_state_queued);
+            case RUNNING -> getString(R.string.script_localize_state_running);
+            case PAUSED -> getString(R.string.script_localize_state_paused);
+            case DONE -> getString(R.string.script_localize_state_done);
+            case FAILED -> getString(R.string.script_localize_state_failed);
+        };
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1fKB", bytes / 1024f);
+        return String.format(Locale.ROOT, "%.1fMB", bytes / 1024f / 1024f);
+    }
+
+    private void checkLocalized(String id) {
+        setLocalizeStatus(getString(R.string.script_localize_doing));
+        Task.execute(() -> {
+            try {
+                int fixed = PySourceSetting.checkLocalized(id);
+                App.post(() -> {
+                    if (!attached()) return;
+                    setLocalizeStatus("");
+                    Notify.show(getString(R.string.script_localize_check_done, fixed));
+                    refreshList();
+                });
+            } catch (Throwable e) {
+                App.post(() -> {
+                    if (!attached()) return;
+                    setLocalizeStatus("");
+                    Notify.show(getString(R.string.script_localize_failed, message(e)));
+                });
+            }
+        });
+    }
+
+    private void localizeSettingsDialog() {
+        Localizer.Settings settings = Localizer.settings();
+        LinearLayout form = new LinearLayout(requireContext());
+        form.setOrientation(LinearLayout.VERTICAL);
+        TextInputEditText path = input(getString(R.string.script_localize_path));
+        path.setText(settings.path);
+        form.addView(path, matchWrap());
+        TextInputEditText threads = input(getString(R.string.script_localize_threads));
+        threads.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        threads.setText(String.valueOf(settings.threads));
+        form.addView(threads, topMargin(4));
+        TextInputEditText speed = input(getString(R.string.script_localize_speed));
+        speed.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        speed.setText(String.valueOf(settings.speedKbps));
+        form.addView(speed, topMargin(4));
+        TextInputEditText retries = input(getString(R.string.script_localize_retries));
+        retries.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        retries.setText(String.valueOf(settings.retries));
+        form.addView(retries, topMargin(4));
+        Dialog[] holder = new Dialog[1];
+        holder[0] = LightDialog.create(requireContext(), getString(R.string.script_localize_settings), form,
+                getString(R.string.dialog_positive), view -> {
+                    Localizer.Settings updated = new Localizer.Settings();
+                    updated.path = text(path);
+                    updated.threads = parseInt(text(threads), settings.threads);
+                    updated.speedKbps = parseInt(text(speed), settings.speedKbps);
+                    updated.retries = parseInt(text(retries), settings.retries);
+                    Localizer.saveSettings(updated);
+                    Notify.show(R.string.script_saved);
+                    holder[0].dismiss();
+                }, getString(R.string.dialog_negative), null);
+        holder[0].show();
+    }
+
+    private int parseInt(String value, int fallback) {
+        try { return Integer.parseInt(value); } catch (Throwable e) { return fallback; }
+    }
+
     private void localizeIds(List<String> ids) {
         if (ids.isEmpty()) {
             Notify.show(R.string.script_interface_select_first);
             return;
         }
-        setLocalizeStatus(getString(R.string.script_localize_doing));
-        Task.execute(() -> {
-            int count = 0;
-            String error = null;
-            for (String id : ids) {
-                try {
-                    count += PySourceSetting.localize(id);
-                } catch (Throwable e) {
-                    if (error == null) error = message(e);
-                }
+        int queued = 0;
+        List<String> scriptIds = new ArrayList<>();
+        for (String id : ids) {
+            PySourceSetting.Item item = PySourceSetting.findItem(id);
+            if (item == null || !item.isUrl()) continue;
+            if ("URL".equals(item.getType())) {
+                Localizer.enqueue(item.getDisplayName(), item.getUrl(), item.isProxy());
+                queued++;
+            } else {
+                scriptIds.add(id);
             }
-            int total = count;
-            String failure = error;
-            App.post(() -> {
-                if (!attached()) return;
-                setLocalizeStatus("");
-                selectedLocalize.clear();
-                if (total > 0) Notify.show(getString(R.string.script_localize_done, total));
-                if (failure != null) Notify.show(getString(R.string.script_localize_failed, failure));
-                onChanged();
+        }
+        selectedLocalize.clear();
+        if (queued > 0) Notify.show(getString(R.string.script_localize_queued_done, queued));
+        if (!scriptIds.isEmpty()) {
+            setLocalizeStatus(getString(R.string.script_localize_doing));
+            Task.execute(() -> {
+                int count = 0;
+                String error = null;
+                for (String id : scriptIds) {
+                    try { count += PySourceSetting.localize(id); }
+                    catch (Throwable e) { if (error == null) error = message(e); }
+                }
+                int total = count;
+                String failure = error;
+                App.post(() -> {
+                    if (!attached()) return;
+                    setLocalizeStatus("");
+                    if (total > 0) Notify.show(getString(R.string.script_localize_done, total));
+                    if (failure != null) Notify.show(getString(R.string.script_localize_failed, failure));
+                    onChanged();
+                });
             });
-        });
+        } else {
+            refreshList();
+        }
     }
 
     private void localizeNew(String name, String url, boolean proxy) {
@@ -1494,25 +1686,14 @@ public class ScriptManageFragment extends Fragment {
             Notify.show(R.string.script_interface_select_first);
             return;
         }
-        setLocalizeStatus(getString(R.string.script_localize_doing));
-        Task.execute(() -> {
-            try {
-                int count = PySourceSetting.localizeUrl(name, url, proxy);
-                App.post(() -> {
-                    if (!attached()) return;
-                    setLocalizeStatus("");
-                    Notify.show(getString(R.string.script_localize_done, count));
-                    onChanged();
-                });
-            } catch (Throwable e) {
-                App.post(() -> {
-                    if (!attached()) return;
-                    setLocalizeStatus("");
-                    Notify.show(getString(R.string.script_localize_failed, message(e)));
-                    refreshList();
-                });
-            }
-        });
+        try {
+            PySourceSetting.Item item = PySourceSetting.addUrl(name, url, proxy);
+            localizeFormVisible = false;
+            buildToolbar();
+            localizeIds(List.of(item.getId()));
+        } catch (Throwable e) {
+            Notify.show(message(e));
+        }
     }
 
     private void setLocalizeStatus(String text) {
