@@ -2,9 +2,10 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#2B1852"
     android:orientation="vertical"
-    android:paddingHorizontal="12dp"
-    android:paddingTop="8dp">
+    android:paddingHorizontal="16dp"
+    android:paddingTop="12dp">
 
     <!-- 顶栏：返回 / 标题 / 搜索·筛选·历史·收藏·编辑·更多 -->
     <LinearLayout
@@ -21,7 +22,7 @@
             android:contentDescription="@string/mini_back"
             android:padding="8dp"
             android:text="@string/mini_back"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:visibility="gone" />
 
@@ -33,8 +34,8 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/mini_title"
-            android:textColor="?android:attr/textColorPrimary"
-            android:textSize="20sp"
+            android:textColor="#FFFFFF"
+            android:textSize="24sp"
             android:textStyle="bold" />
 
         <ImageButton
@@ -45,7 +46,7 @@
             android:contentDescription="@string/mini_search_rules"
             android:padding="9dp"
             android:src="@drawable/ic_action_search"
-            android:tint="?android:attr/textColorPrimary" />
+            android:tint="#E6DEFF" />
 
         <ImageButton
             android:id="@+id/action_filter"
@@ -55,37 +56,37 @@
             android:contentDescription="@string/mini_filter"
             android:padding="9dp"
             android:src="@drawable/ic_fab_filter"
-            android:tint="?android:attr/textColorPrimary" />
+            android:tint="#E6DEFF" />
 
-        <ImageButton
+        <TextView
             android:id="@+id/action_history"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_history"
-            android:padding="9dp"
-            android:src="@drawable/ic_popup_history"
-            android:tint="?android:attr/textColorPrimary" />
+            android:padding="8dp"
+            android:text="@string/mini_history_short"
+            android:textColor="#E6DEFF"
+            android:textSize="15sp" />
 
-        <ImageButton
+        <TextView
             android:id="@+id/action_favorite"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_favorites"
-            android:padding="9dp"
-            android:src="@drawable/ic_popup_keep"
-            android:tint="?android:attr/textColorPrimary" />
+            android:padding="8dp"
+            android:text="@string/mini_favorite_short"
+            android:textColor="#E6DEFF"
+            android:textSize="15sp" />
 
-        <ImageButton
+        <TextView
             android:id="@+id/action_edit"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_edit"
-            android:padding="9dp"
-            android:src="@drawable/ic_mini_edit"
-            android:tint="?android:attr/textColorPrimary" />
+            android:padding="8dp"
+            android:text="@string/mini_edit"
+            android:textColor="#E6DEFF"
+            android:textSize="15sp" />
 
         <ImageButton
             android:id="@+id/action_more"
@@ -95,7 +96,7 @@
             android:contentDescription="@string/mini_more"
             android:padding="9dp"
             android:src="@drawable/ic_action_more_vert"
-            android:tint="?android:attr/textColorPrimary" />
+            android:tint="#E6DEFF" />
     </LinearLayout>
 
     <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
@@ -103,30 +104,36 @@
         android:id="@+id/rule_search_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="@drawable/bg_mini_search"
         android:gravity="center_vertical"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal"
-        android:visibility="gone">
+        android:paddingHorizontal="16dp">
 
         <EditText
             android:id="@+id/rule_search_input"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="@string/mini_search_rules_hint"
+            android:hint="@string/mini_search_rules"
+            android:textColorHint="#B8A9D9"
+            android:background="@null"
+            android:paddingVertical="12dp"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
             android:id="@+id/rule_search_clear"
+            android:visibility="gone"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_clear"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
     </LinearLayout>
 
@@ -163,7 +170,7 @@
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -173,7 +180,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_search"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
     </LinearLayout>
 
@@ -205,8 +212,9 @@
         android:id="@+id/status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingVertical="6dp"
-        android:textColor="?android:attr/textColorSecondary"
+        android:paddingTop="8dp"
+        android:paddingBottom="2dp"
+        android:textColor="#C9BCE8"
         android:textSize="14sp" />
 
     <androidx.recyclerview.widget.RecyclerView
@@ -216,6 +224,18 @@
         android:layout_weight="1"
         android:clipToPadding="false"
         android:paddingBottom="12dp" />
+
+    <TextView
+        android:id="@+id/import_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginVertical="12dp"
+        android:background="@drawable/bg_mini_import"
+        android:gravity="center"
+        android:paddingVertical="14dp"
+        android:text="@string/mini_import_subscribe"
+        android:textColor="#E6DEFF"
+        android:textSize="16sp" />
 
     <!-- 批量编辑栏 -->
     <LinearLayout
@@ -232,7 +252,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -242,7 +262,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_select_all"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -252,7 +272,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_export"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -262,7 +282,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_delete"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -272,7 +292,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_done"
-            android:textColor="?android:attr/textColorPrimary"
+            android:textColor="#FFFFFF"
             android:textSize="15sp" />
     </LinearLayout>
 
@@ -284,7 +304,7 @@
         android:gravity="center"
         android:padding="12dp"
         android:text="@string/mini_load_more"
-        android:textColor="?android:attr/textColorPrimary"
+        android:textColor="#FFFFFF"
         android:textSize="15sp"
         android:visibility="gone" />
 </LinearLayout>

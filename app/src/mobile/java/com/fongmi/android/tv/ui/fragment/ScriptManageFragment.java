@@ -108,6 +108,7 @@ public class ScriptManageFragment extends Fragment {
     private ScrollView bodyScroll;
     private MaterialTextView localizeStatus;
     private MaterialTextView countView;
+    private MaterialTextView batchCountView;
     private boolean dismissed;
     private final Set<String> registeredTasks = new HashSet<>();
 
@@ -387,6 +388,56 @@ public class ScriptManageFragment extends Fragment {
         countView.setPadding(ResUtil.dp2px(2), ResUtil.dp2px(6), 0, ResUtil.dp2px(6));
         types.addView(countView, wrapWrap());
         toolbarPanel.addView(scrollRow(types), topMargin(8));
+        toolbarPanel.addView(scriptBatchRow(), topMargin(8));
+        MaterialTextView hint = textView(getString(R.string.script_batch_hint), 12, MUTED);
+        toolbarPanel.addView(hint, topMargin(4));
+    }
+
+    /**
+     * 批量操作固定工具行：整行大药丸按钮（高 44dp），不再挤在启用区标题右上角小字里。
+     * 全选/反选只作用于当前筛选下可见条目；启用/停用/弃/删作用于已勾选（卡片右侧 ☐）条目。
+     */
+    private View scriptBatchRow() {
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        batchCountView = textView(getString(R.string.script_selected_count, selectedScripts.size()), 13, INK);
+        batchCountView.setSingleLine(true);
+        batchCountView.setPadding(0, 0, ResUtil.dp2px(8), 0);
+        row.addView(batchCountView, wrapWrap());
+        row.addView(batchChip(getString(R.string.script_select_all), v -> {
+            for (PySourceSetting.ScriptEntry entry : visibleEntries()) selectedScripts.add(entry.selectKey());
+            refreshList();
+        }), batchParams(false));
+        row.addView(batchChip(getString(R.string.script_select_invert), v -> {
+            for (PySourceSetting.ScriptEntry entry : visibleEntries()) {
+                if (!selectedScripts.remove(entry.selectKey())) selectedScripts.add(entry.selectKey());
+            }
+            refreshList();
+        }), batchParams(true));
+        row.addView(batchChip(getString(R.string.script_enable), v -> batchEnable(true)), batchParams(true));
+        row.addView(batchChip(getString(R.string.script_disable), v -> batchEnable(false)), batchParams(true));
+        row.addView(batchChip(getString(R.string.script_discard), v -> confirmBatch(false)), batchParams(true));
+        row.addView(batchChip(getString(R.string.script_delete_with_file), v -> confirmBatch(true)), batchParams(true));
+        return scrollRow(row);
+    }
+
+    private LinearLayout.LayoutParams batchParams(boolean spaced) {
+        LinearLayout.LayoutParams params = wrapWrap();
+        if (spaced) params.leftMargin = ResUtil.dp2px(8);
+        return params;
+    }
+
+    /** 批量/本地化操作按钮：与小药丸标签同风格，但触摸高度至少 44dp。 */
+    private MaterialButton batchChip(String text, View.OnClickListener listener) {
+        MaterialButton button = chip(text, false);
+        button.setTextSize(14);
+        button.setMinHeight(ResUtil.dp2px(44));
+        button.setMinimumHeight(ResUtil.dp2px(44));
+        button.setPadding(ResUtil.dp2px(16), 0, ResUtil.dp2px(16), 0);
+        button.setCornerRadius(ResUtil.dp2px(22));
+        button.setOnClickListener(listener);
+        return button;
     }
 
     /** +URL 表单：名称 / 地址 / 代理开关。 */
@@ -555,9 +606,13 @@ public class ScriptManageFragment extends Fragment {
         row.addView(engine, engineParams);
         MaterialButton run = chip(getString(R.string.script_localize_run), false);
         run.setOnClickListener(v -> {
-            List<String> ids = new ArrayList<>();
-            for (PySourceSetting.Item item : PySourceSetting.remoteItems()) ids.add(item.getId());
-            localizeIds(ids);
+            // 全部本地化只跑源级候选（当前源 + 已登记远程源，整包含站点依赖）；
+            // 当前源站点逐个本地化走下方勾选，避免一次把全部站点都入队
+            List<String> keys = new ArrayList<>();
+            for (LocalizeCandidate candidate : localizeCandidates()) {
+                if (!candidate.site) keys.add(candidate.key);
+            }
+            executeLocalize(keys);
         });
         LinearLayout.LayoutParams runParams = wrapWrap();
         runParams.leftMargin = ResUtil.dp2px(6);
@@ -616,27 +671,22 @@ public class ScriptManageFragment extends Fragment {
         MaterialButton zone = chip(getString(R.string.script_localize_zone), true);
         zone.setClickable(false);
         zone.setFocusable(false);
+        zone.setMinHeight(ResUtil.dp2px(44));
+        zone.setMinimumHeight(ResUtil.dp2px(44));
         batch.addView(zone, wrapWrap());
-        MaterialButton all = chip(getString(R.string.script_localize_all_short), false);
-        all.setOnClickListener(v -> {
-            for (PySourceSetting.Item item : PySourceSetting.remoteItems()) selectedLocalize.add(item.getId());
+        // 全选/反选只作用于当前名称筛选下可见的候选（源 + 站点）
+        batch.addView(batchChip(getString(R.string.script_select_all), v -> {
+            for (LocalizeCandidate candidate : visibleLocalizeCandidates()) selectedLocalize.add(candidate.key);
             refreshList();
-        });
-        LinearLayout.LayoutParams allParams = wrapWrap();
-        allParams.leftMargin = ResUtil.dp2px(6);
-        batch.addView(all, allParams);
-        MaterialButton invert = chip(getString(R.string.script_localize_invert_short), false);
-        invert.setOnClickListener(v -> {
-            for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
-                if (!selectedLocalize.remove(item.getId())) selectedLocalize.add(item.getId());
+        }), batchParams(true));
+        batch.addView(batchChip(getString(R.string.script_select_invert), v -> {
+            for (LocalizeCandidate candidate : visibleLocalizeCandidates()) {
+                if (!selectedLocalize.remove(candidate.key)) selectedLocalize.add(candidate.key);
             }
             refreshList();
-        });
-        LinearLayout.LayoutParams invertParams = wrapWrap();
-        invertParams.leftMargin = ResUtil.dp2px(6);
-        batch.addView(invert, invertParams);
-        MaterialButton selected = chip(getString(R.string.script_localize_selected), false);
-        selected.setOnClickListener(v -> localizeIds(new ArrayList<>(selectedLocalize)));
+        }), batchParams(true));
+        MaterialButton selected = batchChip(getString(R.string.script_localize_selected),
+                v -> executeLocalize(new ArrayList<>(selectedLocalize)));
         LinearLayout.LayoutParams selectedParams = wrapWrap();
         selectedParams.leftMargin = ResUtil.dp2px(6);
         batch.addView(selected, selectedParams);
@@ -709,6 +759,9 @@ public class ScriptManageFragment extends Fragment {
             for (PySourceSetting.ScriptEntry entry : entries) if (entry.isEnabled()) enabledCount++;
             countView.setText(getString(R.string.script_enabled_count, enabledCount, entries.size()));
         }
+        if (batchCountView != null) {
+            batchCountView.setText(getString(R.string.script_selected_count, selectedScripts.size()));
+        }
         boolean any = false;
         for (boolean enabled : new boolean[]{true, false}) {
             List<PySourceSetting.ScriptEntry> zone = new ArrayList<>();
@@ -719,22 +772,6 @@ public class ScriptManageFragment extends Fragment {
             MaterialTextView title = textView(getString(enabled ? R.string.script_enabled_zone : R.string.script_disabled_zone), 15, INK);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            if (enabled) {
-                header.addView(textAction(getString(R.string.script_select_all), v -> {
-                    for (PySourceSetting.ScriptEntry entry : visibleEntries()) selectedScripts.add(entry.selectKey());
-                    refreshList();
-                }), wrapWrap());
-                header.addView(textAction(getString(R.string.script_select_invert), v -> {
-                    for (PySourceSetting.ScriptEntry entry : visibleEntries()) {
-                        if (!selectedScripts.remove(entry.selectKey())) selectedScripts.add(entry.selectKey());
-                    }
-                    refreshList();
-                }), wrapWrap());
-                header.addView(textAction(getString(R.string.script_enable), v -> batchEnable(true)), wrapWrap());
-                header.addView(textAction(getString(R.string.script_disable), v -> batchEnable(false)), wrapWrap());
-                header.addView(textAction(getString(R.string.script_discard), v -> confirmBatch(false)), wrapWrap());
-                header.addView(textAction(getString(R.string.script_delete_with_file), v -> confirmBatch(true)), wrapWrap());
-            }
             listPanel.addView(header, topMargin(12));
             if (zone.isEmpty()) {
                 listPanel.addView(cardGrid(null, null), topMargin(6));
@@ -771,32 +808,36 @@ public class ScriptManageFragment extends Fragment {
         return view;
     }
 
-    private MaterialTextView textAction(String text, View.OnClickListener listener) {
-        MaterialTextView view = textView(text, 12, MUTED);
-        view.setPadding(ResUtil.dp2px(5), ResUtil.dp2px(4), ResUtil.dp2px(1), ResUtil.dp2px(4));
-        view.setOnClickListener(listener);
-        return view;
-    }
-
     private View entryRow(PySourceSetting.ScriptEntry entry) {
         boolean selected = selectedScripts.contains(entry.selectKey());
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ResUtil.dp2px(10), ResUtil.dp2px(8), ResUtil.dp2px(8), ResUtil.dp2px(8));
-        row.setMinimumHeight(ResUtil.dp2px(48));
+        row.setPadding(ResUtil.dp2px(4), ResUtil.dp2px(6), ResUtil.dp2px(4), ResUtil.dp2px(6));
+        row.setMinimumHeight(ResUtil.dp2px(56));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(selected ? CARD_SELECTED : CARD));
         bg.setCornerRadius(ResUtil.dp2px(12));
         if (selected) bg.setStroke(ResUtil.dp2px(2), Color.WHITE);
         row.setBackground(bg);
-        // 左侧圆点：实心=启用，空心=停用，点按切换启停
-        MaterialTextView dot = textView(entry.isEnabled() ? "●" : "○", 14, entry.isEnabled() ? GREEN : INK);
-        dot.setPadding(0, 0, ResUtil.dp2px(6), 0);
+        // 左侧圆点：实心=启用，空心=停用。圆点本身给足 44dp 触摸区，
+        // 与卡片主体同一动作（切换启停），不再是只有十几 dp 的小字形。
+        MaterialTextView dot = textView(entry.isEnabled() ? "●" : "○", 16, entry.isEnabled() ? GREEN : INK);
+        dot.setGravity(Gravity.CENTER);
+        dot.setMinWidth(ResUtil.dp2px(44));
+        dot.setMinHeight(ResUtil.dp2px(44));
+        dot.setContentDescription(getString(entry.isEnabled() ? R.string.script_disable : R.string.script_enable));
         dot.setOnClickListener(v -> toggleEntry(entry));
+        dot.setOnLongClickListener(v -> {
+            entryMenu(entry);
+            return true;
+        });
         row.addView(dot, wrapWrap());
         LinearLayout texts = new LinearLayout(requireContext());
         texts.setOrientation(LinearLayout.VERTICAL);
+        // 文字区不拦截触摸，点名称/徽标都落到卡片主体切换启停
+        texts.setClickable(false);
+        texts.setFocusable(false);
         MaterialTextView name = textView(entry.getDisplayName(), 14, INK);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -820,18 +861,37 @@ public class ScriptManageFragment extends Fragment {
             texts.addView(detail, matchWrap());
         }
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        // 右侧独立勾选框：只管批量勾选，不启停；与卡片主体/圆点的启停互不打架
+        LinearLayout side = new LinearLayout(requireContext());
+        side.setOrientation(LinearLayout.VERTICAL);
+        side.setGravity(Gravity.CENTER_HORIZONTAL);
+        MaterialTextView check = textView(selected ? "☑" : "☐", 20, selected ? GREEN : INK);
+        check.setGravity(Gravity.CENTER);
+        check.setMinWidth(ResUtil.dp2px(44));
+        check.setMinHeight(ResUtil.dp2px(40));
+        check.setContentDescription(getString(R.string.script_select_for_batch));
+        check.setOnClickListener(v -> {
+            if (!selectedScripts.remove(entry.selectKey())) selectedScripts.add(entry.selectKey());
+            refreshList();
+        });
+        check.setOnLongClickListener(v -> {
+            entryMenu(entry);
+            return true;
+        });
+        side.addView(check, wrapWrap());
         MaterialTextView type = textView(entry.getType().toLowerCase(Locale.ROOT), 11, INK);
         type.setPadding(ResUtil.dp2px(7), ResUtil.dp2px(2), ResUtil.dp2px(7), ResUtil.dp2px(2));
+        type.setClickable(false);
+        type.setFocusable(false);
         GradientDrawable typeBg = new GradientDrawable();
         typeBg.setColor(Color.parseColor(DEEP));
         typeBg.setCornerRadius(ResUtil.dp2px(9));
         type.setBackground(typeBg);
-        row.addView(type, wrapWrap());
-        // 点按卡片勾选批量选择，长按出菜单
-        row.setOnClickListener(v -> {
-            if (!selectedScripts.remove(entry.selectKey())) selectedScripts.add(entry.selectKey());
-            refreshList();
-        });
+        side.addView(type, wrapWrap());
+        row.addView(side, wrapWrap());
+        // 点按卡片主体（名称/徽标/空白处）切换启停，长按出菜单。
+        // 旧行为点卡片只是勾选批量，用户以为启停失效；勾选改走右侧 ☐。
+        row.setOnClickListener(v -> toggleEntry(entry));
         row.setOnLongClickListener(v -> {
             entryMenu(entry);
             return true;
@@ -840,8 +900,23 @@ public class ScriptManageFragment extends Fragment {
     }
 
     private void toggleEntry(PySourceSetting.ScriptEntry entry) {
+        boolean target = !entry.isEnabled();
+        boolean wasSelected = selectedScripts.contains(entry.selectKey());
         try {
-            PySourceSetting.setScriptEnabled(entry, !entry.isEnabled());
+            PySourceSetting.setScriptEnabled(entry, target);
+            // 未登记扫描文件首次启用会新登记，selectKey 由 path: 变 item:，
+            // 把勾选迁移到新键，避免启停一次勾选就丢、看起来像点了没反应
+            if (wasSelected) {
+                selectedScripts.remove(entry.selectKey());
+                for (PySourceSetting.ScriptEntry candidate : PySourceSetting.listScripts()) {
+                    if (entry.getPath().equals(candidate.getPath())) {
+                        selectedScripts.add(candidate.selectKey());
+                        break;
+                    }
+                }
+            }
+            Notify.show(getString(target ? R.string.script_toggled_enabled : R.string.script_toggled_disabled,
+                    entry.getDisplayName()));
             onChanged();
         } catch (Throwable e) {
             Notify.show(message(e));
@@ -1424,6 +1499,121 @@ public class ScriptManageFragment extends Fragment {
 
     // ---------------------------------------------------------------- 本地化
 
+    /**
+     * 本地化待选候选。旧实现只列已登记的远程条目（remoteItems），
+     * 当前配置源若是从普通配置入口加载、没在脚本管理里登记过，待选区就是空的；
+     * 当前源的站点也从不出现。现在候选 = 当前源（未登记也列出，执行时自动登记）
+     * + 已登记远程源/脚本 + 当前源里可下载的站点文件（api/ext/homePage 远程脚本）。
+     */
+    private static class LocalizeCandidate {
+        final String key;
+        final String name;
+        final String detail;
+        final String url;
+        final String itemId;
+        final boolean site;
+        final boolean current;
+        final boolean adult;
+        final boolean proxy;
+        final boolean disabled;
+
+        LocalizeCandidate(String key, String name, String detail, String url, String itemId,
+                          boolean site, boolean current, boolean adult, boolean proxy, boolean disabled) {
+            this.key = key;
+            this.name = name;
+            this.detail = detail;
+            this.url = url;
+            this.itemId = itemId;
+            this.site = site;
+            this.current = current;
+            this.adult = adult;
+            this.proxy = proxy;
+            this.disabled = disabled;
+        }
+    }
+
+    private List<LocalizeCandidate> localizeCandidates() {
+        List<LocalizeCandidate> candidates = new ArrayList<>();
+        Set<String> seenUrls = new HashSet<>();
+        String currentUrl = VodConfig.getUrl() == null ? "" : VodConfig.getUrl().trim();
+        boolean currentIsHttp = PySourceSetting.isHttpUrl(currentUrl);
+        // 已登记远程条目（源接口与远程脚本）
+        for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
+            boolean current = currentIsHttp && currentUrl.equals(item.getUrl());
+            boolean adult = AdultFilter.isEnabled() && (AdultFilter.matches(item.getDisplayName(), item.getName(), item.getUrl())
+                    || AdultFilter.isAdultSite(item.site()));
+            StringBuilder detail = new StringBuilder(item.getType()).append(" · ").append(item.getUrl());
+            if (current) detail.append(" · ").append(getString(R.string.script_localize_current));
+            if (item.isProxy()) detail.append(" · ").append(getString(R.string.script_proxy_badge));
+            if (!item.isEnabled()) detail.append(" · ").append(getString(R.string.script_disable));
+            candidates.add(new LocalizeCandidate("item:" + item.getId(), item.getDisplayName(), detail.toString(),
+                    item.getUrl(), item.getId(), false, current, adult, item.isProxy(), !item.isEnabled()));
+            seenUrls.add(item.getUrl());
+        }
+        // 当前正在用的配置源：未登记也必须能选，执行本地化时自动登记
+        if (currentIsHttp && !seenUrls.contains(currentUrl)) {
+            String name = TextUtils.isEmpty(VodConfig.getDesc()) ? getString(R.string.script_localize_current) : VodConfig.getDesc();
+            boolean adult = AdultFilter.isEnabled() && AdultFilter.matches(name, currentUrl);
+            candidates.add(0, new LocalizeCandidate("current:" + currentUrl, name,
+                    getString(R.string.script_localize_current) + " · " + currentUrl,
+                    currentUrl, null, false, true, adult, false, false));
+            seenUrls.add(currentUrl);
+        }
+        // 当前源排待选区最前，一打开本地化页先看到正在用的源
+        for (int i = 1; i < candidates.size(); i++) {
+            if (candidates.get(i).current) {
+                candidates.add(0, candidates.remove(i));
+                break;
+            }
+        }
+        // 当前源站点：api/ext/homePage 是可下载远程文件的才列（csp_ 内置蜘蛛无文件可下，
+        // 其依赖已随整源本地化一起下载）；按地址去重，成人站点只红色标注不隐藏
+        for (Site site : VodConfig.get().getConfigSites()) {
+            String url = siteLocalizeUrl(site);
+            if (TextUtils.isEmpty(url) || seenUrls.contains(url)) continue;
+            seenUrls.add(url);
+            boolean adult = AdultFilter.isEnabled() && (AdultFilter.isAdultSite(site)
+                    || AdultFilter.matches(site.getName(), site.getKey(), url));
+            candidates.add(new LocalizeCandidate("site:" + site.getKey() + "|" + url,
+                    TextUtils.isEmpty(site.getName()) ? site.getKey() : site.getName(),
+                    getString(R.string.script_localize_site) + " · " + url,
+                    url, null, true, false, adult, false, false));
+        }
+        return candidates;
+    }
+
+    /** 站点可本地化的远程文件地址：优先 api 脚本，其次 homePage，再 ext 文件；没有返回空。 */
+    private String siteLocalizeUrl(Site site) {
+        if (isDownloadableFileUrl(site.getApi())) return site.getApi().trim();
+        if (isRemoteHttpUrl(site.getHomePage())) return site.getHomePage().trim();
+        if (isDownloadableFileUrl(site.getExt())) return site.getExt().trim();
+        return "";
+    }
+
+    private boolean isRemoteHttpUrl(String value) {
+        if (!PySourceSetting.isHttpUrl(value)) return false;
+        // 本地服务器转换出的 127.0.0.1 地址不是远程文件，不列入待选
+        String host = android.net.Uri.parse(value.trim()).getHost();
+        return !"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host);
+    }
+
+    private boolean isDownloadableFileUrl(String value) {
+        if (!isRemoteHttpUrl(value)) return false;
+        String path = value.trim().toLowerCase(Locale.ROOT);
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        return path.endsWith(".py") || path.endsWith(".js") || path.endsWith(".html") || path.endsWith(".htm")
+                || path.endsWith(".json") || path.endsWith(".txt") || path.endsWith(".zip");
+    }
+
+    private List<LocalizeCandidate> visibleLocalizeCandidates() {
+        List<LocalizeCandidate> visible = new ArrayList<>();
+        for (LocalizeCandidate candidate : localizeCandidates()) {
+            if (nameMatches(candidate.name, candidate.detail, candidate.url)) visible.add(candidate);
+        }
+        return visible;
+    }
+
     private void refreshLocalize() {
         if (!attached()) return;
         // 下载区：队列任务（进度/网速/排序/移除）
@@ -1432,11 +1622,21 @@ public class ScriptManageFragment extends Fragment {
             listPanel.addView(sectionTitle(getString(R.string.script_localize_queue)), topMargin(12));
             for (Localizer.Task task : tasks) listPanel.addView(localizeTaskRow(task), topMargin(6));
         }
+        List<LocalizeCandidate> candidates = visibleLocalizeCandidates();
+        int sourceCount = 0;
+        int siteCount = 0;
+        for (LocalizeCandidate candidate : candidates) {
+            if (candidate.site) siteCount++; else sourceCount++;
+        }
         boolean any = false;
-        listPanel.addView(sectionTitle(getString(R.string.script_localize_zone)), topMargin(12));
-        for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
-            if (!nameMatches(item.getDisplayName(), item.getName(), item.getUrl())) continue;
-            boolean selected = selectedLocalize.contains(item.getId());
+        boolean siteTitleShown = false;
+        listPanel.addView(sectionTitle(getString(R.string.script_localize_zone) + " · " + sourceCount), topMargin(12));
+        for (LocalizeCandidate candidate : candidates) {
+            if (candidate.site && !siteTitleShown) {
+                listPanel.addView(sectionTitle(getString(R.string.script_localize_sites_zone, siteCount)), topMargin(12));
+                siteTitleShown = true;
+            }
+            boolean selected = selectedLocalize.contains(candidate.key);
             LinearLayout row = cardRow();
             if (selected) {
                 GradientDrawable bg = new GradientDrawable();
@@ -1445,33 +1645,35 @@ public class ScriptManageFragment extends Fragment {
                 bg.setStroke(ResUtil.dp2px(2), Color.WHITE);
                 row.setBackground(bg);
             }
-            MaterialTextView dot = textView(selected ? "●" : "○", 14, selected ? GREEN : INK);
-            dot.setPadding(0, 0, ResUtil.dp2px(8), 0);
+            MaterialTextView dot = textView(selected ? "☑" : "☐", 20, selected ? GREEN : INK);
+            dot.setGravity(Gravity.CENTER);
+            dot.setMinWidth(ResUtil.dp2px(44));
+            dot.setMinHeight(ResUtil.dp2px(44));
+            dot.setContentDescription(getString(R.string.script_select_for_batch));
             row.addView(dot, wrapWrap());
             LinearLayout texts = new LinearLayout(requireContext());
             texts.setOrientation(LinearLayout.VERTICAL);
-            MaterialTextView name = textView(item.getDisplayName(), 14, INK);
+            texts.setClickable(false);
+            texts.setFocusable(false);
+            MaterialTextView name = textView(candidate.name, 14, INK);
             name.setTypeface(Typeface.DEFAULT_BOLD);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(name, matchWrap());
-            StringBuilder detail = new StringBuilder(item.getType()).append(" · ").append(item.getUrl());
-            if (item.isProxy()) detail.append(" · ").append(getString(R.string.script_proxy_badge));
-            if (!item.isEnabled()) detail.append(" · ").append(getString(R.string.script_disable));
-            MaterialTextView path = textView(detail.toString(), 11, MUTED);
+            MaterialTextView path = textView(candidate.detail, 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
-            if (AdultFilter.isEnabled() && (AdultFilter.matches(item.getDisplayName(), item.getName(), item.getUrl())
-                    || AdultFilter.isAdultSite(item.site()))) addAdultBadge(texts);
+            if (candidate.adult) addAdultBadge(texts);
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            MaterialButton localize = chip(getString(R.string.script_localize_one), false);
-            localize.setOnClickListener(v -> localizeIds(List.of(item.getId())));
+            MaterialButton localize = batchChip(getString(R.string.script_localize_one),
+                    v -> executeLocalize(List.of(candidate.key)));
             LinearLayout.LayoutParams localizeParams = wrapWrap();
             localizeParams.leftMargin = ResUtil.dp2px(6);
             row.addView(localize, localizeParams);
+            // 点行任意处（含勾选框）切换勾选；行内「本地化」按钮单独执行这一条
             row.setOnClickListener(v -> {
-                if (!selectedLocalize.remove(item.getId())) selectedLocalize.add(item.getId());
+                if (!selectedLocalize.remove(candidate.key)) selectedLocalize.add(candidate.key);
                 refreshList();
             });
             listPanel.addView(row, topMargin(6));
@@ -1638,32 +1840,54 @@ public class ScriptManageFragment extends Fragment {
         try { return Integer.parseInt(value); } catch (Throwable e) { return fallback; }
     }
 
-    private void localizeIds(List<String> ids) {
-        if (ids.isEmpty()) {
+    /**
+     * 执行本地化：源级 URL 型入整包队列，远程脚本后台下载登记，
+     * 站点文件按单文件下载。未登记的当前源/站点先自动登记再执行。
+     */
+    private void executeLocalize(List<String> keys) {
+        if (keys.isEmpty()) {
             Notify.show(R.string.script_interface_select_first);
             return;
         }
+        java.util.Map<String, LocalizeCandidate> byKey = new java.util.HashMap<>();
+        for (LocalizeCandidate candidate : localizeCandidates()) byKey.put(candidate.key, candidate);
         int queued = 0;
         List<String> scriptIds = new ArrayList<>();
-        for (String id : ids) {
-            PySourceSetting.Item item = PySourceSetting.findItem(id);
+        List<String> fileIds = new ArrayList<>();
+        for (String key : keys) {
+            LocalizeCandidate candidate = byKey.get(key);
+            if (candidate == null) continue;
+            PySourceSetting.Item item;
+            try {
+                item = candidate.itemId != null ? PySourceSetting.findItem(candidate.itemId)
+                        : PySourceSetting.addUrl(candidate.name, candidate.url, candidate.proxy);
+            } catch (Throwable e) {
+                Notify.show(message(e));
+                continue;
+            }
             if (item == null || !item.isUrl()) continue;
-            if ("URL".equals(item.getType())) {
+            if (candidate.site) {
+                fileIds.add(item.getId());
+            } else if ("URL".equals(item.getType())) {
                 Localizer.enqueue(item.getDisplayName(), item.getUrl(), item.isProxy());
                 queued++;
             } else {
-                scriptIds.add(id);
+                scriptIds.add(item.getId());
             }
         }
         selectedLocalize.clear();
         if (queued > 0) Notify.show(getString(R.string.script_localize_queued_done, queued));
-        if (!scriptIds.isEmpty()) {
+        if (!scriptIds.isEmpty() || !fileIds.isEmpty()) {
             setLocalizeStatus(getString(R.string.script_localize_doing));
             Task.execute(() -> {
                 int count = 0;
                 String error = null;
                 for (String id : scriptIds) {
                     try { count += PySourceSetting.localize(id); }
+                    catch (Throwable e) { if (error == null) error = message(e); }
+                }
+                for (String id : fileIds) {
+                    try { count += PySourceSetting.localizeFile(id); }
                     catch (Throwable e) { if (error == null) error = message(e); }
                 }
                 int total = count;
@@ -1690,7 +1914,7 @@ public class ScriptManageFragment extends Fragment {
             PySourceSetting.Item item = PySourceSetting.addUrl(name, url, proxy);
             localizeFormVisible = false;
             buildToolbar();
-            localizeIds(List.of(item.getId()));
+            executeLocalize(List.of("item:" + item.getId()));
         } catch (Throwable e) {
             Notify.show(message(e));
         }

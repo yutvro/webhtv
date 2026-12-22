@@ -152,4 +152,10 @@
     <string name="mini_subscription_auto_off">自動檢查已關</string>
     <string name="mini_subscription_auto_enable">開啟自動檢查更新</string>
     <string name="mini_subscription_auto_disable">關閉自動檢查更新</string>
+    <string name="mini_common">常用</string>
+    <string name="mini_group_count">%1$d 個</string>
+    <string name="mini_rule_total">共 %1$d 個小程序</string>
+    <string name="mini_import_subscribe">+ 匯入 / 訂閱小程序</string>
+    <string name="mini_history_short">歷史</string>
+    <string name="mini_favorite_short">收藏</string>
 </resources>

@@ -231,6 +231,7 @@ public class MiniAppFragment extends BaseFragment {
                 @Override
                 public void onTextChanged(CharSequence s, int start, int before, int count) {
                     ruleKeyword = s == null ? "" : s.toString().trim();
+                    binding.ruleSearchClear.setVisibility(ruleKeyword.isEmpty() ? View.GONE : View.VISIBLE);
                     if (mode == Mode.RULES) refreshRuleList();
                 }
 
@@ -245,6 +246,7 @@ public class MiniAppFragment extends BaseFragment {
         });
         binding.batchDelete.setOnClickListener(view -> confirmBatchDelete());
         binding.batchDone.setOnClickListener(view -> setEditing(false));
+        binding.importButton.setOnClickListener(view -> showImportMenu());
     }
 
     @Override
@@ -268,14 +270,7 @@ public class MiniAppFragment extends BaseFragment {
 
     private void onActionSearch() {
         if (mode == Mode.RULES) {
-            boolean show = binding.ruleSearchRow.getVisibility() != View.VISIBLE;
-            binding.ruleSearchRow.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (show) binding.ruleSearchInput.requestFocus();
-            else if (!ruleKeyword.isEmpty()) {
-                binding.ruleSearchInput.setText("");
-                ruleKeyword = "";
-                refreshRuleList();
-            }
+            binding.ruleSearchInput.requestFocus();
         } else if (mode == Mode.ITEMS) {
             if (binding.searchRow.getVisibility() == View.VISIBLE) binding.searchInput.requestFocus();
             else Notify.show(R.string.mini_search_in_rule_hint);
@@ -353,15 +348,16 @@ public class MiniAppFragment extends BaseFragment {
         boolean records = mode == Mode.HISTORY || mode == Mode.FAVORITES;
         binding.back.setVisibility(rules ? View.GONE : View.VISIBLE);
         binding.groupsScroll.setVisibility(rules ? View.VISIBLE : View.GONE);
-        if (!rules) binding.ruleSearchRow.setVisibility(View.GONE);
+        binding.ruleSearchRow.setVisibility(rules ? View.VISIBLE : View.GONE);
+        binding.importButton.setVisibility(rules && !editing ? View.VISIBLE : View.GONE);
         if (rules || records || mode == Mode.DETAIL) {
             binding.searchRow.setVisibility(View.GONE);
             binding.chipsScroll.setVisibility(View.GONE);
             binding.filterRows.setVisibility(View.GONE);
             binding.loadMore.setVisibility(View.GONE);
         }
-        binding.actionSearch.setVisibility(rules || mode == Mode.ITEMS ? View.VISIBLE : View.GONE);
-        binding.actionFilter.setVisibility(rules || mode == Mode.ITEMS ? View.VISIBLE : View.GONE);
+        binding.actionSearch.setVisibility(mode == Mode.ITEMS ? View.VISIBLE : View.GONE);
+        binding.actionFilter.setVisibility(mode == Mode.ITEMS ? View.VISIBLE : View.GONE);
         binding.actionHistory.setVisibility(mode == Mode.HISTORY ? View.GONE : View.VISIBLE);
         binding.actionFavorite.setVisibility(View.VISIBLE);
         binding.actionEdit.setVisibility(records ? View.GONE : View.VISIBLE);
@@ -387,9 +383,12 @@ public class MiniAppFragment extends BaseFragment {
     /** 当前分组 + 搜索词过滤后的可见规则（成人规则已由 MiniStore.visible 隐藏）。 */
     private List<MiniRule> filteredRules() {
         List<MiniRule> result = new ArrayList<>();
+        Set<String> commonIds = "\uFFFCcommon".equals(currentGroup) ? commonRuleIds() : Collections.emptySet();
         for (MiniRule rule : MiniStore.visible()) {
             String ruleGroup = MiniStore.groupOf(rule).trim();
-            if ("\uFFFCungrouped".equals(currentGroup)) {
+            if ("\uFFFCcommon".equals(currentGroup)) {
+                if (!commonIds.contains(rule.id)) continue;
+            } else if ("\uFFFCungrouped".equals(currentGroup)) {
                 if (!ruleGroup.isEmpty()) continue;
             } else if (!currentGroup.isEmpty() && !currentGroup.equals(ruleGroup)) continue;
             if (!ruleKeyword.isEmpty()) {
@@ -399,6 +398,61 @@ public class MiniAppFragment extends BaseFragment {
             result.add(rule);
         }
         return result;
+    }
+
+    /** 常用 = 最近打开 + 收藏（去重，最多 6 个），只含当前可见规则。 */
+    private Set<String> commonRuleIds() {
+        Set<String> visibleIds = visibleRuleIdsAll();
+        Set<String> ids = new LinkedHashSet<>();
+        for (MiniRule rule : MiniStore.recentRules()) if (visibleIds.contains(rule.id)) ids.add(rule.id);
+        for (MiniRule rule : MiniStore.favorites()) if (visibleIds.contains(rule.id)) ids.add(rule.id);
+        Set<String> result = new LinkedHashSet<>();
+        for (String id : ids) {
+            if (result.size() >= 6) break;
+            result.add(id);
+        }
+        return result;
+    }
+
+    /**
+     * 分组简洁版分区：全部时先「常用」（最近+收藏，不与下方重复），
+     * 再按用户分组顺序、规则自带分组、未分组排列；选了某分组只显示该组。
+     */
+    private Map<String, List<MiniRule>> ruleSections(List<MiniRule> visible) {
+        Map<String, List<MiniRule>> sections = new LinkedHashMap<>();
+        if (visible.isEmpty()) return sections;
+        if ("\uFFFCcommon".equals(currentGroup)) {
+            sections.put(getString(R.string.mini_common), visible);
+            return sections;
+        }
+        List<MiniRule> rest = new ArrayList<>(visible);
+        if (currentGroup.isEmpty()) {
+            Set<String> commonIds = commonRuleIds();
+            List<MiniRule> common = new ArrayList<>();
+            for (MiniRule rule : visible) if (commonIds.contains(rule.id)) common.add(rule);
+            // 按最近/收藏顺序排常用。
+            List<String> commonOrder = new ArrayList<>(commonIds);
+            common.sort(Comparator.comparingInt(rule -> commonOrder.indexOf(rule.id)));
+            if (!common.isEmpty()) {
+                sections.put(getString(R.string.mini_common), common);
+                rest.removeAll(common);
+            }
+        }
+        Map<String, List<MiniRule>> byGroup = new LinkedHashMap<>();
+        for (MiniRule rule : rest) {
+            String group = MiniStore.groupOf(rule).trim();
+            String label = group.isEmpty() ? getString(R.string.mini_ungrouped) : group;
+            byGroup.computeIfAbsent(label, key -> new ArrayList<>()).add(rule);
+        }
+        for (String group : Store.groups()) {
+            List<MiniRule> list = byGroup.remove(group);
+            if (list != null) sections.put(group, list);
+        }
+        String ungrouped = getString(R.string.mini_ungrouped);
+        List<MiniRule> ungroupedList = byGroup.remove(ungrouped);
+        sections.putAll(byGroup);
+        if (ungroupedList != null) sections.put(ungrouped, ungroupedList);
+        return sections;
     }
 
     private List<String> visibleRuleIds() {
@@ -412,7 +466,7 @@ public class MiniAppFragment extends BaseFragment {
         List<MiniRule> visible = filteredRules();
         int hidden = MiniStore.all().size() - MiniStore.visible().size();
         selectedIds.retainAll(visibleRuleIdsAll());
-        adapter.setRules(visible);
+        adapter.setRuleSections(ruleSections(visible));
         if (visible.isEmpty()) {
             if (!ruleKeyword.isEmpty() || !currentGroup.isEmpty()) {
                 binding.status.setText(R.string.mini_no_match);
@@ -425,8 +479,8 @@ public class MiniAppFragment extends BaseFragment {
             String count =
                 hidden > 0
                     ? getString(R.string.mini_rule_count_hidden, visible.size(), hidden)
-                    : getString(R.string.mini_rule_count, visible.size());
-            binding.status.setText(count + " · " + getString(R.string.mini_rules_hint));
+                    : getString(R.string.mini_rule_total, visible.size());
+            binding.status.setText(count);
         }
         updateBatchCount();
     }
@@ -441,11 +495,17 @@ public class MiniAppFragment extends BaseFragment {
         binding.groups.removeAllViews();
         List<String> groups = Store.groups();
         // 当前分组已被删除时回到全部。
-        if (!currentGroup.isEmpty() && !"\uFFFCungrouped".equals(currentGroup) && !groups.contains(currentGroup)) {
+        if (
+            !currentGroup.isEmpty() &&
+            !"\uFFFCungrouped".equals(currentGroup) &&
+            !"\uFFFCcommon".equals(currentGroup) &&
+            !groups.contains(currentGroup)
+        ) {
             currentGroup = "";
             Prefers.put(KEY_GROUP, "");
         }
         addGroupChip(getString(R.string.mini_all_groups), "", false);
+        if (!commonRuleIds().isEmpty()) addGroupChip(getString(R.string.mini_common), "\uFFFCcommon", false);
         boolean hasUngrouped = false;
         for (MiniRule rule : MiniStore.visible()) {
             if (TextUtils.isEmpty(MiniStore.groupOf(rule))) {
@@ -468,7 +528,7 @@ public class MiniAppFragment extends BaseFragment {
         // 未分组用哨兵值区分「全部」；过滤时在 filteredRules 前先归一。
         TextView chip = chipView(label, TextUtils.equals(currentGroup, value));
         chip.setOnClickListener(view -> {
-            currentGroup = "\uFFFCungrouped".equals(value) ? "\uFFFCungrouped" : value;
+            currentGroup = value;
             Prefers.put(KEY_GROUP, currentGroup);
             buildGroupChips();
             refreshRuleList();
@@ -1855,7 +1915,8 @@ public class MiniAppFragment extends BaseFragment {
         TextView chip = new TextView(requireContext());
         chip.setText(label);
         chip.setTextSize(14);
-        chip.setPadding(dp(14), dp(6), dp(14), dp(6));
+        chip.setPadding(dp(16), dp(7), dp(16), dp(7));
+        chip.setSingleLine(true);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1863,18 +1924,18 @@ public class MiniAppFragment extends BaseFragment {
         params.setMarginEnd(dp(8));
         chip.setLayoutParams(params);
         GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(16));
-        background.setColor(selected ? accentColor() : 0x1F000000);
+        background.setCornerRadius(dp(18));
+        background.setColor(selected ? 0xFF7C4DFF : 0xFF3A2566);
         chip.setBackground(background);
-        chip.setTextColor(selected ? Color.WHITE : textColor(android.R.attr.textColorPrimary));
+        chip.setTextColor(selected ? Color.WHITE : 0xFFC9BCE8);
         return chip;
     }
 
     private GradientDrawable cardBackground(boolean selected) {
         GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(10));
-        background.setColor(0x12000000);
-        if (selected) background.setStroke(dp(2), accentColor());
+        background.setCornerRadius(dp(14));
+        background.setColor(0xFF3A2566);
+        if (selected) background.setStroke(dp(2), 0xFF9D7BFF);
         return background;
     }
 
@@ -2351,11 +2412,38 @@ public class MiniAppFragment extends BaseFragment {
     private class Adapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
         private List<MiniRule> rules = new ArrayList<>();
+        private List<RuleRow> ruleRows = new ArrayList<>();
+
+        /** 分组行：header 非空为分区标题，否则为规则行（first/last 决定整组圆角）。 */
+        private class RuleRow {
+            String header;
+            int count;
+            MiniRule rule;
+            boolean first;
+            boolean last;
+        }
         private List<MiniItem> items = new ArrayList<>();
         private List<Record> records = new ArrayList<>();
 
-        void setRules(List<MiniRule> list) {
-            rules = list;
+        void setRuleSections(Map<String, List<MiniRule>> sections) {
+            rules = new ArrayList<>();
+            ruleRows = new ArrayList<>();
+            for (Map.Entry<String, List<MiniRule>> entry : sections.entrySet()) {
+                if (entry.getValue().isEmpty()) continue;
+                RuleRow header = new RuleRow();
+                header.header = entry.getKey();
+                header.count = entry.getValue().size();
+                ruleRows.add(header);
+                List<MiniRule> list = entry.getValue();
+                for (int i = 0; i < list.size(); i++) {
+                    RuleRow row = new RuleRow();
+                    row.rule = list.get(i);
+                    row.first = i == 0;
+                    row.last = i == list.size() - 1;
+                    ruleRows.add(row);
+                    rules.add(list.get(i));
+                }
+            }
             items = new ArrayList<>();
             records = new ArrayList<>();
             notifyDataSetChanged();
@@ -2364,6 +2452,7 @@ public class MiniAppFragment extends BaseFragment {
         void setItems(List<MiniItem> list) {
             items = list;
             rules = new ArrayList<>();
+            ruleRows = new ArrayList<>();
             records = new ArrayList<>();
             notifyDataSetChanged();
         }
@@ -2377,6 +2466,7 @@ public class MiniAppFragment extends BaseFragment {
         void setRecords(List<Record> list) {
             records = list;
             rules = new ArrayList<>();
+            ruleRows = new ArrayList<>();
             items = new ArrayList<>();
             notifyDataSetChanged();
         }
@@ -2390,7 +2480,8 @@ public class MiniAppFragment extends BaseFragment {
         }
 
         int spanSize(int position) {
-            if (mode == Mode.RULES || mode == Mode.HISTORY || mode == Mode.FAVORITES) {
+            if (mode == Mode.RULES) return SPAN_TOTAL;
+            if (mode == Mode.HISTORY || mode == Mode.FAVORITES) {
                 return SPAN_TOTAL / columns;
             }
             if (position < 0 || position >= items.size()) return SPAN_TOTAL;
@@ -2434,7 +2525,7 @@ public class MiniAppFragment extends BaseFragment {
 
         @Override
         public int getItemCount() {
-            if (mode == Mode.RULES) return rules.size();
+            if (mode == Mode.RULES) return ruleRows.size();
             if (mode == Mode.HISTORY || mode == Mode.FAVORITES) return records.size();
             return items.size();
         }
@@ -2456,7 +2547,7 @@ public class MiniAppFragment extends BaseFragment {
             root.setOnClickListener(null);
             root.setOnLongClickListener(null);
             root.setBackground(null);
-            if (mode == Mode.RULES) bindRule(root, rules.get(position));
+            if (mode == Mode.RULES) bindRuleRow(root, ruleRows.get(position));
             else if (mode == Mode.HISTORY || mode == Mode.FAVORITES) bindRecord(root, records.get(position));
             else bindItem(root, items.get(position));
         }
@@ -2472,25 +2563,114 @@ public class MiniAppFragment extends BaseFragment {
             return layout;
         }
 
-        private void bindRule(FrameLayout root, MiniRule rule) {
+        private void bindRuleRow(FrameLayout root, RuleRow row) {
+            if (row.header != null) {
+                LinearLayout header = new LinearLayout(root.getContext());
+                header.setOrientation(LinearLayout.HORIZONTAL);
+                header.setGravity(Gravity.CENTER_VERTICAL);
+                header.setPadding(dp(2), dp(16), dp(2), dp(8));
+                root.addView(
+                    header,
+                    new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                );
+                TextView title = new TextView(root.getContext());
+                title.setText(row.header);
+                title.setTextSize(16);
+                title.setTypeface(title.getTypeface(), Typeface.BOLD);
+                title.setTextColor(0xFFE6DEFF);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                TextView count = new TextView(root.getContext());
+                count.setText(getString(R.string.mini_group_count, row.count));
+                count.setTextSize(13);
+                count.setTextColor(0xFF9D8CC7);
+                header.addView(count);
+                return;
+            }
+            MiniRule rule = row.rule;
             boolean selected = editing && selectedIds.contains(rule.id);
-            LinearLayout layout = column(root);
-            layout.setBackground(cardBackground(selected));
-            TextView title = text(layout, rule.title, 17, true);
-            title.setMaxLines(2);
+            LinearLayout layout = new LinearLayout(root.getContext());
+            layout.setOrientation(LinearLayout.HORIZONTAL);
+            layout.setGravity(Gravity.CENTER_VERTICAL);
+            layout.setPadding(dp(16), dp(10), dp(12), dp(10));
+            GradientDrawable background = new GradientDrawable();
+            float radius = dp(18);
+            background.setCornerRadii(
+                new float[] {
+                    row.first ? radius : 0, row.first ? radius : 0,
+                    row.first ? radius : 0, row.first ? radius : 0,
+                    row.last ? radius : 0, row.last ? radius : 0,
+                    row.last ? radius : 0, row.last ? radius : 0,
+                }
+            );
+            background.setColor(selected ? 0xFF4A3290 : 0xFF3A2566);
+            layout.setBackground(background);
+            root.addView(
+                layout,
+                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72))
+            );
+            // 圆形首字图标（按标题定色）
+            TextView icon = new TextView(root.getContext());
+            icon.setText(firstLetter(rule.title));
+            icon.setTextSize(18);
+            icon.setTypeface(icon.getTypeface(), Typeface.BOLD);
+            icon.setTextColor(Color.WHITE);
+            icon.setGravity(Gravity.CENTER);
+            GradientDrawable iconBg = new GradientDrawable();
+            iconBg.setShape(GradientDrawable.OVAL);
+            iconBg.setColor(iconColor(rule.title));
+            icon.setBackground(iconBg);
+            layout.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            TextView title = new TextView(root.getContext());
+            title.setText(rule.title);
+            title.setTextSize(17);
+            title.setTypeface(title.getTypeface(), Typeface.BOLD);
+            title.setTextColor(Color.WHITE);
+            title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
-            String meta = rule.displayMeta();
-            String customGroup = MiniStore.groupOf(rule);
-            if (!TextUtils.isEmpty(customGroup) && !customGroup.equals(rule.group)) {
-                meta = meta + " · " + customGroup;
+            LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1
+            );
+            titleParams.setMarginStart(dp(14));
+            layout.addView(title, titleParams);
+            String group = MiniStore.groupOf(rule).trim();
+            String tag = !group.isEmpty() ? group : rule.author == null ? "" : rule.author.trim();
+            if (!tag.isEmpty() && !editing) {
+                TextView pill = new TextView(root.getContext());
+                pill.setText(tag);
+                pill.setTextSize(12);
+                pill.setTextColor(0xFFC9BCE8);
+                pill.setSingleLine(true);
+                pill.setEllipsize(TextUtils.TruncateAt.END);
+                pill.setMaxWidth(dp(96));
+                pill.setPadding(dp(12), dp(4), dp(12), dp(4));
+                GradientDrawable pillBg = new GradientDrawable();
+                pillBg.setCornerRadius(dp(14));
+                pillBg.setColor(0xFF4A3290);
+                pill.setBackground(pillBg);
+                layout.addView(pill);
             }
-            text(layout, meta, 13, false);
-            if (!TextUtils.isEmpty(rule.className)) {
-                TextView classes = text(layout, rule.className.replace("&", " · "), 12, false);
-                classes.setMaxLines(2);
-                classes.setEllipsize(TextUtils.TruncateAt.END);
+            TextView chevron = new TextView(root.getContext());
+            chevron.setText(editing ? (selected ? "✓" : "○") : "›");
+            chevron.setTextSize(editing ? 18 : 22);
+            chevron.setTextColor(editing && selected ? 0xFFB79CFF : 0xFF9D8CC7);
+            chevron.setGravity(Gravity.CENTER);
+            layout.addView(chevron, new LinearLayout.LayoutParams(dp(32), dp(44)));
+            if (!row.last) {
+                View divider = new View(root.getContext());
+                divider.setBackgroundColor(0x1FFFFFFF);
+                FrameLayout.LayoutParams dividerParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                );
+                dividerParams.gravity = Gravity.BOTTOM;
+                dividerParams.setMarginStart(dp(74));
+                dividerParams.setMarginEnd(dp(16));
+                root.addView(divider, dividerParams);
             }
-            if (editing) addCheckBadge(root, selected);
             root.setOnClickListener(view -> {
                 if (editing) toggleSelected(rule);
                 else openRule(rule);
@@ -2499,6 +2679,24 @@ public class MiniAppFragment extends BaseFragment {
                 onRuleLongClick(rule);
                 return true;
             });
+        }
+
+        private String firstLetter(String title) {
+            if (title == null) return "小";
+            for (int i = 0; i < title.length(); i++) {
+                char c = title.charAt(i);
+                if (Character.isLetterOrDigit(c)) return String.valueOf(c);
+            }
+            return "小";
+        }
+
+        private int iconColor(String title) {
+            int[] palette = {
+                0xFF7C4DFF, 0xFFF06292, 0xFFFF9800, 0xFF26A69A,
+                0xFFEF5350, 0xFF42A5F5, 0xFF66BB6A, 0xFFAB47BC,
+            };
+            int hash = title == null ? 0 : Math.abs(title.hashCode());
+            return palette[hash % palette.length];
         }
 
         private void bindRecord(FrameLayout root, Record record) {

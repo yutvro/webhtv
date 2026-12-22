@@ -329,6 +329,26 @@ public class PySourceSetting {
         return count;
     }
 
+    /**
+     * 按单个文件本地化（当前源站点的 api/ext/homePage 远程文件）：
+     * 即使后缀是 .json/.txt 也只下载该文件登记，不按源接口整包解析依赖。
+     * 成功后原远程条目停用。同步网络操作，调用方放后台线程。
+     */
+    public static int localizeFile(String id) throws Exception {
+        Registry registry = load();
+        Item item = registry.find(id);
+        if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
+        if (!item.isUrl()) throw new IllegalArgumentException("该条目已经是本地文件");
+        int count = downloadAndRegister(item.getName(), item.getUrl(), item.isProxy());
+        Registry after = load();
+        Item remote = after.find(id);
+        if (remote != null) {
+            remote.setEnabled(false);
+            save(after);
+        }
+        return count;
+    }
+
     /** 本地化一个新地址：先登记为远程条目再下载成本地包。同步网络操作。 */
     public static int localizeUrl(String name, String url, boolean proxy) throws Exception {
         Item item = addUrl(name, url, proxy);
@@ -655,7 +675,8 @@ public class PySourceSetting {
         if (entry.getItemId() != null) {
             Registry registry = load();
             Item item = registry.find(entry.getItemId());
-            if (item == null) return;
+            // 登记已被删/弃时旧卡片点击不能静默无反应：抛错让界面提示并刷新列表
+            if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
             item.setEnabled(enabled);
             if (enabled) item.setOffline(false);
             save(registry);

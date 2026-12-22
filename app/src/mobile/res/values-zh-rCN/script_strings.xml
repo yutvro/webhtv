@@ -52,7 +52,7 @@
     <string name="script_localize_selected">本地化选中</string>
     <string name="script_localize_all">本地化全部远程</string>
     <string name="script_localize_one">本地化</string>
-    <string name="script_localize_empty">没有远程条目，在上方填地址下载，或先用 +URL 登记</string>
+    <string name="script_localize_empty">没有可本地化的源或站点：先加载一个配置源，或在上方填地址登记</string>
     <string name="script_localize_doing">正在下载…</string>
     <string name="script_localize_done">本地化完成，登记 %1$d 个</string>
     <string name="script_localize_failed">本地化失败：%1$s</string>
@@ -115,4 +115,12 @@
     <string name="script_code_invalid_json">代码不是有效的 JSON</string>
     <string name="script_code_too_large">文件过大，拒绝在线编辑</string>
     <string name="script_code_remote_saved_local">已保存为本地副本，远程条目已停用</string>
+    <string name="script_batch_hint">点卡片或圆点启用/停用 · 点右侧 ☐ 勾选批量 · 长按出菜单</string>
+    <string name="script_selected_count">已选 %1$d</string>
+    <string name="script_select_for_batch">勾选批量</string>
+    <string name="script_toggled_enabled">%1$s 已启用</string>
+    <string name="script_toggled_disabled">%1$s 已停用</string>
+    <string name="script_localize_current">当前源</string>
+    <string name="script_localize_site">站点</string>
+    <string name="script_localize_sites_zone">当前源站点 · %1$d</string>
 </resources>

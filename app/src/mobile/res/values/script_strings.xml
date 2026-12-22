@@ -52,7 +52,7 @@
     <string name="script_localize_selected">Localize selected</string>
     <string name="script_localize_all">Localize all remote</string>
     <string name="script_localize_one">Localize</string>
-    <string name="script_localize_empty">No remote entries; download from a URL above or register one with +URL first</string>
+    <string name="script_localize_empty">No source or site to localize: load a config source first, or register a URL above</string>
     <string name="script_localize_doing">Downloading…</string>
     <string name="script_localize_done">Localized, %1$d registered</string>
     <string name="script_localize_failed">Localize failed: %1$s</string>
@@ -115,4 +115,12 @@
     <string name="script_code_invalid_json">Not valid JSON</string>
     <string name="script_code_too_large">File too large to edit online</string>
     <string name="script_code_remote_saved_local">Saved as local copy, remote disabled</string>
+    <string name="script_batch_hint">Tap a card or dot to enable/disable · tap ☐ to select for batch · long-press for menu</string>
+    <string name="script_selected_count">Selected %1$d</string>
+    <string name="script_select_for_batch">Select for batch</string>
+    <string name="script_toggled_enabled">%1$s enabled</string>
+    <string name="script_toggled_disabled">%1$s disabled</string>
+    <string name="script_localize_current">Current source</string>
+    <string name="script_localize_site">Site</string>
+    <string name="script_localize_sites_zone">Current source sites · %1$d</string>
 </resources>
