@@ -442,7 +442,7 @@ public class MusicFragment extends BaseFragment {
         check.setClickable(false);
         check.setChecked(MusicT4.isSiteEnabled(site));
         check.setButtonTintList(ColorStateList.valueOf(
-                themeColor(com.google.android.material.R.attr.colorPrimary)));
+                themeColor(androidx.appcompat.R.attr.colorPrimary)));
         row.addView(check);
 
         LinearLayout texts = new LinearLayout(context);
@@ -459,7 +459,7 @@ public class MusicFragment extends BaseFragment {
 
         TextView state = sourceRowText(context, check.isChecked() ? "已启用" : "停用", true);
         state.setTextColor(themeColor(check.isChecked()
-                ? com.google.android.material.R.attr.colorPrimary
+                ? androidx.appcompat.R.attr.colorPrimary
                 : com.google.android.material.R.attr.colorOnSurfaceVariant));
         row.addView(state);
 
@@ -469,7 +469,7 @@ public class MusicFragment extends BaseFragment {
             check.setChecked(enabled);
             state.setText(enabled ? "已启用" : "停用");
             state.setTextColor(themeColor(enabled
-                    ? com.google.android.material.R.attr.colorPrimary
+                    ? androidx.appcompat.R.attr.colorPrimary
                     : com.google.android.material.R.attr.colorOnSurfaceVariant));
             changed[0] = true;
             refreshSource();
@@ -711,7 +711,7 @@ public class MusicFragment extends BaseFragment {
     /** 五入口选中态：当前入口标签用主题主色，其余用主题前景色。 */
     private void updateEntryStyles() {
         if (binding == null) return;
-        int active = themeColor(com.google.android.material.R.attr.colorPrimary);
+        int active = themeColor(androidx.appcompat.R.attr.colorPrimary);
         int normal = themeColor(com.google.android.material.R.attr.colorOnSurface);
         int index = categoryIndex(currentCategoryId);
         String categoryName = index >= 0 && categories.get(index).name != null
@@ -1718,7 +1718,7 @@ public class MusicFragment extends BaseFragment {
     private void styleChip(com.google.android.material.button.MaterialButton button, boolean selected) {
         // 选中态走主题主色/其上文字色，未选透明底 + 主题前景色；焦点环仍蓝圈。
         button.setBackgroundTintList(ColorStateList.valueOf(selected
-                ? themeColor(com.google.android.material.R.attr.colorPrimary) : 0x00000000));
+                ? themeColor(androidx.appcompat.R.attr.colorPrimary) : 0x00000000));
         button.setTextColor(selected
                 ? themeColor(com.google.android.material.R.attr.colorOnPrimary)
                 : themeColor(com.google.android.material.R.attr.colorOnSurface));

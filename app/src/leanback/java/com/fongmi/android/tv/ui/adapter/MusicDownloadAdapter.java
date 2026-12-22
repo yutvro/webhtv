@@ -103,7 +103,7 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         // 勾选圈随主题：选中 primary 底 + onPrimary ✓，未选 surfaceContainerHigh 底 + outline 描边。
         if (checked) {
             circle.setColor(com.google.android.material.color.MaterialColors.getColor(
-                    holder.itemView, com.google.android.material.R.attr.colorPrimary, 0xFF888888));
+                    holder.itemView, androidx.appcompat.R.attr.colorPrimary, 0xFF888888));
             holder.binding.check.setTextColor(com.google.android.material.color.MaterialColors.getColor(
                     holder.itemView, com.google.android.material.R.attr.colorOnPrimary, 0xFFFFFFFF));
         } else {

@@ -107,7 +107,7 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         circle.setShape(GradientDrawable.OVAL);
         float density = holder.itemView.getResources().getDisplayMetrics().density;
         if (checked) circle.setColor(themeColor(holder.itemView.getContext(),
-                com.google.android.material.R.attr.colorPrimary));
+                androidx.appcompat.R.attr.colorPrimary));
         else circle.setStroke((int) (2 * density), themeColor(holder.itemView.getContext(),
                 com.google.android.material.R.attr.colorOutlineVariant));
         holder.binding.check.setBackground(circle);

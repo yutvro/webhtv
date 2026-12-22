@@ -70,7 +70,7 @@ public final class MusicLxSourceSheet {
     private static void resolveThemeColors(Context context) {
         colorBg = themeColor(context, com.google.android.material.R.attr.colorSurface);
         colorCard = themeColor(context, com.google.android.material.R.attr.colorSurfaceVariant);
-        colorPrimary = themeColor(context, com.google.android.material.R.attr.colorPrimary);
+        colorPrimary = themeColor(context, androidx.appcompat.R.attr.colorPrimary);
         colorOnPrimary = themeColor(context, com.google.android.material.R.attr.colorOnPrimary);
         colorPillOff = themeColor(context, com.google.android.material.R.attr.colorSecondaryContainer);
         colorOnPillOff = themeColor(context, com.google.android.material.R.attr.colorOnSecondaryContainer);

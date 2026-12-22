@@ -65,7 +65,7 @@ public final class MusicSheets {
     }
 
     static int accent(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorPrimary);
+        return themeColor(context, androidx.appcompat.R.attr.colorPrimary);
     }
 
     static int accentBg(android.content.Context context) {
@@ -695,7 +695,7 @@ public final class MusicSheets {
             if (i < labels.length - 1) root.addView(divider(activity));
         }
 
-        TextView cancel = text(activity, "× 取消定时", themeColor(activity, com.google.android.material.R.attr.colorError), 16, true);
+        TextView cancel = text(activity, "× 取消定时", themeColor(activity, androidx.appcompat.R.attr.colorError), 16, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0, dp(activity, 18), 0, dp(activity, 6));
         makeFocusable(cancel);

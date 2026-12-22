@@ -90,7 +90,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     }
 
     private int accent() {
-        return themeColor(com.google.android.material.R.attr.colorPrimary);
+        return themeColor(androidx.appcompat.R.attr.colorPrimary);
     }
 
     private int themeColor(int attr) {

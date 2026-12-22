@@ -60,7 +60,7 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
         holder.binding.title.setTypeface(Typeface.DEFAULT, current ? Typeface.BOLD : Typeface.NORMAL);
         holder.binding.title.setTextColor(com.google.android.material.color.MaterialColors.getColor(
                 holder.itemView, current
-                        ? com.google.android.material.R.attr.colorPrimary
+                        ? androidx.appcompat.R.attr.colorPrimary
                         : com.google.android.material.R.attr.colorOnSurface, 0xFF888888));
         holder.binding.subtitle.setText(item.subtitle());
         String sources = sourceLabels(item);

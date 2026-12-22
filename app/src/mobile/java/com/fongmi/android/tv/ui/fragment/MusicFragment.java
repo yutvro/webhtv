@@ -630,7 +630,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     private void styleEntry(com.google.android.material.textview.MaterialTextView label, boolean selected) {
         label.setTextColor(themeColor(label.getContext(), selected
-                ? com.google.android.material.R.attr.colorPrimary
+                ? androidx.appcompat.R.attr.colorPrimary
                 : com.google.android.material.R.attr.colorOnSurface));
     }
 
