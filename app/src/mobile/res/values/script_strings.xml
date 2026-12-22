@@ -81,11 +81,12 @@
     <string name="script_site_disabled">Disabled</string>
     <string name="script_site_sort">Sort</string>
     <string name="script_site_sort_hint"> · tap Sort, then use ↑ ↓</string>
-    <string name="script_localize_engine">Engine</string>
-    <string name="script_localize_run">Run now</string>
-    <string name="script_localize_zone">Interface zone</string>
+    <string name="script_localize_engine">Notes</string>
+    <string name="script_localize_run">Localize all</string>
+    <string name="script_localize_zone">To localize</string>
     <string name="script_localize_all_short">All</string>
     <string name="script_localize_invert_short">Invert</string>
     <string name="script_localize_note_title">Note</string>
     <string name="script_register">Register</string>
+    <string name="script_register_and_load">Register and load</string>
 </resources>

@@ -81,11 +81,12 @@
     <string name="script_site_disabled">已停用</string>
     <string name="script_site_sort">排序</string>
     <string name="script_site_sort_hint"> · 點排序後用 ↑ ↓ 調整</string>
-    <string name="script_localize_engine">影視引擎</string>
-    <string name="script_localize_run">立即執行</string>
-    <string name="script_localize_zone">介面區</string>
+    <string name="script_localize_engine">說明</string>
+    <string name="script_localize_run">全部本地化</string>
+    <string name="script_localize_zone">待本地化</string>
     <string name="script_localize_all_short">全</string>
     <string name="script_localize_invert_short">反</string>
     <string name="script_localize_note_title">說明</string>
     <string name="script_register">登記</string>
+    <string name="script_register_and_load">登記並載入</string>
 </resources>

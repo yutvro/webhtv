@@ -262,6 +262,35 @@ public class VodConfig extends BaseConfig {
         return scriptSource && !getPySites().isEmpty();
     }
 
+    /**
+     * 脚本启停/排序/导入后的本地刷新：只重扫脚本站点，保留已加载的配置源站点，
+     * 不清源、不联网。弱网时也不会把站点清成空；换接口仍走 load()。
+     */
+    public void refreshScriptSites() {
+        String homeKey = getHome().getKey();
+        pySites = PySourceSetting.sites();
+        if (pySites.isEmpty()) {
+            if (scriptSource) {
+                scriptSource = false;
+                PySourceSetting.setSourceActive(false);
+            }
+        } else if (PySourceSetting.isSourceActive()) {
+            scriptSource = true;
+        }
+        List<Site> active = getSites();
+        if (!active.isEmpty()) {
+            Site target = active.stream().filter(item -> item.getKey().equals(homeKey)).findFirst()
+                    .orElseGet(() -> active.stream().filter(Site::isSelected).findFirst().orElse(active.get(0)));
+            setHome(getConfig(), target, true);
+        }
+        RefreshEvent.home();
+    }
+
+    /** 配置站点开关/排序后只通知首页刷新，不重拉配置。 */
+    public void refreshHome() {
+        RefreshEvent.home();
+    }
+
     /** 切换 配置源/脚本源：首页切到目标源的第一个站（或该源上次的站），持久化并刷新首页。 */
     public void setScriptSource(boolean active) {
         if (active && getPySites().isEmpty()) return;

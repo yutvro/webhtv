@@ -80,7 +80,9 @@ public class ScriptManageDialog extends DialogFragment {
     private String nameFilter = "";
     private boolean urlFormVisible;
     private boolean interfaceFormVisible;
+    private boolean interfaceSubscribeMode;
     private boolean localizeFormVisible;
+    private boolean localizeSubscribeMode;
     private int siteFilter;
     private boolean siteSort;
     private final Set<String> selectedScripts = new HashSet<>();
@@ -103,6 +105,7 @@ public class ScriptManageDialog extends DialogFragment {
     private LinearLayout tabsPanel;
     private LinearLayout toolbarPanel;
     private LinearLayout listPanel;
+    private ScrollView bodyScroll;
     private MaterialTextView localizeStatus;
     private MaterialTextView countView;
     private boolean dismissed;
@@ -200,11 +203,11 @@ public class ScriptManageDialog extends DialogFragment {
         listPanel = new LinearLayout(requireContext());
         listPanel.setOrientation(LinearLayout.VERTICAL);
         body.addView(listPanel, topMargin(4));
-        ScrollView scroll = new ScrollView(requireContext());
-        scroll.setFillViewport(true);
-        scroll.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bodyScroll = new ScrollView(requireContext());
+        bodyScroll.setFillViewport(true);
+        bodyScroll.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         int height = Math.round(ResUtil.getScreenHeight(requireContext()) * 0.64f);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
+        root.addView(bodyScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
         tabsPanel = new LinearLayout(requireContext());
         tabsPanel.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams tabsParams = matchWrap();
@@ -284,8 +287,10 @@ public class ScriptManageDialog extends DialogFragment {
             button.setTextSize(14);
             button.setCornerRadius(ResUtil.dp2px(20));
             button.setOnClickListener(v -> {
+                if (tab == index) return;
                 tab = index;
                 rebuild();
+                if (bodyScroll != null) bodyScroll.post(() -> bodyScroll.scrollTo(0, 0));
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ResUtil.dp2px(40), 1);
             if (i > 0) params.leftMargin = ResUtil.dp2px(6);
@@ -424,14 +429,16 @@ public class ScriptManageDialog extends DialogFragment {
     private void buildInterfaceToolbar() {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
-        MaterialButton add = chip(getString(R.string.script_interface_add), interfaceFormVisible);
+        MaterialButton add = chip(getString(R.string.script_interface_add), interfaceFormVisible && !interfaceSubscribeMode);
         add.setOnClickListener(v -> {
+            interfaceSubscribeMode = false;
             interfaceFormVisible = !interfaceFormVisible;
             buildToolbar();
         });
         row.addView(add, wrapWrap());
-        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), false);
+        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), interfaceFormVisible && interfaceSubscribeMode);
         subscribe.setOnClickListener(v -> {
+            interfaceSubscribeMode = true;
             interfaceFormVisible = true;
             buildToolbar();
         });
@@ -471,14 +478,20 @@ public class ScriptManageDialog extends DialogFragment {
         proxy.setTextColor(Color.parseColor(INK));
         proxy.setButtonTintList(ColorStateList.valueOf(Color.WHITE));
         row.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        MaterialButton add = chip(getString(R.string.script_register), true);
+        MaterialButton add = chip(getString(interfaceSubscribeMode ? R.string.script_register_and_load : R.string.script_register), true);
         add.setOnClickListener(v -> {
             try {
-                PySourceSetting.addUrl(text(name), text(url), proxy.isChecked());
+                String address = text(url);
+                String title = text(name);
+                PySourceSetting.addUrl(title, address, proxy.isChecked());
                 Notify.show(R.string.script_url_added);
                 interfaceFormVisible = false;
-                buildToolbar();
-                onChanged();
+                if (interfaceSubscribeMode && PySourceSetting.isHttpUrl(address)) {
+                    PySourceSetting.setSourceActive(false);
+                    VodConfig.load(Config.find(address, title, 0), loadCallback(title));
+                } else {
+                    onChanged();
+                }
             } catch (Throwable e) {
                 Notify.show(message(e));
             }
@@ -523,14 +536,16 @@ public class ScriptManageDialog extends DialogFragment {
     private void buildLocalizeToolbar() {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
-        MaterialButton add = chip(getString(R.string.script_interface_add), localizeFormVisible);
+        MaterialButton add = chip(getString(R.string.script_interface_add), localizeFormVisible && !localizeSubscribeMode);
         add.setOnClickListener(v -> {
+            localizeSubscribeMode = false;
             localizeFormVisible = !localizeFormVisible;
             buildToolbar();
         });
         row.addView(add, wrapWrap());
-        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), false);
+        MaterialButton subscribe = chip(getString(R.string.script_interface_subscribe), localizeFormVisible && localizeSubscribeMode);
         subscribe.setOnClickListener(v -> {
+            localizeSubscribeMode = true;
             localizeFormVisible = true;
             buildToolbar();
         });
@@ -572,8 +587,21 @@ public class ScriptManageDialog extends DialogFragment {
             proxy.setTextColor(Color.parseColor(INK));
             proxy.setButtonTintList(ColorStateList.valueOf(Color.WHITE));
             formRow.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            MaterialButton download = chip(getString(R.string.script_localize_add), true);
-            download.setOnClickListener(v -> localizeNew(text(name), text(url), proxy.isChecked()));
+            MaterialButton download = chip(getString(localizeSubscribeMode ? R.string.script_localize_add : R.string.script_register), true);
+            download.setOnClickListener(v -> {
+                if (localizeSubscribeMode) {
+                    localizeNew(text(name), text(url), proxy.isChecked());
+                } else {
+                    try {
+                        PySourceSetting.addUrl(text(name), text(url), proxy.isChecked());
+                        Notify.show(R.string.script_url_added);
+                        localizeFormVisible = false;
+                        onChanged();
+                    } catch (Throwable e) {
+                        Notify.show(message(e));
+                    }
+                }
+            });
             formRow.addView(download, wrapWrap());
             toolbarPanel.addView(formRow, topMargin(4));
         }
@@ -581,6 +609,8 @@ public class ScriptManageDialog extends DialogFragment {
         batch.setOrientation(LinearLayout.HORIZONTAL);
         batch.setGravity(Gravity.CENTER_VERTICAL);
         MaterialButton zone = chip(getString(R.string.script_localize_zone), true);
+        zone.setClickable(false);
+        zone.setFocusable(false);
         batch.addView(zone, wrapWrap());
         MaterialButton all = chip(getString(R.string.script_localize_all_short), false);
         all.setOnClickListener(v -> {
@@ -777,12 +807,9 @@ public class ScriptManageDialog extends DialogFragment {
             badge.append(getString(R.string.script_group_label, entry.getGroup()));
         }
         boolean adult = AdultFilter.isEnabled() && AdultFilter.matches(entry.getName(), entry.getPath());
-        if (adult) {
-            if (badge.length() > 0) badge.append(" · ");
-            badge.append(getString(R.string.script_adult_badge));
-        }
+        if (adult) addAdultBadge(texts);
         if (badge.length() > 0) {
-            MaterialTextView detail = textView(badge.toString(), 11, adult ? "#FFB4A2" : MUTED);
+            MaterialTextView detail = textView(badge.toString(), 11, MUTED);
             detail.setSingleLine(true);
             detail.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(detail, matchWrap());
@@ -896,7 +923,7 @@ public class ScriptManageDialog extends DialogFragment {
             intent.putExtra(Intent.EXTRA_SUBJECT, entry.getDisplayName());
             startActivity(Intent.createChooser(intent, getString(R.string.script_share)));
         } catch (Throwable e) {
-            Notify.show(getString(R.string.script_share_failed, message(e)));
+            Notify.show(App.get().getString(R.string.script_share_failed, message(e)));
         }
     }
 
@@ -987,7 +1014,7 @@ public class ScriptManageDialog extends DialogFragment {
                 builder.append(buffer, 0, read);
                 if (builder.length() > 200_000) {
                     builder.setLength(200_000);
-                    builder.append("\n").append(getString(R.string.script_code_truncated));
+                    builder.append("\n").append(App.get().getString(R.string.script_code_truncated));
                     break;
                 }
             }
@@ -999,16 +1026,7 @@ public class ScriptManageDialog extends DialogFragment {
         try {
             if ("URL".equals(entry.getType()) && PySourceSetting.isHttpUrl(entry.getPath())) {
                 PySourceSetting.setSourceActive(false);
-                VodConfig.load(Config.find(entry.getPath(), entry.getDisplayName(), 0), new Callback() {
-                    @Override public void success() {
-                        Notify.show(getString(R.string.script_interface_loaded, entry.getDisplayName()));
-                        refreshList();
-                    }
-                    @Override public void error(String msg) {
-                        Notify.show(TextUtils.isEmpty(msg) ? message(new IllegalStateException()) : msg);
-                        refreshList();
-                    }
-                });
+                VodConfig.load(Config.find(entry.getPath(), entry.getDisplayName(), 0), loadCallback(entry.getDisplayName()));
                 return;
             }
             if (!entry.isEnabled()) PySourceSetting.setScriptEnabled(entry, true);
@@ -1128,6 +1146,7 @@ public class ScriptManageDialog extends DialogFragment {
         detail.setSingleLine(true);
         detail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         texts.addView(detail, matchWrap());
+        if (isAdultInterface(entry)) addAdultBadge(texts);
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         String actionText = entry.isCurrent() ? getString(R.string.script_interface_current) + " ✓"
                 : getString("SCRIPT".equals(entry.getKind()) || "FOLDER".equals(entry.getKind())
@@ -1139,7 +1158,9 @@ public class ScriptManageDialog extends DialogFragment {
         });
         row.addView(action, wrapWrap());
         row.setOnClickListener(v -> {
-            if (!selectedInterfaces.remove(entry.getId())) selectedInterfaces.add(entry.getId());
+            boolean wasSelected = selectedInterfaces.contains(entry.getId());
+            selectedInterfaces.clear();
+            if (!wasSelected) selectedInterfaces.add(entry.getId());
             refreshList();
         });
         row.setOnLongClickListener(v -> {
@@ -1220,16 +1241,7 @@ public class ScriptManageDialog extends DialogFragment {
                     if (setCurrent) PySourceSetting.markCurrentInterface(entry.getId(), previousUrl, previousName);
                     PySourceSetting.setSourceActive(false);
                     Config config = Config.find(url, entry.getName(), 0);
-                    VodConfig.load(config, new Callback() {
-                        @Override public void success() {
-                            Notify.show(getString(R.string.script_interface_loaded, entry.getName()));
-                            refreshList();
-                        }
-                        @Override public void error(String msg) {
-                            Notify.show(TextUtils.isEmpty(msg) ? message(new IllegalStateException()) : msg);
-                            refreshList();
-                        }
-                    });
+                    VodConfig.load(config, loadCallback(entry.getName()));
                     refreshList();
                 }
             }
@@ -1254,8 +1266,8 @@ public class ScriptManageDialog extends DialogFragment {
                 String url = PySourceSetting.interfaceUrl(entry);
                 if (!TextUtils.isEmpty(previous) && !previous.equals(url)) {
                     VodConfig.load(Config.find(previous, PySourceSetting.previousConfigName(), 0), new Callback() {
-                        @Override public void success() { refreshList(); }
-                        @Override public void error(String msg) { refreshList(); }
+                        @Override public void success() { if (attached()) rebuild(); }
+                        @Override public void error(String msg) { if (attached()) refreshList(); }
                     });
                     refreshList();
                     return;
@@ -1309,13 +1321,11 @@ public class ScriptManageDialog extends DialogFragment {
             StringBuilder detail = new StringBuilder(item.getType()).append(" · ")
                     .append(item.isUrl() ? item.getUrl() : item.getFile());
             if (item.isOffline()) detail.append(" · ").append(getString(R.string.script_offline_badge));
-            if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(item.site())) {
-                detail.append(" · ").append(getString(R.string.script_adult_badge));
-            }
             MaterialTextView path = textView(detail.toString(), 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
+            if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(item.site())) addAdultBadge(texts);
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.addView(siteSwitch(enabled, checked -> {
                 PySourceSetting.setItemEnabled(item.getId(), checked);
@@ -1357,17 +1367,16 @@ public class ScriptManageDialog extends DialogFragment {
             texts.addView(siteName, matchWrap());
             StringBuilder detail = new StringBuilder(site.getKey()).append(" · ").append(site.getApi());
             if (site.isHide() && !disabled) detail.append(" · ").append(getString(R.string.script_site_config_hidden));
-            if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(site)) {
-                detail.append(" · ").append(getString(R.string.script_adult_badge));
-            }
             MaterialTextView path = textView(detail.toString(), 11, MUTED);
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
+            if (AdultFilter.isEnabled() && AdultFilter.isAdultSite(site)) addAdultBadge(texts);
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.addView(siteSwitch(enabled, checked -> {
                 PySourceSetting.setConfigSiteDisabled(configUrl, site.getKey(), !checked);
                 site.setHide(checked ? 0 : 1);
+                VodConfig.get().refreshHome();
                 refreshList();
             }), wrapWrap());
             if (siteSort) {
@@ -1385,6 +1394,7 @@ public class ScriptManageDialog extends DialogFragment {
         for (Site item : VodConfig.get().getConfigSites()) keys.add(item.getKey());
         PySourceSetting.moveConfigSite(configUrl, keys, site.getKey(), delta);
         PySourceSetting.applyConfigSitePrefs(configUrl, VodConfig.get().getConfigSites());
+        VodConfig.get().refreshHome();
         refreshList();
     }
 
@@ -1441,6 +1451,8 @@ public class ScriptManageDialog extends DialogFragment {
             path.setSingleLine(true);
             path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             texts.addView(path, matchWrap());
+            if (AdultFilter.isEnabled() && (AdultFilter.matches(item.getDisplayName(), item.getName(), item.getUrl())
+                    || AdultFilter.isAdultSite(item.site()))) addAdultBadge(texts);
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             MaterialButton localize = chip(getString(R.string.script_localize_one), false);
             localize.setOnClickListener(v -> localizeIds(List.of(item.getId())));
@@ -1530,13 +1542,54 @@ public class ScriptManageDialog extends DialogFragment {
 
     // ---------------------------------------------------------------- 共用
 
+    /**
+     * 本地变更只重扫脚本站点并刷新界面，不清配置源、不联网重拉：
+     * 弱网/断网时启停、开关、排序也不会把已加载的配置站点清成空。
+     * 真正换接口仍走 VodConfig.load（用户主动加载）。
+     */
     private void onChanged() {
         if (!attached()) return;
-        refreshList();
-        VodConfig.get().clear().config(VodConfig.get().getConfig()).load(new Callback() {
-            @Override public void success() { refreshList(); }
-            @Override public void error(String msg) { refreshList(); }
-        });
+        VodConfig.get().refreshScriptSites();
+        rebuild();
+    }
+
+    /** 加载回调：对话框已关闭时不再触 UI/资源（getString 会因未 attach 崩溃）。 */
+    private Callback loadCallback(String name) {
+        return new Callback() {
+            @Override public void success() {
+                if (!attached()) return;
+                Notify.show(getString(R.string.script_interface_loaded, name));
+                rebuild();
+            }
+            @Override public void error(String msg) {
+                if (!attached()) return;
+                Notify.show(TextUtils.isEmpty(msg) ? message(new IllegalStateException()) : msg);
+                refreshList();
+            }
+        };
+    }
+
+    /** 成人标注独立一行，不拼进会被省略号截掉的详情行。 */
+    private void addAdultBadge(LinearLayout texts) {
+        MaterialTextView badge = textView(getString(R.string.script_adult_badge), 11, "#FFB4A2");
+        badge.setSingleLine(true);
+        texts.addView(badge, matchWrap());
+    }
+
+    private boolean isAdultInterface(PySourceSetting.InterfaceEntry entry) {
+        if (!AdultFilter.isEnabled()) return false;
+        if (AdultFilter.matches(entry.getName(), entry.getDetail())) return true;
+        PySourceSetting.Item item = PySourceSetting.findItem(entry.getItemId());
+        if (item != null && (AdultFilter.matches(item.getDisplayName(), item.getName(), item.getUrl())
+                || AdultFilter.isAdultSite(item.site()))) return true;
+        if ("SCRIPT".equals(entry.getKind()) || "FOLDER".equals(entry.getKind())) {
+            for (PySourceSetting.ScriptEntry script : PySourceSetting.listScripts()) {
+                if ("FOLDER".equals(entry.getKind()) && entry.getFolderPath() != null
+                        && !script.getPath().startsWith(entry.getFolderPath())) continue;
+                if (AdultFilter.matches(script.getName(), script.getPath())) return true;
+            }
+        }
+        return false;
     }
 
     private LinearLayout cardRow() {
