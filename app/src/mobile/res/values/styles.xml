@@ -96,9 +96,6 @@
         <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
         <item name="android:colorControlNormal">?attr/colorOnSurfaceVariant</item>
         <item name="colorControlNormal">?attr/colorOnSurfaceVariant</item>
-        <item name="colorSurface">?attr/colorSurface</item>
-        <item name="colorOnSurface">?attr/colorOnSurface</item>
-        <item name="colorOnSurfaceVariant">?attr/colorOnSurfaceVariant</item>
         <item name="popupMenuStyle">@style/ToolbarPopupMenu</item>
         <item name="android:popupMenuStyle">@style/ToolbarPopupMenu</item>
         <item name="textAppearanceLargePopupMenu">@style/ToolbarPopupTextAppearance</item>
