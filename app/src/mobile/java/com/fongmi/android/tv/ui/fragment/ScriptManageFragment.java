@@ -275,16 +275,18 @@ public class ScriptManageFragment extends Fragment {
         for (int i = 0; i < titles.length; i++) {
             int index = i;
             MaterialButton button = chip(getString(titles[i]), tab == i);
-            button.setTextSize(14);
+            button.setTextSize(13);
+            button.setMinHeight(ResUtil.dp2px(36));
+            button.setMinimumHeight(ResUtil.dp2px(36));
             button.setPadding(ResUtil.dp2px(4), 0, ResUtil.dp2px(4), 0);
-            button.setCornerRadius(ResUtil.dp2px(22));
+            button.setCornerRadius(ResUtil.dp2px(18));
             button.setOnClickListener(v -> {
                 if (tab == index) return;
                 tab = index;
                 rebuild();
                 if (bodyScroll != null) bodyScroll.post(() -> bodyScroll.scrollTo(0, 0));
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ResUtil.dp2px(44), 1);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ResUtil.dp2px(36), 1);
             if (i > 0) params.leftMargin = ResUtil.dp2px(6);
             tabsPanel.addView(button, params);
         }
@@ -394,32 +396,51 @@ public class ScriptManageFragment extends Fragment {
     }
 
     /**
-     * 批量操作固定工具行：整行大药丸按钮（高 44dp），不再挤在启用区标题右上角小字里。
-     * 全选/反选只作用于当前筛选下可见条目；启用/停用/弃/删作用于已勾选（卡片右侧 ☐）条目。
+     * 批量操作一行小标签：已选计数 + 全选/反选/启用/停用/删除等宽排满一行，不换行。
+     * 全选/反选只作用于当前筛选下可见条目；启用/停用/删除作用于已勾选（卡片右侧 ☐）条目。
+     * 不再提供批量“弃”（停用已够）；删除=登记和文件一起删。
      */
     private View scriptBatchRow() {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        batchCountView = textView(getString(R.string.script_selected_count, selectedScripts.size()), 13, INK);
+        batchCountView = textView(getString(R.string.script_selected_count, selectedScripts.size()), 12, INK);
         batchCountView.setSingleLine(true);
-        batchCountView.setPadding(0, 0, ResUtil.dp2px(8), 0);
+        batchCountView.setPadding(0, 0, ResUtil.dp2px(6), 0);
         row.addView(batchCountView, wrapWrap());
-        row.addView(batchChip(getString(R.string.script_select_all), v -> {
+        row.addView(smallBatchChip(getString(R.string.script_select_all), v -> {
             for (PySourceSetting.ScriptEntry entry : visibleEntries()) selectedScripts.add(entry.selectKey());
             refreshList();
-        }), batchParams(false));
-        row.addView(batchChip(getString(R.string.script_select_invert), v -> {
+        }), smallBatchParams(false));
+        row.addView(smallBatchChip(getString(R.string.script_select_invert), v -> {
             for (PySourceSetting.ScriptEntry entry : visibleEntries()) {
                 if (!selectedScripts.remove(entry.selectKey())) selectedScripts.add(entry.selectKey());
             }
             refreshList();
-        }), batchParams(true));
-        row.addView(batchChip(getString(R.string.script_enable), v -> batchEnable(true)), batchParams(true));
-        row.addView(batchChip(getString(R.string.script_disable), v -> batchEnable(false)), batchParams(true));
-        row.addView(batchChip(getString(R.string.script_discard), v -> confirmBatch(false)), batchParams(true));
-        row.addView(batchChip(getString(R.string.script_delete_with_file), v -> confirmBatch(true)), batchParams(true));
-        return scrollRow(row);
+        }), smallBatchParams(true));
+        row.addView(smallBatchChip(getString(R.string.script_enable), v -> batchEnable(true)), smallBatchParams(true));
+        row.addView(smallBatchChip(getString(R.string.script_disable), v -> batchEnable(false)), smallBatchParams(true));
+        row.addView(smallBatchChip(getString(R.string.script_delete_with_file), v -> confirmBatch()), smallBatchParams(true));
+        return row;
+    }
+
+    /** 一行小标签等宽分配，保证五个标签始终同一行完整显示。 */
+    private LinearLayout.LayoutParams smallBatchParams(boolean spaced) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        if (spaced) params.leftMargin = ResUtil.dp2px(6);
+        return params;
+    }
+
+    /** 脚本批量小标签：与主功能小药丸同尺寸（28dp 高、12sp）。 */
+    private MaterialButton smallBatchChip(String text, View.OnClickListener listener) {
+        MaterialButton button = chip(text, false);
+        button.setTextSize(12);
+        button.setMinHeight(ResUtil.dp2px(28));
+        button.setMinimumHeight(ResUtil.dp2px(28));
+        button.setPadding(ResUtil.dp2px(4), 0, ResUtil.dp2px(4), 0);
+        button.setCornerRadius(ResUtil.dp2px(14));
+        button.setOnClickListener(listener);
+        return button;
     }
 
     private LinearLayout.LayoutParams batchParams(boolean spaced) {
@@ -428,14 +449,14 @@ public class ScriptManageFragment extends Fragment {
         return params;
     }
 
-    /** 批量/本地化操作按钮：与小药丸标签同风格，但触摸高度至少 44dp。 */
+    /** 批量/本地化操作按钮：与主功能小标签同风格，略放大触摸高度（32dp 高、12sp）。 */
     private MaterialButton batchChip(String text, View.OnClickListener listener) {
         MaterialButton button = chip(text, false);
-        button.setTextSize(14);
-        button.setMinHeight(ResUtil.dp2px(44));
-        button.setMinimumHeight(ResUtil.dp2px(44));
-        button.setPadding(ResUtil.dp2px(16), 0, ResUtil.dp2px(16), 0);
-        button.setCornerRadius(ResUtil.dp2px(22));
+        button.setTextSize(12);
+        button.setMinHeight(ResUtil.dp2px(32));
+        button.setMinimumHeight(ResUtil.dp2px(32));
+        button.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
+        button.setCornerRadius(ResUtil.dp2px(16));
         button.setOnClickListener(listener);
         return button;
     }
@@ -671,8 +692,8 @@ public class ScriptManageFragment extends Fragment {
         MaterialButton zone = chip(getString(R.string.script_localize_zone), true);
         zone.setClickable(false);
         zone.setFocusable(false);
-        zone.setMinHeight(ResUtil.dp2px(44));
-        zone.setMinimumHeight(ResUtil.dp2px(44));
+        zone.setMinHeight(ResUtil.dp2px(32));
+        zone.setMinimumHeight(ResUtil.dp2px(32));
         batch.addView(zone, wrapWrap());
         // 全选/反选只作用于当前名称筛选下可见的候选（源 + 站点）
         batch.addView(batchChip(getString(R.string.script_select_all), v -> {
@@ -961,17 +982,18 @@ public class ScriptManageFragment extends Fragment {
         MaterialButton button = new MaterialButton(requireContext());
         button.setAllCaps(false);
         button.setText(text);
-        button.setTextSize(14);
+        button.setTextSize(13);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         button.setTextColor(Color.parseColor(DARK));
         button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#F7FAFB")));
         button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(STROKE)));
         button.setStrokeWidth(ResUtil.dp2px(1));
-        button.setCornerRadius(ResUtil.dp2px(16));
-        button.setMinHeight(ResUtil.dp2px(40));
+        button.setCornerRadius(ResUtil.dp2px(14));
+        button.setMinHeight(ResUtil.dp2px(38));
+        button.setMinimumHeight(ResUtil.dp2px(38));
         button.setInsetTop(0);
         button.setInsetBottom(0);
-        button.setPadding(ResUtil.dp2px(14), 0, ResUtil.dp2px(14), 0);
+        button.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
         return button;
     }
 
@@ -1137,7 +1159,8 @@ public class ScriptManageFragment extends Fragment {
         onChanged();
     }
 
-    private void confirmBatch(boolean delete) {
+    /** 批量删除确认：登记和文件一起删（批量“弃”已去掉，停用已够）。 */
+    private void confirmBatch() {
         List<PySourceSetting.ScriptEntry> entries = selectedEntries();
         if (entries.isEmpty()) {
             Notify.show(R.string.script_interface_select_first);
@@ -1145,9 +1168,9 @@ public class ScriptManageFragment extends Fragment {
         }
         Dialog[] holder = new Dialog[1];
         holder[0] = LightDialog.create(requireContext(),
-                getString(delete ? R.string.script_delete_confirm_count : R.string.script_discard_confirm, entries.size()), null,
-                getString(delete ? R.string.script_delete_with_file : R.string.script_discard), view -> {
-                    int count = delete ? PySourceSetting.deleteScriptsWithFile(entries) : PySourceSetting.discardScripts(entries);
+                getString(R.string.script_delete_confirm_count, entries.size()), null,
+                getString(R.string.script_delete_with_file), view -> {
+                    int count = PySourceSetting.deleteScriptsWithFile(entries);
                     selectedScripts.clear();
                     Notify.show(getString(R.string.script_batch_done, count));
                     onChanged();
@@ -2078,13 +2101,14 @@ public class ScriptManageFragment extends Fragment {
         button.setText(text);
         button.setSingleLine(true);
         button.setMaxLines(1);
-        button.setTextSize(13);
+        button.setTextSize(12);
         button.setIncludeFontPadding(false);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
-        button.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
-        button.setCornerRadius(ResUtil.dp2px(16));
-        button.setMinHeight(ResUtil.dp2px(32));
+        button.setPadding(ResUtil.dp2px(9), 0, ResUtil.dp2px(9), 0);
+        button.setCornerRadius(ResUtil.dp2px(14));
+        button.setMinHeight(ResUtil.dp2px(28));
+        button.setMinimumHeight(ResUtil.dp2px(28));
         button.setInsetTop(0);
         button.setInsetBottom(0);
         if (selected) {

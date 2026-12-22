@@ -43,15 +43,55 @@ public final class MusicSourceManager {
         }
     }
 
+    /** 当前激活源：优先持久化的 id（须启用），否则第一个启用源；无启用源返回 null。 */
     public static synchronized MusicSource getActive() {
         String id = Prefers.getString(KEY_ACTIVE, "");
         List<MusicSource> sources = getSources();
-        for (MusicSource source : sources) if (source.id.equals(id)) return source;
-        return sources.isEmpty() ? null : sources.get(0);
+        for (MusicSource source : sources) if (source.id.equals(id) && source.isEnabled()) return source;
+        for (MusicSource source : sources) if (source.isEnabled()) return source;
+        return null;
     }
 
     public static synchronized void setActive(String id) {
         Prefers.put(KEY_ACTIVE, id);
+        LxHost.reset();
+    }
+
+    /** 是否已导入任意洛雪音源（不看启用状态，UI 决定是否提示导入）。 */
+    public static synchronized boolean hasSources() {
+        return !getSources().isEmpty();
+    }
+
+    /** 是否有可用的（已启用）洛雪音源，统一搜索候选排序/可用性判断用。 */
+    public static synchronized boolean hasEnabledSources() {
+        for (MusicSource source : getSources()) if (source.isEnabled()) return true;
+        return false;
+    }
+
+    /**
+     * 启用列表（容灾顺序）：激活源在前，其余启用源按导入列表顺序；
+     * 停用的源不参与解析。LxHost.resolve 按此顺序逐个尝试。
+     */
+    public static synchronized List<MusicSource> enabledSources() {
+        List<MusicSource> ordered = new ArrayList<>();
+        MusicSource active = getActive();
+        if (active != null) ordered.add(active);
+        for (MusicSource source : getSources()) {
+            if (!source.isEnabled()) continue;
+            boolean duplicate = false;
+            for (MusicSource added : ordered) if (added.id.equals(source.id)) duplicate = true;
+            if (!duplicate) ordered.add(source);
+        }
+        return ordered;
+    }
+
+    /** 启用/停用一个音源；停用激活源时激活自动落到下一个启用源。 */
+    public static synchronized void setEnabled(String id, boolean enabled) {
+        List<MusicSource> sources = getSources();
+        for (MusicSource source : sources) if (source.id.equals(id)) source.enabled = enabled;
+        save(sources);
+        MusicSource active = getActive();
+        Prefers.put(KEY_ACTIVE, active == null ? "" : active.id);
         LxHost.reset();
     }
 
@@ -68,6 +108,50 @@ public final class MusicSourceManager {
         return importScript(new String(readAll(input), StandardCharsets.UTF_8));
     }
 
+    /** 本地 .js 文件导入（文件选择器拿到路径后调用；后台线程）。非 .js 后缀直接拒绝。 */
+    public static MusicSource importFromFile(File file) throws IOException {
+        if (file == null || !file.isFile()) throw new IOException("音源文件不存在");
+        String name = file.getName().toLowerCase(Locale.ROOT);
+        if (!name.endsWith(".js")) throw new IOException("请选择洛雪音源 .js 文件");
+        if (file.length() > 5 * 1024 * 1024) throw new IOException("音源脚本过大");
+        try (InputStream input = new FileInputStream(file)) {
+            return importFromStream(input);
+        }
+    }
+
+    /** 异步导入回调：主线程回调（App.post），UI 无需再切线程。 */
+    public interface ImportCallback {
+        void onImported(MusicSource source);
+
+        void onError(String message);
+    }
+
+    /** 链接导入（异步）：下载+校验在后台线程，结果主线程回调。 */
+    public static void importFromUrlAsync(String url, ImportCallback callback) {
+        com.fongmi.android.tv.utils.Task.execute(() -> {
+            try {
+                MusicSource source = importFromUrl(url);
+                if (callback != null) App.post(() -> callback.onImported(source));
+            } catch (Exception e) {
+                String message = TextUtils.isEmpty(e.getMessage()) ? "导入失败" : e.getMessage();
+                if (callback != null) App.post(() -> callback.onError(message));
+            }
+        });
+    }
+
+    /** 本地 .js 文件导入（异步）：读文件+校验在后台线程，结果主线程回调。 */
+    public static void importFromFileAsync(File file, ImportCallback callback) {
+        com.fongmi.android.tv.utils.Task.execute(() -> {
+            try {
+                MusicSource source = importFromFile(file);
+                if (callback != null) App.post(() -> callback.onImported(source));
+            } catch (Exception e) {
+                String message = TextUtils.isEmpty(e.getMessage()) ? "导入失败" : e.getMessage();
+                if (callback != null) App.post(() -> callback.onError(message));
+            }
+        });
+    }
+
     public static synchronized MusicSource importScript(String script) throws IOException {
         if (TextUtils.isEmpty(script) || script.length() > 5 * 1024 * 1024) throw new IOException("音源脚本为空或过大");
         // 洛雪音源多为混淆脚本，"lx"/"inited" 常被写成 \x6c\x78 等转义，不能只认明文子串。
@@ -76,7 +160,22 @@ public final class MusicSourceManager {
                 && (script.contains("EVENT_NAMES") || script.contains("inited")
                 || script.contains("\\x6c\\x78") || script.contains("globalThis"));
         if (!looksLikeLx) throw new IOException("这不是有效的洛雪音源脚本");
+        // 重复导入同一脚本：不新增条目，启用并设为激活后返回已有源，避免列表越导越长。
+        String hash = sha256(script);
+        for (MusicSource existing : getSources()) {
+            if (!hash.isEmpty() && hash.equals(existing.scriptHash)) {
+                existing.enabled = true;
+                List<MusicSource> sources = getSources();
+                for (MusicSource item : sources) if (item.id.equals(existing.id)) item.enabled = true;
+                save(sources);
+                Prefers.put(KEY_ACTIVE, existing.id);
+                LxHost.reset();
+                return existing;
+            }
+        }
         MusicSource source = parseMetadata(script);
+        source.enabled = true;
+        source.scriptHash = hash;
         source.id = "user_api_" + Math.abs(new Random().nextInt()) + "_" + System.currentTimeMillis();
         source.fileName = source.id + ".js";
         source.importedAt = System.currentTimeMillis();
@@ -95,6 +194,8 @@ public final class MusicSourceManager {
     }
 
     public static synchronized void delete(MusicSource target) {
+        if (target == null) return;
+        boolean wasActive = target.id.equals(Prefers.getString(KEY_ACTIVE, ""));
         List<MusicSource> sources = getSources();
         sources.removeIf(source -> source.id.equals(target.id));
         File file = file(target);
@@ -102,7 +203,20 @@ public final class MusicSourceManager {
         save(sources);
         MusicSource active = getActive();
         Prefers.put(KEY_ACTIVE, active == null ? "" : active.id);
-        LxHost.reset();
+        // 删的不是激活源时已加载上下文不受影响，不必 reset 逼下一首重载脚本。
+        if (wasActive) LxHost.reset();
+    }
+
+    private static String sha256(String text) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder();
+            for (byte value : digest) builder.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            return builder.toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     public static String readScript(MusicSource source) throws IOException {

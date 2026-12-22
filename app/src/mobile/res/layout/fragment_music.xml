@@ -3,11 +3,11 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0E0F13"
+    android:background="#6A5ACD"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
-    <!-- 顶部：♪音乐 + 右上数据源药丸（默认当前源，点开在首页内切换） -->
+    <!-- 顶部：♪音乐 + 右上「全部源·N」深紫药丸（不切换源，点开洛雪导入/管理） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -21,7 +21,7 @@
             android:layout_width="28dp"
             android:layout_height="28dp"
             android:src="@drawable/ic_nav_music"
-            app:tint="#8B93A7" />
+            app:tint="#FFFFFF" />
 
         <com.google.android.material.textview.MaterialTextView
             android:layout_width="0dp"
@@ -29,7 +29,7 @@
             android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:text="@string/music_title"
-            android:textColor="#F2F3F7"
+            android:textColor="#FFFFFF"
             android:textSize="28sp"
             android:textStyle="bold" />
 
@@ -37,7 +37,7 @@
             android:id="@+id/source"
             android:layout_width="wrap_content"
             android:layout_height="42dp"
-            android:backgroundTint="#1D2B4F"
+            android:backgroundTint="#2D145E"
             android:maxLines="1"
             android:text="@string/music_no_source"
             android:textAllCaps="false"
@@ -51,7 +51,7 @@
             app:iconTint="#FFFFFF" />
     </LinearLayout>
 
-    <!-- 搜索框：首页内搜索当前源 -->
+    <!-- 搜索框：搜全部音乐源，进统一搜索页 -->
     <LinearLayout
         android:id="@+id/searchRow"
         android:layout_width="match_parent"
@@ -69,7 +69,7 @@
             android:layout_width="22dp"
             android:layout_height="22dp"
             android:src="@drawable/ic_music_search"
-            app:tint="#8B93A7" />
+            app:tint="#D9D2F5" />
 
         <EditText
             android:id="@+id/searchInput"
@@ -78,27 +78,27 @@
             android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:background="@null"
-            android:hint="@string/music_search_hint"
+            android:hint="搜索全部音乐源"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:singleLine="true"
-            android:textColor="#F2F3F7"
-            android:textColorHint="#8B93A7"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#D9D2F5"
             android:textSize="16sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/searchGo"
             android:layout_width="wrap_content"
             android:layout_height="40dp"
-            android:backgroundTint="#3A3F52"
+            android:backgroundTint="#2D145E"
             android:text="@string/music_search"
             android:textAllCaps="false"
-            android:textColor="#F2F3F7"
+            android:textColor="#FFFFFF"
             android:textSize="14sp"
             app:cornerRadius="12dp" />
     </LinearLayout>
 
-    <!-- 分类页签（当前源的分类，切换源后直接刷新） -->
+    <!-- 分类小药丸标签（全部源合并分类）+ 收藏/最近/已下载 -->
     <HorizontalScrollView
         android:id="@+id/categoryScroll"
         android:layout_width="match_parent"
@@ -114,6 +114,76 @@
             android:paddingStart="20dp"
             android:paddingEnd="20dp" />
     </HorizontalScrollView>
+
+    <!-- 全部源推荐标题行 + 来源清单 -->
+    <LinearLayout
+        android:id="@+id/sectionHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="20dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/sectionTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="全部源推荐"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/sectionSources"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#D9D2F5"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 洛雪入口：导入/管理，导入后并入全部源展示与搜索 -->
+    <LinearLayout
+        android:id="@+id/lxRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="20dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/lxImport"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:backgroundTint="#FFFFFF"
+            android:text="＋ 导入洛雪源"
+            android:textAllCaps="false"
+            android:textColor="#2D145E"
+            android:textSize="14sp"
+            app:cornerRadius="21dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/lxManage"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:backgroundTint="#7B6AD6"
+            android:text="管理音源"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            app:cornerRadius="21dp" />
+    </LinearLayout>
 
     <!-- 歌单详情头（首页内二级视图） -->
     <LinearLayout
@@ -157,7 +227,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="2"
-                android:textColor="#F2F3F7"
+                android:textColor="#FFFFFF"
                 android:textSize="19sp"
                 android:textStyle="bold" />
 
@@ -168,7 +238,7 @@
                 android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#8B93A7"
+                android:textColor="#D9D2F5"
                 android:textSize="14sp" />
         </LinearLayout>
 
@@ -176,10 +246,10 @@
             android:id="@+id/playAll"
             android:layout_width="wrap_content"
             android:layout_height="42dp"
-            android:backgroundTint="#3A3F52"
+            android:backgroundTint="#2D145E"
             android:text="@string/music_play_all"
             android:textAllCaps="false"
-            android:textColor="#F2F3F7"
+            android:textColor="#FFFFFF"
             app:cornerRadius="12dp" />
     </LinearLayout>
 
@@ -217,17 +287,17 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#8B93A7"
+            android:textColor="#D9D2F5"
             android:textSize="14sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/downloadSelectAll"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
-            android:backgroundTint="#23242E"
+            android:backgroundTint="#7B6AD6"
             android:text="@string/music_select_all"
             android:textAllCaps="false"
-            android:textColor="#F2F3F7"
+            android:textColor="#FFFFFF"
             android:textSize="14sp"
             app:cornerRadius="12dp" />
 
@@ -248,10 +318,10 @@
             android:layout_width="wrap_content"
             android:layout_height="38dp"
             android:layout_marginStart="10dp"
-            android:backgroundTint="#23242E"
+            android:backgroundTint="#7B6AD6"
             android:text="@string/music_cancel"
             android:textAllCaps="false"
-            android:textColor="#F2F3F7"
+            android:textColor="#FFFFFF"
             android:textSize="14sp"
             app:cornerRadius="12dp" />
     </LinearLayout>
@@ -263,10 +333,10 @@
         android:layout_gravity="end"
         android:layout_marginTop="10dp"
         android:layout_marginEnd="20dp"
-        android:backgroundTint="#23242E"
+        android:backgroundTint="#7B6AD6"
         android:text="@string/music_clear_recent"
         android:textAllCaps="false"
-        android:textColor="#F2F3F7"
+        android:textColor="#FFFFFF"
         android:textSize="14sp"
         android:visibility="gone"
         app:cornerRadius="12dp" />
@@ -279,7 +349,7 @@
         android:layout_marginTop="10dp"
         android:layout_marginEnd="20dp"
         android:gravity="center"
-        android:textColor="#8B93A7"
+        android:textColor="#D9D2F5"
         android:textSize="14sp"
         android:visibility="gone" />
 

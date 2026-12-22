@@ -23,14 +23,22 @@ public class MusicPlaylistAdapter extends RecyclerView.Adapter<MusicPlaylistAdap
 
     private final Listener listener;
     private final List<MusicPlaylist> items = new ArrayList<>();
+    /** 与 items 一一对应的来源徽标短名（小酷/易听/酷听…），混排展示用；可为空。 */
+    private final List<String> sourceLabels = new ArrayList<>();
 
     public MusicPlaylistAdapter(Listener listener) {
         this.listener = listener;
     }
 
     public void setItems(List<MusicPlaylist> list) {
+        setItems(list, null);
+    }
+
+    public void setItems(List<MusicPlaylist> list, List<String> labels) {
         items.clear();
+        sourceLabels.clear();
         if (list != null) items.addAll(list);
+        if (labels != null) sourceLabels.addAll(labels);
         notifyDataSetChanged();
     }
 
@@ -46,6 +54,9 @@ public class MusicPlaylistAdapter extends RecyclerView.Adapter<MusicPlaylistAdap
         holder.binding.title.setText(item.name);
         holder.binding.count.setVisibility(item.trackCount > 0 ? View.VISIBLE : View.GONE);
         holder.binding.count.setText(holder.itemView.getContext().getString(R.string.music_track_count, item.trackCount));
+        String label = position < sourceLabels.size() ? sourceLabels.get(position) : "";
+        holder.binding.sourceBadge.setVisibility(label == null || label.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.binding.sourceBadge.setText(label);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         holder.itemView.setFocusable(true);
         holder.itemView.setOnClickListener(view -> listener.onPlaylistClick(item));

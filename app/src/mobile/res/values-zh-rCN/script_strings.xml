@@ -11,15 +11,13 @@
     <string name="script_select_invert">反选</string>
     <string name="script_enable">启用</string>
     <string name="script_disable">停用</string>
-    <string name="script_discard">弃</string>
-    <string name="script_delete_with_file">删</string>
+    <string name="script_delete_with_file">删除</string>
     <string name="script_url_name_hint">名称（可不填）</string>
     <string name="script_url_address_hint">地址（.py/.js/.html 为脚本，其余为源接口）</string>
     <string name="script_url_proxy">使用代理</string>
     <string name="script_url_added">已登记</string>
     <string name="script_import_done">已导入 %1$d 个</string>
     <string name="script_batch_done">已处理 %1$d 个</string>
-    <string name="script_discard_confirm">弃掉选中的 %1$d 个？只移除登记并防重扫，文件保留，点重置可恢复。</string>
     <string name="script_delete_confirm_count">删除选中的 %1$d 个？登记和文件一起删除。</string>
     <string name="script_reset_confirm">重置筛选并恢复被弃的 %1$d 个？</string>
     <string name="script_discarded_restored">已重置，被弃的已恢复</string>

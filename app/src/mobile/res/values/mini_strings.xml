@@ -155,7 +155,7 @@
     <string name="mini_common">常用</string>
     <string name="mini_group_count">%1$d 个</string>
     <string name="mini_rule_total">共 %1$d 个小程序</string>
-    <string name="mini_import_subscribe">+ 导入 / 订阅小程序</string>
+    <string name="mini_import_subscribe">+ 导入小程序</string>
     <string name="mini_history_short">历史</string>
     <string name="mini_favorite_short">收藏</string>
 </resources>

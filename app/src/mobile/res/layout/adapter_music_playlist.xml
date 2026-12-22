@@ -24,9 +24,9 @@
             android:layout_gravity="top|start"
             android:layout_margin="8dp"
             android:background="@drawable/shape_music_count_bg"
-            android:paddingStart="6dp"
+            android:paddingStart="9dp"
             android:paddingTop="2dp"
-            android:paddingEnd="6dp"
+            android:paddingEnd="9dp"
             android:paddingBottom="2dp"
             android:textColor="@android:color/white"
             android:textSize="12sp" />
@@ -50,6 +50,6 @@
         android:ellipsize="end"
         android:maxLines="2"
         android:minHeight="40dp"
-        android:textColor="#F2F3F7"
+        android:textColor="#FFFFFF"
         android:textSize="14sp" />
 </LinearLayout>

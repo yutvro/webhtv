@@ -2,6 +2,7 @@ package com.fongmi.android.tv.ui.adapter;
 
 import android.graphics.Typeface;
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -58,6 +59,12 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
         holder.binding.title.setTypeface(Typeface.DEFAULT, current ? Typeface.BOLD : Typeface.NORMAL);
         holder.binding.title.setTextColor(current ? 0xFF0A5CBD : 0xFF23202B);
         holder.binding.subtitle.setText(item.subtitle());
+        String sources = sourceLabels(item);
+        holder.binding.sourceBadge.setVisibility(sources.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.binding.sourceBadge.setText(sources);
+        String quality = item.qualityLabel == null ? "" : item.qualityLabel;
+        holder.binding.qualityBadge.setVisibility(quality.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.binding.qualityBadge.setText(quality);
         holder.binding.duration.setText(format(item.durationMs));
         holder.itemView.setAlpha(1f);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
@@ -68,6 +75,19 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
     @Override
     public int getItemCount() {
         return items.size();
+    }
+
+    /** 来源徽标：统一搜索合并行显示全部候选来源（小酷·网易云），普通行显示自身来源。 */
+    private static String sourceLabels(MusicTrack item) {
+        java.util.List<String> labels = new ArrayList<>();
+        for (MusicTrack candidate : item.candidates()) {
+            String label = candidate.sourceLabel == null ? "" : candidate.sourceLabel;
+            if (!label.isEmpty() && !labels.contains(label)) labels.add(label);
+        }
+        if (labels.isEmpty() && item.sourceLabel != null && !item.sourceLabel.isEmpty()) {
+            labels.add(item.sourceLabel);
+        }
+        return String.join("·", labels);
     }
 
     public static String format(long durationMs) {

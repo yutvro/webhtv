@@ -40,6 +40,22 @@
             android:textSize="12sp"
             android:textStyle="bold" />
 
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/sourceBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/shape_music_source_badge"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <ImageView
             android:layout_width="34dp"
             android:layout_height="34dp"

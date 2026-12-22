@@ -33,6 +33,50 @@ public class MusicTrack implements Serializable {
     public int t4QualityIndex = -1;
     /** 已下载到本地的文件绝对路径，非空时离线播放优先播本地文件。 */
     public String localPath = "";
+    /** 统一音乐来源徽标短名（小酷/易听/酷听/网易云/QQ音乐…），混排与搜索结果展示用；旧数据为空。 */
+    public String sourceLabel = "";
+    /** 已知音质提示（如无损FLAC/高品质320K），未知为空，播放页/搜索徽标用；不保证解析后一致。 */
+    public String qualityLabel = "";
+    /**
+     * 统一搜索合并出的多源候选（同一首歌在各 T4 站/洛雪平台的 MusicTrack，含自身）。
+     * 播放解析按音质排序逐个容灾（MusicUnified.resolveSync）；候选自身的此字段为空防嵌套膨胀。
+     * 旧 JSON 反序列化后可能为 null，读取处必须判空（用 {@link #candidates()}）。
+     */
+    public ArrayList<MusicTrack> unifiedCandidates = new ArrayList<>();
+
+    /** 候选列表（判空版）：无候选时返回只含自身的列表语义由调用方处理，这里只保证非 null。 */
+    public ArrayList<MusicTrack> candidates() {
+        return unifiedCandidates == null ? new ArrayList<>() : unifiedCandidates;
+    }
+
+    /** 深拷贝（列表字段复制新表）；候选只浅拷引用表本身，候选对象共享只读使用。 */
+    public MusicTrack copy() {
+        MusicTrack track = new MusicTrack();
+        track.id = id;
+        track.name = name;
+        track.singer = singer;
+        track.album = album;
+        track.albumId = albumId;
+        track.cover = cover;
+        track.playlistCover = playlistCover;
+        track.durationMs = durationMs;
+        track.source = source;
+        track.hash = hash;
+        track.copyrightId = copyrightId;
+        track.t4SiteKey = t4SiteKey;
+        track.t4Flag = t4Flag;
+        track.t4EpisodeUrl = t4EpisodeUrl;
+        track.t4FlagNames = t4FlagNames == null ? new ArrayList<>() : new ArrayList<>(t4FlagNames);
+        track.t4FlagKeys = t4FlagKeys == null ? new ArrayList<>() : new ArrayList<>(t4FlagKeys);
+        track.t4FlagUrls = t4FlagUrls == null ? new ArrayList<>() : new ArrayList<>(t4FlagUrls);
+        track.t4QualityNames = t4QualityNames == null ? new ArrayList<>() : new ArrayList<>(t4QualityNames);
+        track.t4QualityIndex = t4QualityIndex;
+        track.localPath = localPath;
+        track.sourceLabel = sourceLabel;
+        track.qualityLabel = qualityLabel;
+        track.unifiedCandidates = new ArrayList<>(candidates());
+        return track;
+    }
 
     /** 播放页封面源：优先歌曲封面，没有就用歌单封面，三种样式共用。 */
     public String effectiveCover() {

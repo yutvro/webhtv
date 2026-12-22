@@ -1,32 +1,52 @@
 package com.fongmi.android.tv.ui.activity;
 
+import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewbinding.ViewBinding;
 
-import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicSearchBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
-import com.fongmi.android.tv.music.api.MusicPlatforms;
+import com.fongmi.android.tv.music.MusicSourceManager;
+import com.fongmi.android.tv.music.MusicT4;
+import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicTrack;
-import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
+import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
-import com.fongmi.android.tv.utils.Task;
 
 import java.util.List;
 
-public class MusicSearchActivity extends BaseActivity {
+/**
+ * 统一搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台，同名同歌手合并去重，
+ * 结果陆续到达陆续上屏，每行带各源音质徽标；点歌直接播（队列带多源候选自动容灾）
+ * 并进播放页。底部洛雪卡可导入/管理音源，导入后自动重搜并入。
+ * 数据走 MusicUnified.search（主线程回调、Token 切页/新搜取消、成人过滤不绕过）。
+ */
+public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSheet.Host {
+
+    public static final String EXTRA_KEYWORD = "keyword";
 
     private ActivityMusicSearchBinding binding;
-    private MusicTrackAdapter adapter;
+    private MusicUnifiedTrackAdapter adapter;
     private MusicMiniBar miniBar;
+    private MusicUnified.Token searchToken;
+    private String lastKeyword = "";
+
+    private final ActivityResultLauncher<String[]> lxFileLauncher = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), uri -> {
+                if (uri != null) MusicLxSourceSheet.importPickedFile(this, uri);
+            });
 
     @Override
     protected ViewBinding getBinding() {
@@ -35,12 +55,20 @@ public class MusicSearchActivity extends BaseActivity {
 
     @Override
     protected void initView(Bundle savedInstanceState) {
-        adapter = new MusicTrackAdapter((tracks, position) -> MusicPlayer.play(tracks, position));
+        adapter = new MusicUnifiedTrackAdapter(this::playAndOpen);
         binding.recycler.setLayoutManager(new LinearLayoutManager(this));
         binding.recycler.setAdapter(adapter);
         miniBar = new MusicMiniBar(binding.mini);
-        binding.keyword.setHint("搜索" + MusicPlatforms.nameOf(MusicPlatforms.currentId()) + "歌曲");
-        binding.keyword.requestFocus();
+        refreshSourcePill();
+        refreshLxStatus();
+        String keyword = getIntent() == null ? "" : getIntent().getStringExtra(EXTRA_KEYWORD);
+        if (!TextUtils.isEmpty(keyword)) {
+            binding.keyword.setText(keyword);
+            binding.keyword.setSelection(keyword.length());
+            search();
+        } else {
+            binding.keyword.requestFocus();
+        }
     }
 
     @Override
@@ -53,35 +81,115 @@ public class MusicSearchActivity extends BaseActivity {
             }
             return false;
         });
+        binding.source.setOnClickListener(view -> MusicLxSourceSheet.show(this));
+        binding.lxImport.setOnClickListener(view -> MusicLxSourceSheet.show(this));
+        binding.lxManage.setOnClickListener(view -> MusicLxSourceSheet.show(this));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (binding != null) {
+            refreshSourcePill();
+            refreshLxStatus();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        if (searchToken != null) searchToken.cancel();
         if (miniBar != null) miniBar.release();
         super.onDestroy();
     }
 
+    // ---------- 洛雪入口（MusicLxSourceSheet.Host） ----------
+
+    @Override
+    public Context context() {
+        return this;
+    }
+
+    @Override
+    public void pickJsFile() {
+        lxFileLauncher.launch(new String[]{"*/*"});
+    }
+
+    @Override
+    public void onSourcesChanged() {
+        refreshSourcePill();
+        refreshLxStatus();
+        // 导入/启停后并入搜索：已有关键词就自动重搜一遍。
+        if (!TextUtils.isEmpty(lastKeyword)) search();
+    }
+
+    private void refreshSourcePill() {
+        int count = MusicLxSourceSheet.allSourceCount(MusicT4.audioSites().size());
+        binding.source.setText("全部源 · " + count);
+    }
+
+    private void refreshLxStatus() {
+        int total = MusicSourceManager.getSources().size();
+        int enabled = MusicSourceManager.enabledSources().size();
+        binding.lxStatus.setText(total == 0 ? "未导入 · 导入后并入搜索"
+                : "已导入 " + total + " 个 · 启用 " + enabled + " · 自动容灾");
+    }
+
+    // ---------- 统一搜索 ----------
+
     private void search() {
         String keyword = binding.keyword.getText().toString().trim();
         if (TextUtils.isEmpty(keyword)) return;
+        lastKeyword = keyword;
         hideKeyboard();
-        setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
-        Task.execute(() -> {
-            try {
-                List<MusicTrack> result = MusicPlatforms.currentApi().search(keyword);
-                App.post(() -> {
-                    adapter.setItems(result);
-                    setStatus(result.isEmpty() ? getString(R.string.music_empty) : "");
-                });
-            } catch (Exception e) {
-                App.post(() -> setStatus("搜索失败：" + e.getMessage()));
+        if (searchToken != null) searchToken.cancel();
+        setStatus(""); // 加载中不显示「正在加载…」文字，靠 summary 报已搜源数
+        setSummary("正在搜全部源…");
+        searchToken = MusicUnified.search(keyword, new MusicUnified.SearchCallback() {
+            @Override
+            public void onUpdate(MusicUnified.SearchResult snapshot) {
+                if (binding == null || !keyword.equals(lastKeyword)) return;
+                // 陆续到达陆续上屏：每份快照都是已合并去重的全量结果。
+                adapter.setItems(snapshot.tracks);
+                StringBuilder summary = new StringBuilder()
+                        .append("已搜 ").append(snapshot.doneSources).append('/').append(snapshot.totalSources)
+                        .append(" 源 · 合并去重 · ").append(snapshot.tracks.size()).append(" 首");
+                if (!snapshot.failedSources.isEmpty()) {
+                    summary.append(" · ").append(snapshot.failedSources.size()).append(" 源失败");
+                }
+                setSummary(summary.toString());
+                if (snapshot.complete && snapshot.tracks.isEmpty()) {
+                    setStatus(getString(R.string.music_empty)
+                            + (snapshot.failedSources.isEmpty() ? ""
+                            : "\n失败来源：" + TextUtils.join("；", snapshot.failedSources)));
+                } else {
+                    setStatus("");
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (binding == null || !keyword.equals(lastKeyword)) return;
+                setSummary("");
+                setStatus("搜索失败：" + message);
             }
         });
+    }
+
+    /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质。 */
+    private void playAndOpen(List<MusicTrack> queue, int position) {
+        if (queue == null || queue.isEmpty() || position < 0 || position >= queue.size()) return;
+        MusicPlayer.play(queue, position);
+        startActivity(new Intent(this, MusicPlayerActivity.class));
     }
 
     private void hideKeyboard() {
         InputMethodManager manager = getSystemService(InputMethodManager.class);
         if (manager != null) manager.hideSoftInputFromWindow(binding.keyword.getWindowToken(), 0);
+    }
+
+    private void setSummary(String text) {
+        binding.summary.setText(text);
+        binding.summary.setVisibility(TextUtils.isEmpty(text) ? View.GONE : View.VISIBLE);
     }
 
     private void setStatus(String text) {

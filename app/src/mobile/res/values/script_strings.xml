@@ -11,7 +11,6 @@
     <string name="script_select_invert">Invert</string>
     <string name="script_enable">Enable</string>
     <string name="script_disable">Disable</string>
-    <string name="script_discard">Discard</string>
     <string name="script_delete_with_file">Delete</string>
     <string name="script_url_name_hint">Name (optional)</string>
     <string name="script_url_address_hint">URL (.py/.js/.html = script, otherwise source interface)</string>
@@ -19,7 +18,6 @@
     <string name="script_url_added">Registered</string>
     <string name="script_import_done">Imported %1$d</string>
     <string name="script_batch_done">Processed %1$d</string>
-    <string name="script_discard_confirm">Discard the selected %1$d? Registration is removed and rescans are blocked; files are kept and Reset restores them.</string>
     <string name="script_delete_confirm_count">Delete the selected %1$d? Registration and files are deleted together.</string>
     <string name="script_reset_confirm">Reset filters and restore the %1$d discarded?</string>
     <string name="script_discarded_restored">Reset done, discarded items restored</string>

@@ -23,14 +23,27 @@ public class MusicPlaylistAdapter extends RecyclerView.Adapter<MusicPlaylistAdap
 
     private final Listener listener;
     private final List<MusicPlaylist> items = new ArrayList<>();
+    /** 与 items 平行的来源徽标（小酷/易听/酷听/洛雪），无徽标时为空串。 */
+    private final List<String> badges = new ArrayList<>();
 
     public MusicPlaylistAdapter(Listener listener) {
         this.listener = listener;
     }
 
     public void setItems(List<MusicPlaylist> list) {
+        setItems(list, null);
+    }
+
+    public void setItems(List<MusicPlaylist> list, List<String> sourceBadges) {
         items.clear();
-        if (list != null) items.addAll(list);
+        badges.clear();
+        if (list != null) {
+            items.addAll(list);
+            for (int i = 0; i < list.size(); i++) {
+                badges.add(sourceBadges != null && i < sourceBadges.size() && sourceBadges.get(i) != null
+                        ? sourceBadges.get(i) : "");
+            }
+        }
         notifyDataSetChanged();
     }
 
@@ -44,8 +57,14 @@ public class MusicPlaylistAdapter extends RecyclerView.Adapter<MusicPlaylistAdap
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         MusicPlaylist item = items.get(position);
         holder.binding.title.setText(item.name);
-        holder.binding.count.setVisibility(item.trackCount > 0 ? View.VISIBLE : View.GONE);
-        holder.binding.count.setText(holder.itemView.getContext().getString(R.string.music_track_count, item.trackCount));
+        String badge = position < badges.size() ? badges.get(position) : "";
+        if (!badge.isEmpty()) {
+            holder.binding.count.setVisibility(View.VISIBLE);
+            holder.binding.count.setText(badge);
+        } else {
+            holder.binding.count.setVisibility(item.trackCount > 0 ? View.VISIBLE : View.GONE);
+            holder.binding.count.setText(holder.itemView.getContext().getString(R.string.music_track_count, item.trackCount));
+        }
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         holder.itemView.setOnClickListener(view -> listener.onPlaylistClick(item));
     }

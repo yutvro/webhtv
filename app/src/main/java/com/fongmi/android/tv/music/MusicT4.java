@@ -36,7 +36,17 @@ public final class MusicT4 {
     private static final String MODE_LX = "lx";
     /** ParseJob 自带超时，这里再兜底一个等待上限，避免解析卡死播放。 */
     private static final long PARSE_WAIT_SECONDS = 120;
-    private static final String[] AUDIO_KEYWORDS = {"音乐", "电台", "舞曲", "听", "音频"};
+    /** 真正音乐站的站名标志：小酷┃音乐 / 易听┃音乐 / 酷听┃音乐 等。裸「听」不再算（听书/好听影视）。 */
+    private static final String[] AUDIO_KEYWORDS = {"音乐", "音频"};
+    /**
+     * 非正规音乐源排除名单（Lin 2026-12-22 效果图确认）：带视频/非歌曲类站点一律不进音乐区，
+     * 哪怕站名带「音乐」或 key 以 Music 开头（如 KTV┃音乐、跳舞┃教学、戏曲┃秒播、
+     * 蜻蜓┃电台、轮回┃舞曲）。匹配站名（英文不分大小写）；分类名也共用此名单（见 MusicUnified）。
+     */
+    private static final String[] EXCLUDED_KEYWORDS = {
+            "跳舞", "舞蹈", "广场舞", "戏曲", "电台", "舞曲", "ktv", "听书", "有声",
+            "相声", "评书", "脱口秀", "视频", "影视", "电影", "电视剧", "直播", "秒播"
+    };
 
     private MusicT4() {
     }
@@ -84,37 +94,66 @@ public final class MusicT4 {
         return Prefers.getString(KEY_SITE_NAME, "");
     }
 
-    /** 当前选中的 T4 站点（配置里已删则返回空 Site）。 */
+    /**
+     * 当前选中的 T4 站点（配置里已删则返回空 Site）。
+     * 旧版本选中的若是现已排除的非正规源（跳舞/戏曲/KTV 等），同样视为未选中，
+     * UI 的 ensure 逻辑会改选 audioSites() 第一个真音乐站，不会继续加载被排除的源。
+     */
     public static Site currentSite() {
-        return VodConfig.get().getSite(siteKey());
+        Site site = VodConfig.get().getSite(siteKey());
+        if (site != null && !site.isEmpty() && !isAudioSite(site)) return VodConfig.get().getSite("");
+        return site;
     }
 
     /**
-     * 数据源弹窗里展示的站点：音频站优先（含 hide 的音频站——配置常把音频站设 hide，
-     * 只在音乐区展示；非音频隐藏站仍排除），没有匹配时列全部非隐藏站点兜底。
-     * VodConfig.getSites() 本身不按 hide/indexs 过滤，之前列不出是这里把 hide 全滤了。
+     * 统一音乐区的 T4 站点：只留真正音乐站（含 hide 的音乐站——配置常把音频站设 hide，
+     * 只在音乐区展示）。不再兜底列全部非隐藏站点：没有音乐站就返回空，UI 提示无源，
+     * 避免影视/视频站混进音乐首页。顺序保持配置顺序，混排/徽标都以此为准。
      */
     public static List<Site> audioSites() {
-        List<Site> all = new ArrayList<>();
         List<Site> matched = new ArrayList<>();
         for (Site site : VodConfig.get().getSites()) {
             if (site == null || site.isEmpty()) continue;
             if (isAudioSite(site)) matched.add(site);
-            else if (!site.isHide()) all.add(site);
         }
-        return matched.isEmpty() ? all : matched;
+        return matched;
+    }
+
+    /** 站名是否命中非正规源排除名单（跳舞/戏曲/电台/舞曲/KTV/听书等，英文不分大小写）。 */
+    public static boolean isExcludedName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        for (String keyword : EXCLUDED_KEYWORDS) if (lower.contains(keyword)) return true;
+        return false;
     }
 
     public static boolean isAudioSite(Site site) {
         if (site == null) return false;
         String name = site.getName();
-        // 听书是有声书不是音乐，名字带听书的排除（哪怕 key 以 Music 开头）。
-        if (!TextUtils.isEmpty(name) && name.contains("听书")) return false;
+        // 排除名单优先于一切：KTV┃音乐 / 跳舞┃教学 这类哪怕 key 以 Music 开头也不进音乐区。
+        if (isExcludedName(name)) return false;
         String key = site.getKey();
         if (!TextUtils.isEmpty(key) && key.regionMatches(true, 0, "Music", 0, 5)) return true;
         if (TextUtils.isEmpty(name)) return false;
         for (String keyword : AUDIO_KEYWORDS) if (name.contains(keyword)) return true;
         return false;
+    }
+
+    /**
+     * 来源短名（徽标用）：🎼易听┃音乐🎼 → 易听，小酷┃音乐 → 小酷，酷听音乐 → 酷听。
+     * 取 displayName 的竖线前段，再剥掉尾部「音乐/音频」；剥完为空则回退 displayName。
+     */
+    public static String shortName(Site site) {
+        String display = displayName(site);
+        if (TextUtils.isEmpty(display)) return "";
+        String head = display.split("\\|")[0].trim();
+        for (String suffix : new String[]{"音乐", "音频"}) {
+            if (head.length() > suffix.length() && head.endsWith(suffix)) {
+                head = head.substring(0, head.length() - suffix.length()).trim();
+                break;
+            }
+        }
+        return head.isEmpty() ? display : head;
     }
 
     /**
@@ -148,6 +187,19 @@ public final class MusicT4 {
      * playerContent 是网络请求，parse=1/jx 时还要等主线程 ParseJob 回调。
      */
     public static Resolved resolve(MusicTrack track) throws IOException {
+        return resolve(track, false);
+    }
+
+    /**
+     * 自动选可用高音质解析（统一搜索点歌用）：忽略上次音质下标偏好，
+     * 在 playerContent 返回的多音质里按名称等级挑最高（无损FLAC &gt; 高品质320K &gt; 标准128K，
+     * 名称看不懂时保持站点默认序）。后台线程调用，同 {@link #resolve(MusicTrack)}。
+     */
+    public static Resolved resolvePreferHighest(MusicTrack track) throws IOException {
+        return resolve(track, true);
+    }
+
+    private static Resolved resolve(MusicTrack track, boolean preferHighest) throws IOException {
         if (track == null || !track.isT4()) throw new IOException("不是 T4 歌曲");
         Result result;
         try {
@@ -167,7 +219,8 @@ public final class MusicT4 {
             String name = result.getUrl().n(i);
             qualityNames.add(TextUtils.isEmpty(name) ? "音质" + (i + 1) : name.trim());
         }
-        int qualityIndex = track.t4QualityIndex >= 0 ? track.t4QualityIndex
+        int qualityIndex = preferHighest ? highestQualityIndex(qualityNames, result.getUrl().getPosition())
+                : track.t4QualityIndex >= 0 ? track.t4QualityIndex
                 : Prefers.getInt(KEY_QUALITY_INDEX, result.getUrl().getPosition());
         if (qualityIndex < 0 || qualityIndex >= Math.max(valueCount, 1)) qualityIndex = Math.min(result.getUrl().getPosition(), Math.max(valueCount - 1, 0));
         if (valueCount > 0) result.getUrl().set(qualityIndex);
@@ -187,6 +240,35 @@ public final class MusicT4 {
         if (TextUtils.isEmpty(url)) url = result.getRealUrl();
         if (TextUtils.isEmpty(url)) throw new IOException("站点解析失败：没有返回播放地址");
         return new Resolved(url, result.getHeader(), qualityNames, qualityIndex);
+    }
+
+    /**
+     * 音质名称等级（越大越好，统一层候选排序共用）：无损/FLAC=100、FLAC 24bit=110、
+     * 320K/高品质/高音质=80、192K=65、128K/标准=50、未知=60（排在标准之上、320 之下，
+     * 不因名字看不懂就被当最低）。null/空=60。
+     */
+    public static int qualityRank(String qualityName) {
+        if (TextUtils.isEmpty(qualityName)) return 60;
+        String name = qualityName.toLowerCase(java.util.Locale.ROOT);
+        if (name.contains("24bit") || name.contains("24-bit") || name.contains("母带") || name.contains("hires") || name.contains("hi-res")) return 110;
+        if (name.contains("无损") || name.contains("flac") || name.contains("ape") || name.contains("wav")) return 100;
+        if (name.contains("320") || name.contains("高品质") || name.contains("高音质") || name.contains("极高")) return 80;
+        if (name.contains("192")) return 65;
+        if (name.contains("128") || name.contains("标准") || name.contains("普通") || name.contains("低")) return 50;
+        return 60;
+    }
+
+    private static int highestQualityIndex(List<String> qualityNames, int fallback) {
+        int best = fallback;
+        int bestRank = -1;
+        for (int i = 0; i < qualityNames.size(); i++) {
+            int rank = qualityRank(qualityNames.get(i));
+            if (rank > bestRank) {
+                bestRank = rank;
+                best = i;
+            }
+        }
+        return best;
     }
 
     /** 记住用户选的音质下标，下一首同源歌曲默认用它（超出范围时 resolve 里钳制）。 */

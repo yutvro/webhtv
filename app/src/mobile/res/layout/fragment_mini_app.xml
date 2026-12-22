@@ -2,146 +2,164 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#6A5ACD"
-    android:orientation="vertical"
-    android:paddingHorizontal="16dp"
-    android:paddingTop="12dp">
+    android:background="#F6F3FF"
+    android:orientation="vertical">
 
-    <!-- 顶栏：返回 / 标题 / 搜索·筛选·历史·收藏·编辑·更多 -->
+    <!-- 紫色顶栏：标题 / 历史·收藏·编辑（内容页另有搜索·筛选·更多）+ 白色圆角搜索框 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:background="#6A5ACD"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="16dp">
 
-        <TextView
-            android:id="@+id/back"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_back"
-            android:padding="8dp"
-            android:text="@string/mini_back"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:visibility="gone" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/title"
-            android:layout_width="0dp"
+            <TextView
+                android:id="@+id/back"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/mini_back"
+                android:padding="8dp"
+                android:text="@string/mini_back"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/mini_title"
+                android:textColor="#FFFFFF"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/action_search"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/mini_search_rules"
+                android:padding="9dp"
+                android:src="@drawable/ic_action_search"
+                android:tint="#EDE9FF" />
+
+            <ImageButton
+                android:id="@+id/action_filter"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/mini_filter"
+                android:padding="9dp"
+                android:src="@drawable/ic_fab_filter"
+                android:tint="#EDE9FF" />
+
+            <TextView
+                android:id="@+id/action_history"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:padding="8dp"
+                android:text="@string/mini_history_short"
+                android:textColor="#EDE9FF"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/action_favorite"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:padding="8dp"
+                android:text="@string/mini_favorite_short"
+                android:textColor="#EDE9FF"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/action_edit"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:padding="8dp"
+                android:text="@string/mini_edit"
+                android:textColor="#EDE9FF"
+                android:textSize="15sp" />
+
+            <ImageButton
+                android:id="@+id/action_more"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/mini_more"
+                android:padding="9dp"
+                android:src="@drawable/ic_action_more_vert"
+                android:tint="#EDE9FF" />
+        </LinearLayout>
+
+        <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
+        <LinearLayout
+            android:id="@+id/rule_search_row"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="@string/mini_title"
-            android:textColor="#FFFFFF"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_mini_search"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp">
 
-        <ImageButton
-            android:id="@+id/action_search"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_search_rules"
-            android:padding="9dp"
-            android:src="@drawable/ic_action_search"
-            android:tint="#D9D3FF" />
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/mini_search_rules"
+                android:src="@drawable/ic_action_search"
+                android:tint="#8A7FC7" />
 
-        <ImageButton
-            android:id="@+id/action_filter"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_filter"
-            android:padding="9dp"
-            android:src="@drawable/ic_fab_filter"
-            android:tint="#D9D3FF" />
+            <EditText
+                android:id="@+id/rule_search_input"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:hint="@string/mini_search_rules"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1"
+                android:paddingVertical="13dp"
+                android:textColor="#2B2140"
+                android:textColorHint="#9A8FC0"
+                android:textSize="15sp" />
 
-        <TextView
-            android:id="@+id/action_history"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
-            android:text="@string/mini_history_short"
-            android:textColor="#D9D3FF"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/action_favorite"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
-            android:text="@string/mini_favorite_short"
-            android:textColor="#D9D3FF"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/action_edit"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
-            android:text="@string/mini_edit"
-            android:textColor="#D9D3FF"
-            android:textSize="15sp" />
-
-        <ImageButton
-            android:id="@+id/action_more"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/mini_more"
-            android:padding="9dp"
-            android:src="@drawable/ic_action_more_vert"
-            android:tint="#D9D3FF" />
+            <TextView
+                android:id="@+id/rule_search_clear"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:padding="10dp"
+                android:text="@string/mini_clear"
+                android:textColor="#6A5ACD"
+                android:textSize="15sp"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
-    <LinearLayout
-        android:id="@+id/rule_search_row"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_mini_search"
-        android:gravity="center_vertical"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp">
-
-        <EditText
-            android:id="@+id/rule_search_input"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:hint="@string/mini_search_rules"
-            android:textColorHint="#D9D3FF"
-            android:background="@null"
-            android:paddingVertical="12dp"
-            android:imeOptions="actionSearch"
-            android:inputType="text"
-            android:maxLines="1"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/rule_search_clear"
-            android:visibility="gone"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
-            android:text="@string/mini_clear"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
-    </LinearLayout>
-
-    <!-- 分组切换 chips -->
+    <!-- 分组切换小药丸 -->
     <HorizontalScrollView
         android:id="@+id/groups_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingHorizontal="16dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -149,16 +167,21 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingVertical="6dp" />
+            android:paddingTop="14dp"
+            android:paddingBottom="4dp" />
     </HorizontalScrollView>
 
-    <!-- 规则内搜索 -->
+    <!-- 规则内搜索（内容页，浅底白框） -->
     <LinearLayout
         android:id="@+id/search_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_mini_search"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
         android:visibility="gone">
 
         <EditText
@@ -166,12 +189,14 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:background="@null"
             android:hint="@string/mini_search_in_rule_hint"
-            android:textColorHint="#D9D3FF"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
-            android:textColor="#FFFFFF"
+            android:paddingVertical="12dp"
+            android:textColor="#2B2140"
+            android:textColorHint="#9A8FC0"
             android:textSize="15sp" />
 
         <TextView
@@ -181,8 +206,9 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_search"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
+            android:textColor="#6A5ACD"
+            android:textSize="15sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- 分类 chips -->
@@ -190,6 +216,8 @@
         android:id="@+id/chips_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingHorizontal="16dp"
         android:scrollbars="none"
         android:visibility="gone">
 
@@ -198,7 +226,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingVertical="6dp" />
+            android:paddingVertical="8dp" />
     </HorizontalScrollView>
 
     <!-- sort / area / year 筛选 chips（每行一类，程序生成） -->
@@ -207,15 +235,17 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
+        android:paddingHorizontal="16dp"
         android:visibility="gone" />
 
     <TextView
         android:id="@+id/status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
         android:paddingTop="8dp"
         android:paddingBottom="2dp"
-        android:textColor="#D9D3FF"
+        android:textColor="#7A6FA0"
         android:textSize="14sp" />
 
     <androidx.recyclerview.widget.RecyclerView
@@ -224,19 +254,22 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:clipToPadding="false"
+        android:paddingHorizontal="11dp"
         android:paddingBottom="12dp" />
 
     <TextView
         android:id="@+id/import_button"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp"
         android:layout_marginVertical="12dp"
         android:background="@drawable/bg_mini_import"
         android:gravity="center"
-        android:paddingVertical="14dp"
+        android:paddingVertical="15dp"
         android:text="@string/mini_import_subscribe"
-        android:textColor="#D9D3FF"
-        android:textSize="16sp" />
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"
+        android:textStyle="bold" />
 
     <!-- 批量编辑栏 -->
     <LinearLayout
@@ -245,6 +278,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
         android:paddingVertical="6dp"
         android:visibility="gone">
 
@@ -253,7 +287,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#FFFFFF"
+            android:textColor="#7A6FA0"
             android:textSize="15sp" />
 
         <TextView
@@ -263,7 +297,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_select_all"
-            android:textColor="#FFFFFF"
+            android:textColor="#6A5ACD"
             android:textSize="15sp" />
 
         <TextView
@@ -273,7 +307,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_export"
-            android:textColor="#FFFFFF"
+            android:textColor="#6A5ACD"
             android:textSize="15sp" />
 
         <TextView
@@ -283,7 +317,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_delete"
-            android:textColor="#FFFFFF"
+            android:textColor="#C62828"
             android:textSize="15sp" />
 
         <TextView
@@ -293,8 +327,9 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="10dp"
             android:text="@string/mini_done"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
+            android:textColor="#6A5ACD"
+            android:textSize="15sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <TextView
@@ -305,7 +340,8 @@
         android:gravity="center"
         android:padding="12dp"
         android:text="@string/mini_load_more"
-        android:textColor="#FFFFFF"
+        android:textColor="#6A5ACD"
         android:textSize="15sp"
+        android:textStyle="bold"
         android:visibility="gone" />
 </LinearLayout>

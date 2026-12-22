@@ -32,7 +32,7 @@
             android:textSize="28sp"
             android:textStyle="bold" />
 
-        <!-- 分类页签（当前源的分类，切换源后直接刷新；本地页签同行接在后面） -->
+        <!-- 统一分类页签（全部源合并分类；本地页签同行接在后面） -->
         <HorizontalScrollView
             android:id="@+id/categoryScroll"
             android:focusable="false"
@@ -51,7 +51,7 @@
         </HorizontalScrollView>
     </LinearLayout>
 
-    <!-- 第二行：数据源药丸（默认当前源，点开在首页内切换） + 搜索框（首页内搜索当前源），均为白色胶囊 -->
+    <!-- 第二行：「全部源」标识（不可点、不用切换源） + 统一搜索框（全部源 + 洛雪合并搜索） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -63,17 +63,17 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/source"
-            android:focusable="true"
-            android:foreground="@drawable/selector_music_light_focus_pill"
+            android:clickable="false"
+            android:focusable="false"
             android:layout_width="wrap_content"
             android:layout_height="48dp"
-            android:backgroundTint="#F2FFFFFF"
+            android:backgroundTint="#E6E1F7"
             android:maxLines="1"
             android:paddingStart="18dp"
             android:paddingEnd="18dp"
-            android:text="@string/music_no_source"
+            android:text="全部源"
             android:textAllCaps="false"
-            android:textColor="#23202B"
+            android:textColor="#4B3F9E"
             android:textSize="15sp"
             android:textStyle="bold"
             app:cornerRadius="24dp"
@@ -81,7 +81,7 @@
             app:iconGravity="textStart"
             app:iconPadding="6dp"
             app:iconSize="18dp"
-            app:iconTint="#3F4652"
+            app:iconTint="#6A5ACD"
             app:strokeColor="#B3FFFFFF"
             app:strokeWidth="1dp" />
 
@@ -126,7 +126,7 @@
                 android:foreground="@drawable/selector_music_light_focus_pill"
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
-                android:backgroundTint="#0A84FF"
+                android:backgroundTint="#6A5ACD"
                 android:paddingStart="20dp"
                 android:paddingEnd="20dp"
                 android:text="@string/music_search"

@@ -112,16 +112,11 @@ public final class LxHost {
      */
     public static String resolve(MusicTrack track) throws IOException {
         if (track == null || TextUtils.isEmpty(track.id)) throw new IOException("歌曲信息无效");
-        List<MusicSource> imported = MusicSourceManager.getSources();
-        if (imported.isEmpty()) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        if (!MusicSourceManager.hasSources()) throw new IOException("未导入音源，请先导入洛雪音源脚本");
+        // 只用启用列表容灾（激活源在前）；全部停用时明确提示，不悄悄用停用的源。
+        List<MusicSource> ordered = MusicSourceManager.enabledSources();
+        if (ordered.isEmpty()) throw new IOException("洛雪音源已全部停用，请先在音源管理中启用");
         MusicSource active = MusicSourceManager.getActive();
-        List<MusicSource> ordered = new ArrayList<>();
-        if (active != null) ordered.add(active);
-        for (MusicSource source : imported) {
-            boolean duplicate = false;
-            for (MusicSource added : ordered) if (added.id.equals(source.id)) duplicate = true;
-            if (!duplicate) ordered.add(source);
-        }
         String platform = platformOf(track);
         // 多源时单次分发超时收紧，避免一个死源把整首歌拖太久；单源保持原有 25 秒。
         long dispatchTimeoutSeconds = ordered.size() > 1 ? 40 : 60;
