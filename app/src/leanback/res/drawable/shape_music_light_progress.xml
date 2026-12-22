@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 迷你条进度：暖灰轨道 + 蓝色进度 -->
+<!-- 播放条进度：主题 surfaceVariant 轨道 + primary 进度 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background" android:gravity="center_vertical" android:height="3dp">
         <shape android:shape="rectangle">
             <corners android:radius="2dp" />
             <size android:height="3dp" />
-            <solid android:color="#E8D8CE" />
+            <solid android:color="?attr/colorSurfaceVariant" />
         </shape>
     </item>
     <item android:id="@android:id/progress" android:gravity="center_vertical" android:height="3dp">
@@ -13,7 +13,7 @@
             <shape android:shape="rectangle">
                 <corners android:radius="2dp" />
                 <size android:height="3dp" />
-                <solid android:color="#0A84FF" />
+                <solid android:color="?attr/colorPrimary" />
             </shape>
         </clip>
     </item>

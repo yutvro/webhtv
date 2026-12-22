@@ -84,7 +84,7 @@ public class PySourceDialog extends DialogFragment {
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
 
-        MaterialTextView hint = textView(getString(R.string.setting_py_source_hint), 13, "#5F6368");
+        MaterialTextView hint = textView(getString(R.string.setting_py_source_hint), 13, ResUtil.colorOnSurfaceVariant(requireContext()));
         root.addView(hint, matchWrap());
 
         listPanel = new LinearLayout(requireContext());
@@ -187,7 +187,7 @@ public class PySourceDialog extends DialogFragment {
         listPanel.removeAllViews();
         List<PySourceSetting.Item> items = PySourceSetting.load().getItems();
         if (items.isEmpty()) {
-            listPanel.addView(textView(getString(R.string.setting_py_source_empty), 14, "#5F6368"), matchWrap());
+            listPanel.addView(textView(getString(R.string.setting_py_source_empty), 14, ResUtil.colorOnSurfaceVariant(requireContext())), matchWrap());
             return;
         }
         for (PySourceSetting.Item item : items) listPanel.addView(itemRow(item), topMargin(8));
@@ -200,10 +200,10 @@ public class PySourceDialog extends DialogFragment {
 
         LinearLayout texts = new LinearLayout(requireContext());
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(textView(item.getName(), 15, "#202124"), matchWrap());
+        texts.addView(textView(item.getName(), 15, ResUtil.colorOnSurface(requireContext())), matchWrap());
         String source = getString(item.isUrl() ? R.string.setting_py_source_from_url : R.string.setting_py_source_from_file)
                 + " · " + (item.isUrl() ? item.getUrl() : item.getFile());
-        MaterialTextView sourceView = textView(source, 12, "#5F6368");
+        MaterialTextView sourceView = textView(source, 12, ResUtil.colorOnSurfaceVariant(requireContext()));
         sourceView.setSingleLine(true);
         sourceView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         texts.addView(sourceView, matchWrap());
@@ -219,19 +219,19 @@ public class PySourceDialog extends DialogFragment {
         return row;
     }
 
-    private MaterialTextView textView(String text, int sizeSp, String color) {
+    private MaterialTextView textView(String text, int sizeSp, int color) {
         MaterialTextView view = new MaterialTextView(requireContext());
         view.setText(text);
         view.setTextSize(sizeSp);
-        view.setTextColor(Color.parseColor(color));
+        view.setTextColor(color);
         return view;
     }
 
     private TextInputEditText input(String hint, boolean multiLine) {
         TextInputEditText edit = new TextInputEditText(requireContext());
         edit.setHint(hint);
-        edit.setTextColor(Color.BLACK);
-        edit.setHintTextColor(Color.parseColor("#666666"));
+        edit.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        edit.setHintTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         edit.setGravity(multiLine ? Gravity.START | Gravity.TOP : Gravity.CENTER_VERTICAL);
         edit.setSingleLine(!multiLine);
         edit.setInputType(multiLine
@@ -244,9 +244,9 @@ public class PySourceDialog extends DialogFragment {
     private TextInputLayout layout(TextInputEditText edit) {
         TextInputLayout layout = new TextInputLayout(requireContext());
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         layout.setBoxStrokeColor(ResUtil.getColor(R.color.dialog_outlined_button_stroke));
-        layout.setHintTextColor(ColorStateList.valueOf(Color.parseColor("#5F6368")));
+        layout.setHintTextColor(ColorStateList.valueOf(ResUtil.colorOnSurfaceVariant(requireContext())));
         layout.setHint(edit.getHint());
         edit.setHint(null);
         layout.addView(edit, new TextInputLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -260,7 +260,7 @@ public class PySourceDialog extends DialogFragment {
         button.setTextSize(15);
         if (!primary) {
             button.setBackgroundColor(Color.TRANSPARENT);
-            button.setTextColor(Color.parseColor("#202124"));
+            button.setTextColor(ResUtil.colorOnSurface(requireContext()));
         }
         return button;
     }

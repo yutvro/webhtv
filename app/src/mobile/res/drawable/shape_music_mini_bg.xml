@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 底部悬浮播放条：主题 colorPrimary 底，随主程序主题 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#17181F" />
-    <stroke android:width="1dp" android:color="#262833" />
+    <corners android:radius="18dp" />
+    <solid android:color="?attr/colorPrimary" />
 </shape>

@@ -7,7 +7,6 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
-import android.widget.LinearLayout;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -16,7 +15,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.App;
@@ -27,7 +25,6 @@ import com.fongmi.android.tv.music.MusicDownloads;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicRecent;
-import com.fongmi.android.tv.music.MusicSourceManager;
 import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
@@ -37,6 +34,7 @@ import com.fongmi.android.tv.ui.activity.MusicSearchActivity;
 import com.fongmi.android.tv.ui.adapter.MusicDownloadAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicPlaylistAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
+import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
@@ -50,11 +48,16 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 音乐统一首页（手机）：不用切换源——小酷/易听/酷听等真音乐站混排展示、一起搜索，
- * 每张卡带来源徽标；洛雪导入后并入统一搜索容灾（导入/管理入口在首页）。
- * 点歌单/分类直达播放页（现有行为保留）；收藏/最近/已下载为本地页签。
- * 数据走 main 逻辑层 MusicUnified（回调主线程、Token 切页取消、单源失败不拖垮整体，
- * 成人过滤在逻辑层内不绕过）。颜色与主程序统一：主紫底、浅紫卡片、深紫选中标签/徽标。
+ * 音乐统一首页（手机，效果图 music-ui-final）：背景/卡片/文字随主程序主题
+ * （Material3 DynamicColors DayNight，不写死颜色，仅五入口彩色图标保留固定色）：
+ * colorPrimary 顶栏 + colorSurface 圆角搜索框、colorSurfaceVariant 页面底、
+ * 五入口卡（每日推荐/歌单/排行榜/歌手/已下载）、歌单广场三列卡混排、
+ * 热歌榜卡片歌曲列表，底部悬浮播放条。
+ * 不用切换源——启用的点播音乐源混排展示、一起搜索，每张卡带来源徽标；
+ * 点右上「全部源·N」开音源管理弹层（点播源多选启停 + 洛雪导入/管理），改后刷新混排与计数。
+ * 点歌单/分类直达播放页（现有行为保留）；收藏/最近在歌单广场右上，已下载长按多选删除。
+ * 数据走 main 逻辑层 MusicUnified.loadHome（items/categories/hotTracks，
+ * 回调主线程、Token 切页取消、单源失败不拖垮整体，成人过滤在逻辑层内不绕过）。
  */
 public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Host {
 
@@ -64,16 +67,19 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     private MusicPlaylistAdapter playlistAdapter;
     private MusicTrackAdapter trackAdapter;
     private MusicDownloadAdapter downloadAdapter;
+    private MusicUnifiedTrackAdapter hotAdapter;
     private MusicMiniBar miniBar;
     private OnBackPressedCallback backCallback;
 
     private Mode mode = Mode.BROWSE;
+    /** 当前网格项（首页混排或某分类混排）。 */
     private final List<MusicUnified.Item> browseItems = new ArrayList<>();
-    private final List<com.google.android.material.button.MaterialButton> categoryButtons = new ArrayList<>();
-    private final List<com.google.android.material.button.MaterialButton> tabButtons = new ArrayList<>();
+    /** 首页混排缓存（每日推荐恢复用，分类浏览不覆盖）。 */
+    private List<MusicUnified.Item> homeItems = new ArrayList<>();
+    private List<MusicUnified.UnifiedTrack> hotTracks = new ArrayList<>();
     private List<MusicUnified.Category> categories = new ArrayList<>();
     private MusicUnified.Category selectedCategory;
-    /** 网格是否来自某分类（false=首页全部源推荐，推荐无分页）。 */
+    /** 网格是否来自某分类（false=每日推荐首页混排 + 热歌榜）。 */
     private boolean categoryBrowsing;
     private List<MusicTrack> tracks = new ArrayList<>();
 
@@ -86,7 +92,6 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     private int page = 1;
     private boolean hasMore;
     private List<MusicUnified.Item> pageBase = new ArrayList<>();
-    private int failedSourceCount;
     private String audioSiteKeys = "";
     private Runnable retryAction;
 
@@ -121,20 +126,23 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 refreshDownloadBar();
             }
         });
+        // 热歌榜点播：队列=整张热歌列表（适配器内 toPlayableTrack 带多源候选容灾），进播放页。
+        hotAdapter = new MusicUnifiedTrackAdapter(this::playAndOpen);
+        hotAdapter.setCompactBadges(true);
         miniBar = new MusicMiniBar(binding.mini);
-        buildCategories();
         refreshSourcePill();
-        refreshSectionSources();
         binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
         binding.recycler.setAdapter(playlistAdapter);
-        // 本地页签时返回键先回浏览网格，不退出音乐页。
+        binding.hotRecycler.setLayoutManager(new LinearLayoutManager(requireContext()));
+        binding.hotRecycler.setAdapter(hotAdapter);
+        // 本地页签时返回键先回每日推荐首页，不退出音乐页。
         backCallback = new OnBackPressedCallback(false) {
             @Override
             public void handleOnBackPressed() {
                 if (mode == Mode.DOWNLOADED && downloadAdapter.isSelecting()) {
                     downloadAdapter.setSelecting(false);
                 } else {
-                    showBrowse();
+                    showHome();
                 }
             }
         };
@@ -145,11 +153,17 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     @Override
     protected void initEvent() {
-        // 右上「全部源·N」不再切换源：点开洛雪导入/管理。
+        // 右上「全部源·N」：点开音源管理（点播源启停多选 + 洛雪导入/管理）。
         binding.source.setOnClickListener(view -> MusicLxSourceSheet.show(this));
-        binding.lxImport.setOnClickListener(view -> MusicLxSourceSheet.show(this));
-        binding.lxManage.setOnClickListener(view -> MusicLxSourceSheet.show(this));
-        binding.searchGo.setOnClickListener(view -> startSearch());
+        // 五入口：每日推荐=首页混排/热歌，歌单/排行榜/歌手=对应分类混排，已下载=本地列表。
+        binding.entryDaily.setOnClickListener(view -> showHome());
+        binding.entryPlaylist.setOnClickListener(view -> openCategoryEntry("歌单"));
+        binding.entryChart.setOnClickListener(view -> openCategoryEntry("榜"));
+        binding.entryArtist.setOnClickListener(view -> openCategoryEntry("歌手"));
+        binding.entryDownloaded.setOnClickListener(view -> showDownloaded());
+        binding.favoritesLink.setOnClickListener(view -> showFavorites());
+        binding.recentLink.setOnClickListener(view -> showRecent());
+        // 白色搜索框无搜索按钮：键盘搜索键进统一搜索页（空关键词也进页再输入）。
         binding.searchInput.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                 startSearch();
@@ -167,17 +181,16 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         binding.downloadSelectAll.setOnClickListener(view -> downloadAdapter.selectAll());
         binding.downloadCancel.setOnClickListener(view -> downloadAdapter.setSelecting(false));
         binding.downloadDelete.setOnClickListener(view -> confirmDeleteDownloads());
-        binding.recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override
-            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-                if (dy <= 0 || mode != Mode.BROWSE || !categoryBrowsing
-                        || loading || loadingMore || !hasMore) return;
-                RecyclerView.LayoutManager manager = recyclerView.getLayoutManager();
-                if (!(manager instanceof GridLayoutManager grid)) return;
-                if (grid.findLastVisibleItemPosition() >= browseItems.size() - 6) {
-                    page++;
-                    loadCategoryPage(true);
-                }
+        // 分类网格在整页滚动容器内，靠外层滚动到底触发分页。
+        binding.scroll.setOnScrollChangeListener((view, scrollX, scrollY, oldX, oldY) -> {
+            if (scrollY <= oldY || mode != Mode.BROWSE || !categoryBrowsing
+                    || loading || loadingMore || !hasMore) return;
+            View child = binding.scroll.getChildAt(0);
+            if (child == null) return;
+            int threshold = (int) (600 * getResources().getDisplayMetrics().density);
+            if (scrollY + binding.scroll.getHeight() >= child.getHeight() - threshold) {
+                page++;
+                loadCategoryPage(true);
             }
         });
     }
@@ -187,8 +200,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         super.onResume();
         if (binding == null) return;
         refreshSourcePill();
-        refreshSectionSources();
-        // 配置可能刚导入/切换：真音乐站集合变了或还没加载过就刷新混排首页。
+        // 配置可能刚导入/切换，或在搜索页改过音源：启用的点播源集合变了就刷新混排首页。
         boolean sitesChanged = !audioSiteKeys.equals(currentAudioSiteKeys());
         if (sitesChanged || (!homeLoaded && !loading)) {
             if (mode == Mode.BROWSE) {
@@ -224,7 +236,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         super.onDestroyView();
     }
 
-    // ---------- 洛雪入口（MusicLxSourceSheet.Host） ----------
+    // ---------- 音源管理入口（MusicLxSourceSheet.Host） ----------
 
     @Override
     public Context context() {
@@ -239,42 +251,37 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     @Override
     public void onSourcesChanged() {
-        // 导入/启停/删除后刷新全部源计数与来源清单；统一搜索下次搜索即并入洛雪。
+        // 点播源启停/洛雪导入启停删除后：刷新全部源计数与首页混排。
         refreshSourcePill();
-        refreshSectionSources();
+        if (binding == null) return;
+        if (mode == Mode.BROWSE) {
+            categoryBrowsing = false;
+            selectedCategory = null;
+            loadHome();
+        } else {
+            homeLoaded = false;
+        }
     }
 
     // ---------- 全部源标识 ----------
 
+    /** 启用的点播源 key 集合串，用于检测音源变化后刷新。 */
     private String currentAudioSiteKeys() {
         StringBuilder builder = new StringBuilder();
-        for (Site site : MusicT4.audioSites()) builder.append(site.getKey()).append(',');
+        for (Site site : MusicT4.allMusicSites()) {
+            if (MusicT4.isSiteEnabled(site)) builder.append(site.getKey()).append(',');
+        }
         return builder.toString();
     }
 
-    /** 顶部「全部源 · N」：N=真音乐站数 + 洛雪（有启用源算 1）。 */
+    /** 顶部「全部源 · N」：N=已启用点播源数 + 洛雪（有启用源算 1）。 */
     private void refreshSourcePill() {
         if (binding == null) return;
-        int count = MusicLxSourceSheet.allSourceCount(MusicT4.audioSites().size());
+        int count = MusicLxSourceSheet.allSourceCount(MusicLxSourceSheet.enabledSiteCount());
         binding.source.setText("全部源 · " + count);
     }
 
-    private void refreshSectionSources() {
-        if (binding == null) return;
-        List<String> labels = new ArrayList<>();
-        for (Site site : MusicT4.audioSites()) {
-            String label = MusicT4.shortName(site);
-            if (!TextUtils.isEmpty(label) && !labels.contains(label)) labels.add(label);
-        }
-        if (MusicSourceManager.hasEnabledSources()) labels.add("洛雪");
-        else if (MusicSourceManager.hasSources()) labels.add("洛雪（已停用）");
-        else labels.add("洛雪（未导入）");
-        String text = TextUtils.join(" · ", labels);
-        if (failedSourceCount > 0) text += " · " + failedSourceCount + " 源加载失败";
-        binding.sectionSources.setText(text);
-    }
-
-    // ---------- 首页混排 ----------
+    // ---------- 首页混排（每日推荐 + 歌单广场 + 热歌榜） ----------
 
     private void loadHome() {
         if (homeToken != null) homeToken.cancel();
@@ -287,23 +294,26 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             public void onUpdate(MusicUnified.Home snapshot) {
                 if (binding == null) return;
                 if (!snapshot.categories.isEmpty() || !snapshot.items.isEmpty()) homeLoaded = true;
-                failedSourceCount = snapshot.failedSources.size();
                 refreshSourcePill();
-                refreshSectionSources();
                 updateCategories(snapshot.categories);
+                homeItems = new ArrayList<>(snapshot.items);
+                hotTracks = snapshot.hotTracks == null
+                        ? new ArrayList<>() : new ArrayList<>(snapshot.hotTracks);
                 if (mode == Mode.BROWSE && !categoryBrowsing) {
                     browseItems.clear();
-                    browseItems.addAll(snapshot.items);
-                    binding.sectionTitle.setText("全部源推荐");
+                    browseItems.addAll(homeItems);
+                    binding.sectionTitle.setText("歌单广场");
                     refreshPlaylistAdapter();
-                    if (!browseItems.isEmpty()) setStatus("");
+                    refreshHot();
+                    if (!browseItems.isEmpty() || !hotTracks.isEmpty()) setStatus("");
                 }
                 if (snapshot.complete) {
                     loading = false;
-                    if (mode == Mode.BROWSE && !categoryBrowsing && browseItems.isEmpty()) {
+                    if (mode == Mode.BROWSE && !categoryBrowsing
+                            && browseItems.isEmpty() && hotTracks.isEmpty()) {
                         homeLoaded = false;
                         setRetryStatus(snapshot.categories.isEmpty()
-                                ? "暂无可用音乐源，请检查订阅配置，或导入洛雪源后搜索"
+                                ? "暂无可用音乐源，请点右上「全部源」启用点播源或导入洛雪源"
                                 : "全部源暂无内容");
                     }
                 }
@@ -315,67 +325,81 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 loading = false;
                 homeLoaded = false;
                 refreshSourcePill();
-                if (mode == Mode.BROWSE) setRetryStatus(message + "（仍可搜索或导入洛雪源）");
+                if (mode == Mode.BROWSE) setRetryStatus(message + "（仍可搜索，或点「全部源」管理音源）");
             }
         });
     }
 
-    /** 分类标签只在集合变化时重建，避免陆续回调时闪烁/丢选中。 */
+    /** 分类集合只存最新快照（五入口按名匹配），选中分类按 id 对齐到新对象。 */
     private void updateCategories(List<MusicUnified.Category> latest) {
         if (latest == null || latest.isEmpty()) return;
-        boolean same = latest.size() == categories.size();
-        if (same) {
-            for (int i = 0; i < latest.size(); i++) {
-                if (!latest.get(i).id.equals(categories.get(i).id)) same = false;
-            }
-        }
         categories = new ArrayList<>(latest);
-        // 选中分类换成最新快照对象（站点映射更全），按 id 对齐。
         if (selectedCategory != null) {
             for (MusicUnified.Category category : categories) {
                 if (category.id.equals(selectedCategory.id)) selectedCategory = category;
             }
-        } else if (!categoryBrowsing) {
-            // 默认选中第一个分类标签（歌单），网格仍是全部源推荐（效果图）。
-            selectedCategory = categories.get(0);
         }
-        if (!same) buildCategories();
-        else updateCategoryStyles();
     }
 
-    private void buildCategories() {
-        if (binding == null) return;
-        binding.categories.removeAllViews();
-        categoryButtons.clear();
-        tabButtons.clear();
-        for (int i = 0; i < categories.size(); i++) {
-            int index = i;
-            com.google.android.material.button.MaterialButton button = chip(categories.get(i).name);
-            button.setOnClickListener(view -> selectCategory(index));
-            categoryButtons.add(button);
-            binding.categories.addView(button);
+    private void refreshHot() {
+        hotAdapter.setItems(hotTracks);
+        updateChrome();
+    }
+
+    /** 每日推荐入口 / 返回首页：恢复首页混排网格 + 热歌榜。 */
+    private void showHome() {
+        mode = Mode.BROWSE;
+        categoryBrowsing = false;
+        selectedCategory = null;
+        binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
+        binding.recycler.setAdapter(playlistAdapter);
+        binding.sectionTitle.setText("歌单广场");
+        updateChrome();
+        binding.scroll.scrollTo(0, 0);
+        if (!homeItems.isEmpty() || !hotTracks.isEmpty()) {
+            browseItems.clear();
+            browseItems.addAll(homeItems);
+            refreshPlaylistAdapter();
+            refreshHot();
+            setStatus("");
+            if (!homeLoaded && !loading) loadHome();
+        } else {
+            loadHome();
         }
-        // 同一行接 收藏 / 最近 / 已下载（单行小药丸标签，顺序固定）。
-        buildTabs();
-        updateCategoryStyles();
+    }
+
+    // ---------- 五入口分类：歌单 / 排行榜 / 歌手 ----------
+
+    /** 按分类名关键词找对应统一分类（歌单/榜单/歌手），找不到时提示而不乱跳。 */
+    private void openCategoryEntry(String keyword) {
+        MusicUnified.Category target = null;
+        for (MusicUnified.Category category : categories) {
+            if (category.name != null && category.name.contains(keyword)) {
+                target = category;
+                break;
+            }
+        }
+        if (target == null) {
+            if (!homeLoaded && !loading) loadHome();
+            Notify.show(categories.isEmpty() ? "分类加载中，请稍候再试" : "全部源暂无该分类");
+            return;
+        }
+        selectCategory(target);
     }
 
     /** 点分类：混排网格刷新该分类，并直达播放页播该分类歌曲（现有行为保留）。 */
-    private void selectCategory(int index) {
-        if (index < 0 || index >= categories.size()) return;
-        MusicUnified.Category category = categories.get(index);
-        if (mode != Mode.BROWSE) {
-            mode = Mode.BROWSE;
-            binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
-            binding.recycler.setAdapter(playlistAdapter);
-        }
+    private void selectCategory(MusicUnified.Category category) {
+        mode = Mode.BROWSE;
         selectedCategory = category;
         categoryBrowsing = true;
         page = 1;
         hasMore = false;
-        updateChrome();
+        binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
+        binding.recycler.setAdapter(playlistAdapter);
         binding.sectionTitle.setText(category.name + " · 全部源");
-        retryAction = () -> selectCategory(index);
+        updateChrome();
+        binding.scroll.scrollTo(0, 0);
+        retryAction = () -> selectCategory(category);
         loadCategoryPage(false);
         if (tracksToken != null) tracksToken.cancel();
         tracksToken = MusicUnified.loadCategoryTracks(category, 30, new MusicUnified.TracksCallback() {
@@ -422,8 +446,6 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 browseItems.clear();
                 browseItems.addAll(merged);
                 hasMore = snapshot.hasMore;
-                failedSourceCount = snapshot.failedSources.size();
-                refreshSectionSources();
                 refreshPlaylistAdapter();
                 if (!browseItems.isEmpty()) setStatus("");
                 if (snapshot.complete) {
@@ -446,14 +468,6 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 }
             }
         });
-    }
-
-    private void updateCategoryStyles() {
-        for (int i = 0; i < categoryButtons.size() && i < categories.size(); i++) {
-            boolean selected = mode == Mode.BROWSE && selectedCategory != null
-                    && categories.get(i).id.equals(selectedCategory.id);
-            styleChip(categoryButtons.get(i), selected);
-        }
     }
 
     private void refreshPlaylistAdapter() {
@@ -491,7 +505,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         });
     }
 
-    /** 统一搜索页：搜全部源（真音乐站 + 洛雪平台），结果合并展示。 */
+    /** 统一搜索页：搜全部源（点播源 + 洛雪平台），结果合并展示。 */
     private void startSearch() {
         String keyword = binding.searchInput.getText().toString().trim();
         Intent intent = new Intent(requireContext(), MusicSearchActivity.class);
@@ -501,49 +515,23 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     // ---------- 本地页签：收藏 / 最近 / 已下载 ----------
 
-    private void buildTabs() {
-        for (com.google.android.material.button.MaterialButton old : tabButtons) {
-            binding.categories.removeView(old);
-        }
-        tabButtons.clear();
-        int[] labels = {R.string.music_favorites, R.string.music_recent, R.string.music_downloaded};
-        Mode[] modes = {Mode.FAVORITES, Mode.RECENT, Mode.DOWNLOADED};
-        for (int i = 0; i < modes.length; i++) {
-            Mode target = modes[i];
-            com.google.android.material.button.MaterialButton button = chip(getString(labels[i]));
-            button.setOnClickListener(view -> {
-                if (mode == target) showBrowse();
-                else if (target == Mode.FAVORITES) showFavorites();
-                else if (target == Mode.RECENT) showRecent();
-                else showDownloaded();
-            });
-            tabButtons.add(button);
-            binding.categories.addView(button);
-        }
-        updateTabs();
-    }
-
-    private void updateTabs() {
-        Mode[] modes = {Mode.FAVORITES, Mode.RECENT, Mode.DOWNLOADED};
-        for (int i = 0; i < tabButtons.size() && i < modes.length; i++) {
-            styleChip(tabButtons.get(i), modes[i] == mode);
-        }
-    }
-
     private void showFavorites() {
         cancelTokens();
         mode = Mode.FAVORITES;
+        binding.sectionTitle.setText(R.string.music_favorites);
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.recycler.setAdapter(trackAdapter);
         List<MusicTrack> list = MusicFavorites.all();
         trackAdapter.setItems(list);
         setStatus(list.isEmpty() ? getString(R.string.music_favorites_empty) : "");
+        binding.scroll.scrollTo(0, 0);
     }
 
     private void showRecent() {
         cancelTokens();
         mode = Mode.RECENT;
+        binding.sectionTitle.setText(R.string.music_recent);
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.recycler.setAdapter(trackAdapter);
@@ -551,15 +539,18 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         trackAdapter.setItems(list);
         binding.clearRecent.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
         setStatus(list.isEmpty() ? getString(R.string.music_recent_empty) : "");
+        binding.scroll.scrollTo(0, 0);
     }
 
     /** 已下载页：本地文件列表，点击跳播放页离线播放（队列为已下载列表），长按多选批量删除。 */
     private void showDownloaded() {
         cancelTokens();
         mode = Mode.DOWNLOADED;
+        binding.sectionTitle.setText(R.string.music_downloaded);
         updateChrome();
         binding.recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.recycler.setAdapter(downloadAdapter);
+        binding.scroll.scrollTo(0, 0);
         Task.execute(() -> {
             List<MusicTrack> list = MusicDownloads.all();
             App.post(() -> {
@@ -604,40 +595,57 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     // ---------- 通用 ----------
 
-    private void showBrowse() {
-        mode = Mode.BROWSE;
-        updateChrome();
-        binding.recycler.setLayoutManager(new GridLayoutManager(requireContext(), 3));
-        binding.recycler.setAdapter(playlistAdapter);
-        if (!categoryBrowsing) binding.sectionTitle.setText("全部源推荐");
-        if (!browseItems.isEmpty() && homeLoaded) {
-            refreshPlaylistAdapter();
-            setStatus("");
-        } else {
-            categoryBrowsing = false;
-            binding.sectionTitle.setText("全部源推荐");
-            loadHome();
-        }
-    }
-
-    /** 按当前模式切换各区块显隐与返回键拦截。 */
+    /** 按当前模式切换各区块显隐、入口选中色与返回键拦截。 */
     private void updateChrome() {
         if (binding == null) return;
         boolean browse = mode == Mode.BROWSE;
-        binding.searchRow.setVisibility(browse ? View.VISIBLE : View.GONE);
-        binding.sectionHeader.setVisibility(browse ? View.VISIBLE : View.GONE);
-        binding.lxRow.setVisibility(browse ? View.VISIBLE : View.GONE);
-        binding.categoryScroll.setVisibility(View.VISIBLE);
-        binding.detailHeader.setVisibility(View.GONE);
-        binding.flagScroll.setVisibility(View.GONE);
+        boolean home = browse && !categoryBrowsing;
+        // 热歌榜只在每日推荐首页展示且有数据时出现。
+        int hotVisibility = home && !hotTracks.isEmpty() ? View.VISIBLE : View.GONE;
+        binding.hotTitle.setVisibility(hotVisibility);
+        binding.hotRecycler.setVisibility(hotVisibility);
+        binding.favRecent.setVisibility(browse ? View.VISIBLE : View.GONE);
+        // 网格卡自带 6dp 边距需 10dp 容器内边距对齐 16dp；单列卡自带 16dp 边距。
+        int sidePadding = browse ? dp(10) : 0;
+        binding.recycler.setPadding(sidePadding, 0, sidePadding, 0);
         if (mode != Mode.RECENT) binding.clearRecent.setVisibility(View.GONE);
         if (mode != Mode.DOWNLOADED) {
             binding.downloadBar.setVisibility(View.GONE);
             if (downloadAdapter != null && downloadAdapter.isSelecting()) downloadAdapter.setSelecting(false);
         }
-        if (backCallback != null) backCallback.setEnabled(!browse);
-        updateTabs();
-        updateCategoryStyles();
+        if (backCallback != null) backCallback.setEnabled(!browse || categoryBrowsing);
+        updateEntryStyles();
+    }
+
+    /** 入口选中态：当前入口标签主题 colorPrimary，其余 colorOnSurface（每日推荐/分类/已下载）。 */
+    private void updateEntryStyles() {
+        String categoryName = categoryBrowsing && selectedCategory != null
+                && selectedCategory.name != null ? selectedCategory.name : "";
+        styleEntry(binding.entryDailyLabel, mode == Mode.BROWSE && !categoryBrowsing);
+        styleEntry(binding.entryPlaylistLabel, categoryName.contains("歌单"));
+        styleEntry(binding.entryChartLabel, categoryName.contains("榜"));
+        styleEntry(binding.entryArtistLabel, categoryName.contains("歌手"));
+        styleEntry(binding.entryDownloadedLabel, mode == Mode.DOWNLOADED);
+    }
+
+    private void styleEntry(com.google.android.material.textview.MaterialTextView label, boolean selected) {
+        label.setTextColor(themeColor(label.getContext(), selected
+                ? com.google.android.material.R.attr.colorPrimary
+                : com.google.android.material.R.attr.colorOnSurface));
+    }
+
+
+    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
+    private static int themeColor(android.content.Context context, int attr) {
+        android.content.res.TypedArray array = context.getTheme()
+                .obtainStyledAttributes(new int[]{attr});
+        int color = array.getColor(0, android.graphics.Color.BLACK);
+        array.recycle();
+        return color;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     private void cancelTokens() {
@@ -653,39 +661,13 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         playAndOpen(list, 0);
     }
 
-    /** 以 list 为队列从 position 首开始播并打开播放页（已下载点播定位到点击的那首）。 */
+    /** 以 list 为队列从 position 首开始播并打开播放页（热歌/已下载定位到点击的那首）。 */
     private void playAndOpen(List<MusicTrack> list, int position) {
         if (list == null || list.isEmpty() || binding == null) return;
         if (position < 0 || position >= list.size()) return;
         tracks = list;
         MusicPlayer.play(list, position);
         startActivity(new Intent(requireContext(), MusicPlayerActivity.class));
-    }
-
-    private com.google.android.material.button.MaterialButton chip(String text) {
-        float density = getResources().getDisplayMetrics().density;
-        com.google.android.material.button.MaterialButton button =
-                new com.google.android.material.button.MaterialButton(requireContext());
-        button.setText(text);
-        button.setAllCaps(false);
-        button.setMinHeight(0);
-        button.setMinWidth(0);
-        button.setTextSize(14);
-        button.setCornerRadius((int) (19 * density));
-        button.setPadding((int) (15 * density), 0, (int) (15 * density), 0);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (38 * density));
-        params.setMarginEnd((int) (8 * density));
-        button.setLayoutParams(params);
-        styleChip(button, false);
-        return button;
-    }
-
-    private void styleChip(com.google.android.material.button.MaterialButton button, boolean selected) {
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xFF2D145E : 0xFF7B6AD6));
-        button.setTextColor(selected ? 0xFFFFFFFF : 0xFFEDE9FF);
-        button.setStrokeColor(android.content.res.ColorStateList.valueOf(0xFF8B7BE0));
-        button.setStrokeWidth(selected ? 0 : 1);
     }
 
     private void setRetryStatus(String text) {

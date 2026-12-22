@@ -24,7 +24,7 @@
             android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:text="@string/setting_custom_csp"
-            android:textColor="@color/black"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -81,7 +81,7 @@
                 android:layout_marginEnd="8dp"
                 android:singleLine="true"
                 android:text="@string/setting_custom_csp_insert_short"
-                android:textColor="@color/black"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="15sp" />
 
             <com.google.android.material.textview.MaterialTextView
@@ -106,7 +106,7 @@
                 android:layout_marginEnd="2dp"
                 android:gravity="center"
                 android:text="1"
-                android:textColor="@color/black"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -230,11 +230,11 @@
                 android:layout_width="match_parent"
                 android:layout_height="420dp"
                 android:visibility="gone"
-                app:boxBackgroundColor="@color/white"
+                app:boxBackgroundColor="?attr/colorSurfaceVariant"
                 app:boxCollapsedPaddingTop="0dp"
                 app:boxStrokeColor="@color/dialog_outlined_button_stroke"
                 app:hintEnabled="false"
-                app:hintTextColor="#5F6368">
+                app:hintTextColor="?attr/colorOnSurfaceVariant">
 
                 <com.fongmi.android.tv.ui.custom.SafeScrollEditText
                     android:id="@+id/jsonText"
@@ -251,8 +251,8 @@
                     android:scrollbars="none"
                     android:selectAllOnFocus="false"
                     android:singleLine="false"
-                    android:textColor="@color/black"
-                    android:textColorHint="#666666" />
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant" />
 
             </com.google.android.material.textfield.TextInputLayout>
 

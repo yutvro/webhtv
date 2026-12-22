@@ -202,13 +202,13 @@ public class BlacklistMultiSelect {
             return;
         }
         banner = new TextView(activity);
-        banner.setTextColor(Color.WHITE);
+        banner.setTextColor(ResUtil.colorOnPrimary(activity));
         banner.setTextSize(16);
         banner.setGravity(Gravity.CENTER);
         banner.setFocusable(false);
         banner.setPadding(ResUtil.dp2px(20), ResUtil.dp2px(8), ResUtil.dp2px(20), ResUtil.dp2px(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xE64A3A8A);
+        bg.setColor(ResUtil.colorPrimary(activity));
         bg.setCornerRadius(ResUtil.dp2px(20));
         banner.setBackground(bg);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(

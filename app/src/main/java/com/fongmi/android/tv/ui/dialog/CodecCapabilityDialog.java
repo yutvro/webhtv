@@ -74,7 +74,7 @@ public final class CodecCapabilityDialog {
 
         MaterialTextView note = new MaterialTextView(activity);
         note.setText("芯片 " + chipText());
-        note.setTextColor(Color.parseColor("#5F6368"));
+        note.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         note.setTextSize(12);
         note.setLineSpacing(0, 1.12f);
         LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -86,8 +86,8 @@ public final class CodecCapabilityDialog {
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setHint(R.string.codec_capability_search);
         search.setTextSize(14);
-        search.setTextColor(Color.parseColor("#202124"));
-        search.setHintTextColor(Color.parseColor("#7A7F85"));
+        search.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        search.setHintTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         search.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
         search.setBackground(searchBackground());
         search.addTextChangedListener(new TextWatcher() {
@@ -196,17 +196,17 @@ public final class CodecCapabilityDialog {
 
     private GradientDrawable searchBackground() {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor("#F8F9FA"));
+        drawable.setColor(ResUtil.colorSurfaceVariant(requireContext()));
         drawable.setCornerRadius(ResUtil.dp2px(6));
-        drawable.setStroke(ResUtil.dp2px(1), Color.parseColor("#DADCE0"));
+        drawable.setStroke(ResUtil.dp2px(1), ResUtil.colorOutlineVariant(requireContext()));
         return drawable;
     }
 
     private GradientDrawable reportBackground() {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor("#F8F9FA"));
+        drawable.setColor(ResUtil.colorSurfaceVariant(requireContext()));
         drawable.setCornerRadius(ResUtil.dp2px(6));
-        drawable.setStroke(ResUtil.dp2px(1), Color.parseColor("#E0E3E7"));
+        drawable.setStroke(ResUtil.dp2px(1), ResUtil.colorOutlineVariant(requireContext()));
         return drawable;
     }
 
@@ -268,7 +268,7 @@ public final class CodecCapabilityDialog {
     private void addHeader(String text) {
         MaterialTextView header = new MaterialTextView(activity);
         header.setText(text);
-        header.setTextColor(Color.parseColor("#5F6368"));
+        header.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         header.setTextSize(13);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setSingleLine(true);
@@ -323,9 +323,9 @@ public final class CodecCapabilityDialog {
     }
 
     private void styleItem(MaterialButton item, boolean selected, boolean related, boolean risk, boolean focused) {
-        int textColor = risk ? Color.parseColor("#A50E0E") : selected ? Color.parseColor("#174EA6") : related ? Color.parseColor("#137333") : Color.parseColor("#202124");
-        int bgColor = risk ? Color.parseColor("#FCE8E6") : selected ? Color.parseColor("#D2E3FC") : related ? Color.parseColor("#E6F4EA") : focused ? Color.parseColor("#F8F9FA") : Color.WHITE;
-        int strokeColor = focused ? Color.parseColor("#202124") : risk ? Color.parseColor("#D93025") : selected ? Color.parseColor("#1A73E8") : related ? Color.parseColor("#34A853") : Color.parseColor("#DADCE0");
+        int textColor = risk ? Color.parseColor("#A50E0E") : selected ? ResUtil.colorPrimary(requireContext()) : related ? Color.parseColor("#137333") : ResUtil.colorOnSurface(requireContext());
+        int bgColor = risk ? Color.parseColor("#FCE8E6") : selected ? ResUtil.colorPrimaryContainer(requireContext()) : related ? Color.parseColor("#E6F4EA") : focused ? ResUtil.colorSurfaceVariant(requireContext()) : ResUtil.colorSurface(requireContext());
+        int strokeColor = focused ? ResUtil.colorOnSurface(requireContext()) : risk ? Color.parseColor("#D93025") : selected ? ResUtil.colorPrimary(requireContext()) : related ? Color.parseColor("#34A853") : ResUtil.colorOutlineVariant(requireContext());
         item.setTextColor(ColorStateList.valueOf(textColor));
         item.setBackgroundTintList(ColorStateList.valueOf(bgColor));
         item.setStrokeColor(ColorStateList.valueOf(strokeColor));

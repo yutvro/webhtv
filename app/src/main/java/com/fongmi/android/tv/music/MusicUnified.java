@@ -12,6 +12,9 @@ import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
+import com.fongmi.android.tv.music.bean.MusicAlbum;
+import com.fongmi.android.tv.music.bean.MusicArtist;
+import com.fongmi.android.tv.music.bean.MusicChart;
 import com.fongmi.android.tv.music.bean.MusicPlaylist;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.setting.AdultFilter;
@@ -34,11 +37,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 音乐统一逻辑层（手机 + TV 共用，UI 只负责展示与颜色）：
- * 首页不用切换数据源——各真音乐 T4 站（小酷/易听/酷听等，见 {@link MusicT4#audioSites()}）
- * 的分类与歌单并行拉取、混排展示，每项带来源徽标（sourceLabel）；
- * 统一搜索并行搜全部 T4 站 + 洛雪五平台元数据，同名同歌手合并去重、保留多源候选与音质信息；
- * 点歌播放解析按音质排序逐个候选容灾（T4 站内先试高音质线路，失败换源；
- * 洛雪候选内部再走 {@link LxHost} 多音源容灾）。
+ * 首页不用切换数据源——全部已启用音乐站（配置源+脚本源汇入后多选启用，
+ * 见 {@link MusicT4#audioSites()}，含手动启用的 KTV/电台/舞曲/戏曲等）
+ * 与洛雪五平台（仅有已启用洛雪源时）的分类、歌单/榜单并行拉取、混排展示，
+ * 每项带来源徽标（sourceLabel），并汇总热歌榜歌曲（{@link Home#hotTracks}）；
+ * 只有洛雪、没有 T4 站时首页/分类/热歌榜照常工作，不报无源。
+ * 统一搜索只搜已启用 T4 站 + 洛雪五平台元数据，同名同歌手合并去重、
+ * 保留多源候选与音质信息；点歌播放解析按音质排序逐个候选容灾
+ * （T4 站内先试高音质线路，失败换源；洛雪候选内部再走 {@link LxHost} 多音源容灾）。
  *
  * <p>线程约定：所有异步方法的回调都在主线程（App.post 投递），callback 不可为 null；
  * *Sync 方法必须在后台线程调用。
@@ -48,7 +54,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 全部源结束时再回调一次 complete=true 的 onUpdate。
  *
  * <p>成人过滤不绕过：T4 数据全部经 SiteApi（内部 AdultFilter + 黑名单，音乐口径不变），
- * 洛雪平台歌曲与 T4 歌曲名再按 AdultFilter 明确成人词口径复查一遍。
+ * 洛雪平台歌单/榜单/歌手与歌曲、T4 歌曲名再按 AdultFilter 明确成人词口径复查一遍，
+ * 热歌榜同样过滤。
  */
 public final class MusicUnified {
 
@@ -56,6 +63,20 @@ public final class MusicUnified {
     private static final int MAX_SEARCH_TRACKS_PER_SITE = 60;
     private static final int MAX_SEARCH_TRACKS_PER_PLATFORM = 30;
     private static final int MAX_CANDIDATES_PER_TRACK = 12;
+    /** 首页每平台带入混排的歌单/榜单上限（分类页再拉全量），防五平台整段霸屏。 */
+    private static final int MAX_HOME_PLAYLISTS_PER_PLATFORM = 15;
+    private static final int MAX_HOME_CHARTS_PER_PLATFORM = 5;
+    /** 热歌榜：单源最多取的歌曲数与合并后总上限。 */
+    private static final int MAX_HOT_TRACKS_PER_SOURCE = 20;
+    private static final int MAX_HOT_TRACKS = 50;
+    /** 洛雪伪站点 key 前缀：lx:wy / lx:tx / lx:kw / lx:kg / lx:mg。 */
+    private static final String LX_SITE_PREFIX = "lx:";
+    /** Item.kind 取值：T4 歌单与洛雪四类。 */
+    public static final String KIND_T4 = "t4";
+    public static final String KIND_PLAYLIST = "playlist";
+    public static final String KIND_CHART = "chart";
+    public static final String KIND_ARTIST = "artist";
+    public static final String KIND_ALBUM = "album";
 
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(8, runnable -> {
         Thread thread = new Thread(runnable, "music-unified");
@@ -130,30 +151,71 @@ public final class MusicUnified {
         }
     }
 
+    /**
+     * 统一分类在单个来源上的映射：T4 站为真实 siteKey+typeId；
+     * 洛雪为伪站点（siteKey="lx:"+platformId，typeId=kind，
+     * 如歌单=playlist、榜单=chart、歌手=artist、新碟=album）。
+     */
     public static final class SiteCategory {
         public final String siteKey;
         public final String sourceLabel;
         public final String typeId;
         public final String typeName;
+        /** 洛雪平台 id（wy/tx/kw/kg/mg）；T4 站为空。 */
+        public final String platformId;
+        /** {@link #KIND_T4} 或洛雪 kind（playlist/chart/artist/album）。 */
+        public final String kind;
 
         SiteCategory(String siteKey, String sourceLabel, String typeId, String typeName) {
+            this(siteKey, sourceLabel, typeId, typeName, "", KIND_T4);
+        }
+
+        SiteCategory(String siteKey, String sourceLabel, String typeId, String typeName,
+                     String platformId, String kind) {
             this.siteKey = siteKey;
             this.sourceLabel = sourceLabel;
             this.typeId = typeId;
             this.typeName = typeName;
+            this.platformId = platformId == null ? "" : platformId;
+            this.kind = TextUtils.isEmpty(kind) ? KIND_T4 : kind;
+        }
+
+        public boolean isLx() {
+            return !platformId.isEmpty();
         }
     }
 
-    /** 混排歌单/榜单项：带来源徽标，点开用 {@link #loadTracks(Item, TracksCallback)}。 */
+    /**
+     * 混排歌单/榜单/歌手/新碟项：带来源徽标，点开用 {@link #loadTracks(Item, TracksCallback)}。
+     * T4 项 vod 为站点原始 Vod；洛雪项 vod 为合成 Vod（id=平台歌单/榜单/歌手/专辑 id，
+     * name/pic 已填），platformId/kind 标明平台与类型，description 供 remarks() 展示。
+     */
     public static final class Item {
         public final Vod vod;
         public final String siteKey;
         public final String sourceLabel;
+        /** 洛雪平台 id（wy/tx/kw/kg/mg）；T4 项为空。 */
+        public final String platformId;
+        /** {@link #KIND_T4} 或洛雪 kind（playlist/chart/artist/album）。 */
+        public final String kind;
+        /** 洛雪项简介/曲数等展示文案；T4 项为空，remarks() 回退 vod remarks。 */
+        public final String description;
 
         Item(Vod vod, String siteKey, String sourceLabel) {
+            this(vod, siteKey, sourceLabel, "", KIND_T4, "");
+        }
+
+        Item(Vod vod, String siteKey, String sourceLabel, String platformId, String kind, String description) {
             this.vod = vod;
             this.siteKey = siteKey;
             this.sourceLabel = sourceLabel;
+            this.platformId = platformId == null ? "" : platformId;
+            this.kind = TextUtils.isEmpty(kind) ? KIND_T4 : kind;
+            this.description = description == null ? "" : description;
+        }
+
+        public boolean isLx() {
+            return !platformId.isEmpty();
         }
 
         public String id() {
@@ -169,6 +231,7 @@ public final class MusicUnified {
         }
 
         public String remarks() {
+            if (!description.isEmpty()) return description;
             return vod == null ? "" : vod.getRemarks();
         }
 
@@ -185,7 +248,14 @@ public final class MusicUnified {
 
     public static final class Home {
         public final List<Category> categories;
+        /** 歌单广场混排项（已启用 T4 站首页歌单 + 洛雪歌单/榜单，带来源徽标）。 */
         public final List<Item> items;
+        /**
+         * 热歌榜歌曲：T4 从首页榜单/歌单详情取、洛雪从榜单取，
+         * 同名同歌手合并去重（多源候选保留），带来源徽标与音质提示，
+         * 已成人过滤；toPlayableTrack() 可直接进播放队列。无数据时为空表。
+         */
+        public final List<UnifiedTrack> hotTracks;
         public final List<String> failedSources;
         public final int doneSources;
         public final int totalSources;
@@ -193,8 +263,14 @@ public final class MusicUnified {
 
         Home(List<Category> categories, List<Item> items, List<String> failedSources,
              int doneSources, int totalSources, boolean complete) {
+            this(categories, items, new ArrayList<>(), failedSources, doneSources, totalSources, complete);
+        }
+
+        Home(List<Category> categories, List<Item> items, List<UnifiedTrack> hotTracks,
+             List<String> failedSources, int doneSources, int totalSources, boolean complete) {
             this.categories = categories;
             this.items = items;
+            this.hotTracks = hotTracks == null ? new ArrayList<>() : hotTracks;
             this.failedSources = failedSources;
             this.doneSources = doneSources;
             this.totalSources = totalSources;
@@ -340,23 +416,30 @@ public final class MusicUnified {
     // ---------- 首页混排 ----------
 
     /**
-     * 并行拉全部真音乐 T4 站首页：分类按名合并（歌单/榜单/歌手/新碟优先序），
-     * 首页歌单按站轮转混排。陆续 onUpdate，单源失败只记 failedSources。
+     * 并行拉首页：全部已启用音乐站（配置源+脚本源汇入多选，含手动启用的非正规站）
+     * 的分类与首页歌单，加上洛雪五平台歌单/榜单（仅有已启用洛雪源时）；
+     * 分类按名合并（歌单/榜单/歌手/新碟优先序，洛雪以伪站点并入同一分类），
+     * 歌单广场按源轮转混排，热歌榜歌曲汇总到 {@link Home#hotTracks}。
+     * 只有洛雪、没有已启用 T4 站时照常返回歌单广场与热歌榜，不报无源；
+     * 两边都没有才 onError。陆续 onUpdate，单源失败只记 failedSources。
      */
     public static Token loadHome(HomeCallback callback) {
         Token token = new Token();
         List<Site> sites = MusicT4.audioSites();
-        if (sites.isEmpty()) {
-            postError(token, () -> callback.onError("暂无可用音乐源，请检查订阅配置"));
+        boolean lxEnabled = MusicSourceManager.hasEnabledSources();
+        List<MusicPlatforms.Platform> platforms = lxEnabled ? MusicPlatforms.all() : new ArrayList<>();
+        if (sites.isEmpty() && platforms.isEmpty()) {
+            postError(token, () -> callback.onError("暂无可用音乐源，请在设置中启用音乐站或导入洛雪音源"));
             return token;
         }
-        HomeState state = new HomeState(sites.size());
+        HomeState state = new HomeState(sites, platforms);
         for (int i = 0; i < sites.size(); i++) {
             int index = i;
             Site site = sites.get(i);
             EXECUTOR.execute(() -> {
                 List<Class> types = new ArrayList<>();
                 List<Item> items = new ArrayList<>();
+                List<Candidate> hot = new ArrayList<>();
                 String failure = null;
                 try {
                     Result result = siteCall(site.getKey(), () -> SiteApi.homeContent(site));
@@ -364,6 +447,7 @@ public final class MusicUnified {
                         if (result.getTypes() != null) types.addAll(result.getTypes());
                         items.addAll(toItems(site, result.getList()));
                     }
+                    hot.addAll(hotFromT4(site, items));
                 } catch (Exception e) {
                     failure = MusicT4.shortName(site) + "：" + messageOf(e);
                 }
@@ -371,9 +455,36 @@ public final class MusicUnified {
                 synchronized (state) {
                     state.types.set(index, types);
                     state.items.set(index, items);
+                    state.hot.set(index, hot);
                     if (failure != null) state.failures.add(failure);
                     state.done++;
-                    snapshot = state.snapshot(sites);
+                    snapshot = state.snapshot();
+                }
+                post(token, () -> callback.onUpdate(snapshot));
+            });
+        }
+        for (int i = 0; i < platforms.size(); i++) {
+            int index = sites.size() + i;
+            MusicPlatforms.Platform platform = platforms.get(i);
+            EXECUTOR.execute(() -> {
+                List<Item> items = new ArrayList<>();
+                List<Candidate> hot = new ArrayList<>();
+                String failure = null;
+                try {
+                    LxHome lx = loadLxHome(platform);
+                    items.addAll(lx.items);
+                    hot.addAll(lx.hot);
+                    failure = lx.failure;
+                } catch (Exception e) {
+                    failure = platform.name + "：" + messageOf(e);
+                }
+                Home snapshot;
+                synchronized (state) {
+                    state.items.set(index, items);
+                    state.hot.set(index, hot);
+                    if (failure != null) state.failures.add(failure);
+                    state.done++;
+                    snapshot = state.snapshot();
                 }
                 post(token, () -> callback.onUpdate(snapshot));
             });
@@ -381,38 +492,187 @@ public final class MusicUnified {
         return token;
     }
 
+    /** 单个洛雪平台的首页数据：歌单+榜单混排项与热歌榜候选。 */
+    private static final class LxHome {
+        final List<Item> items = new ArrayList<>();
+        final List<Candidate> hot = new ArrayList<>();
+        String failure;
+    }
+
+    /**
+     * 拉一个洛雪平台的歌单/榜单与热歌榜歌曲（后台线程）。
+     * 歌单、榜单各自容错：一边失败另一边照常；两边都失败才记 failure，
+     * 平台明确不支持（咪咕歌单/榜单）不算失败、不进 failedSources。
+     */
+    private static LxHome loadLxHome(MusicPlatforms.Platform platform) {
+        LxHome home = new LxHome();
+        List<Item> playlists = new ArrayList<>();
+        List<Item> charts = new ArrayList<>();
+        List<MusicChart> chartBeans = new ArrayList<>();
+        String playlistFailure = null;
+        String chartFailure = null;
+        try {
+            List<MusicPlaylist> beans = MusicPlatforms.api(platform.id).playlists();
+            if (beans != null) {
+                for (MusicPlaylist bean : beans) {
+                    if (bean == null) continue;
+                    if (playlists.size() >= MAX_HOME_PLAYLISTS_PER_PLATFORM) break;
+                    Item item = lxItem(platform, KIND_PLAYLIST, bean.id, bean.name, bean.cover,
+                            describe(bean.description, bean.trackCount));
+                    if (item != null) playlists.add(item);
+                }
+            }
+        } catch (Exception e) {
+            playlistFailure = messageOf(e);
+        }
+        try {
+            List<MusicChart> beans = MusicPlatforms.api(platform.id).charts();
+            if (beans != null) {
+                chartBeans.addAll(beans);
+                for (MusicChart bean : beans) {
+                    if (bean == null) continue;
+                    if (charts.size() >= MAX_HOME_CHARTS_PER_PLATFORM) break;
+                    Item item = lxItem(platform, KIND_CHART, bean.id, bean.name, bean.cover,
+                            describe(bean.description, bean.trackCount));
+                    if (item != null) charts.add(item);
+                }
+            }
+        } catch (Exception e) {
+            chartFailure = messageOf(e);
+        }
+        List<List<Item>> perKind = new ArrayList<>();
+        perKind.add(playlists);
+        perKind.add(charts);
+        home.items.addAll(interleave(perKind));
+        home.hot.addAll(hotFromLx(platform, chartBeans));
+        if (home.items.isEmpty() && playlistFailure != null && chartFailure != null
+                && !isUnsupported(playlistFailure) && !isUnsupported(chartFailure)) {
+            home.failure = platform.name + "：" + chartFailure;
+        }
+        return home;
+    }
+
+    /** T4 热歌榜：优先首页榜单/热歌类歌单详情，没有则取第一个首页歌单详情；失败返回空。 */
+    private static List<Candidate> hotFromT4(Site site, List<Item> homeItems) {
+        List<Candidate> hot = new ArrayList<>();
+        Item target = null;
+        for (Item item : homeItems) {
+            if (isHotName(item.name())) {
+                target = item;
+                break;
+            }
+        }
+        if (target == null && !homeItems.isEmpty()) target = homeItems.get(0);
+        if (target == null) return hot;
+        try {
+            String label = MusicT4.shortName(site);
+            for (MusicTrack track : tracksSync(target)) {
+                if (hot.size() >= MAX_HOT_TRACKS_PER_SOURCE) break;
+                String quality = TextUtils.isEmpty(track.qualityLabel) ? "自动音质" : track.qualityLabel;
+                hot.add(new Candidate(track, "t4", label, quality, candidateRank(track)));
+            }
+        } catch (Exception ignored) {
+            // 热歌榜取不到不拖垮首页，歌单广场照常展示。
+        }
+        return hot;
+    }
+
+    /** 洛雪热歌榜：优先热歌/热播/飙升类榜单，没有则取第一个榜单；失败返回空。 */
+    private static List<Candidate> hotFromLx(MusicPlatforms.Platform platform, List<MusicChart> charts) {
+        List<Candidate> hot = new ArrayList<>();
+        MusicChart target = null;
+        for (MusicChart chart : charts) {
+            if (chart != null && !TextUtils.isEmpty(chart.id) && isHotName(chart.name)) {
+                target = chart;
+                break;
+            }
+        }
+        if (target == null) {
+            for (MusicChart chart : charts) {
+                if (chart != null && !TextUtils.isEmpty(chart.id)) {
+                    target = chart;
+                    break;
+                }
+            }
+        }
+        if (target == null) return hot;
+        try {
+            List<MusicTrack> tracks = MusicPlatforms.api(platform.id).playlistTracks(target.id);
+            hot.addAll(lxCandidates(platform, tracks, target.cover));
+        } catch (Exception ignored) {
+            // 同 T4：热歌榜失败不记源失败，歌单/榜单项照常展示。
+        }
+        return hot;
+    }
+
+    private static boolean isHotName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        return name.contains("热歌") || name.contains("热播") || name.contains("热门")
+                || name.contains("飙升") || name.contains("榜单") || name.contains("排行榜")
+                || name.contains("排行") || name.contains("流行");
+    }
+
+    /** 平台明确不支持某类数据（咪咕歌单/榜单/歌手/新碟）：不算源失败。 */
+    private static boolean isUnsupported(String message) {
+        return message != null && message.contains("暂不支持");
+    }
+
+    private static String describe(String description, long trackCount) {
+        String text = description == null ? "" : description.trim();
+        if (trackCount > 0) text = text.isEmpty() ? trackCount + "首" : text + " · " + trackCount + "首";
+        return text;
+    }
+
     private static final class HomeState {
+        final List<Site> sites;
+        final List<MusicPlatforms.Platform> platforms;
         final List<List<Class>> types = new ArrayList<>();
         final List<List<Item>> items = new ArrayList<>();
+        final List<List<Candidate>> hot = new ArrayList<>();
         final List<String> failures = new ArrayList<>();
         int done;
 
-        HomeState(int siteCount) {
-            for (int i = 0; i < siteCount; i++) {
-                types.add(new ArrayList<>());
+        HomeState(List<Site> sites, List<MusicPlatforms.Platform> platforms) {
+            this.sites = sites;
+            this.platforms = platforms;
+            for (int i = 0; i < sites.size(); i++) types.add(new ArrayList<>());
+            for (int i = 0; i < sites.size() + platforms.size(); i++) {
                 items.add(new ArrayList<>());
+                hot.add(new ArrayList<>());
             }
         }
 
-        /** 调用方须持有 this 锁。分类合并与混排每次按站点固定序重建，顺序不随到达先后漂移。 */
-        Home snapshot(List<Site> sites) {
+        int total() {
+            return sites.size() + platforms.size();
+        }
+
+        /** 调用方须持有 this 锁。分类合并与混排每次按源固定序重建，顺序不随到达先后漂移。 */
+        Home snapshot() {
             Map<String, CategoryBuilder> builders = new LinkedHashMap<>();
             int seq = 0;
             for (int i = 0; i < sites.size(); i++) {
                 Site site = sites.get(i);
+                boolean regular = MusicT4.isRegularSite(site);
                 for (Class type : types.get(i)) {
                     if (type == null || TextUtils.isEmpty(type.getTypeId())) continue;
                     String typeName = type.getTypeName() == null ? "" : type.getTypeName().trim();
-                    if (typeName.isEmpty() || MusicT4.isExcludedName(typeName)) continue;
+                    if (typeName.isEmpty()) continue;
+                    // 正规站里的非正规分类（跳舞/戏曲等）仍隐藏；
+                    // 已手动启用的非正规站，其分类照常展示。
+                    if (regular && MusicT4.isExcludedName(typeName)) continue;
                     String unifiedName = unifiedCategoryName(typeName);
-                    CategoryBuilder builder = builders.get(unifiedName);
-                    if (builder == null) {
-                        builder = new CategoryBuilder(unifiedName, categoryRank(unifiedName), seq++);
-                        builders.put(unifiedName, builder);
-                    }
+                    CategoryBuilder builder = builders.computeIfAbsent(unifiedName,
+                            name -> new CategoryBuilder(name, categoryRank(name)));
                     builder.sites.putIfAbsent(site.getKey(),
                             new SiteCategory(site.getKey(), MusicT4.shortName(site), type.getTypeId(), typeName));
                 }
+            }
+            // 洛雪伪站点并入歌单/榜单/歌手/新碟：没有 T4 时分类也齐全。
+            for (MusicPlatforms.Platform platform : platforms) {
+                addLxCategory(builders, "歌单", KIND_PLAYLIST, platform);
+                addLxCategory(builders, "榜单", KIND_CHART, platform);
+                addLxCategory(builders, "歌手", KIND_ARTIST, platform);
+                addLxCategory(builders, "新碟", KIND_ALBUM, platform);
             }
             List<CategoryBuilder> sorted = new ArrayList<>(builders.values());
             sorted.sort(Comparator.comparingInt((CategoryBuilder b) -> b.rank).thenComparingInt(b -> b.seq));
@@ -420,8 +680,16 @@ public final class MusicUnified {
             for (CategoryBuilder builder : sorted) {
                 categories.add(new Category(builder.name, builder.name, new ArrayList<>(builder.sites.values())));
             }
-            return new Home(categories, interleave(items), new ArrayList<>(failures),
-                    done, sites.size(), done >= sites.size());
+            return new Home(categories, interleave(items), mergeHot(hot), new ArrayList<>(failures),
+                    done, total(), done >= total());
+        }
+
+        private void addLxCategory(Map<String, CategoryBuilder> builders, String name, String kind,
+                                   MusicPlatforms.Platform platform) {
+            CategoryBuilder builder = builders.computeIfAbsent(name,
+                    key -> new CategoryBuilder(key, categoryRank(key)));
+            builder.sites.putIfAbsent(LX_SITE_PREFIX + platform.id,
+                    new SiteCategory(LX_SITE_PREFIX + platform.id, platform.name, kind, name, platform.id, kind));
         }
     }
 
@@ -430,6 +698,10 @@ public final class MusicUnified {
         final int rank;
         final int seq;
         final Map<String, SiteCategory> sites = new LinkedHashMap<>();
+
+        CategoryBuilder(String name, int rank) {
+            this(name, rank, rank);
+        }
 
         CategoryBuilder(String name, int rank, int seq) {
             this.name = name;
@@ -440,7 +712,7 @@ public final class MusicUnified {
 
     private static String unifiedCategoryName(String typeName) {
         if (typeName.contains("歌单")) return "歌单";
-        if (typeName.contains("榜单") || typeName.contains("排行")) return "榜单";
+        if (typeName.contains("榜") || typeName.contains("排行")) return "榜单";
         if (typeName.contains("歌手")) return "歌手";
         if (typeName.contains("新碟") || typeName.contains("专辑")) return "新碟";
         return typeName;
@@ -461,10 +733,53 @@ public final class MusicUnified {
         }
     }
 
+    /**
+     * 热歌榜合并：按源轮转（各源榜首靠前）后同名同歌手去重合并多源候选，
+     * 保留首次出现顺序（榜单名次序），上限 {@link #MAX_HOT_TRACKS}。
+     */
+    private static List<UnifiedTrack> mergeHot(List<List<Candidate>> perSource) {
+        List<Candidate> ordered = new ArrayList<>();
+        int max = 0;
+        for (List<Candidate> candidates : perSource) max = Math.max(max, candidates.size());
+        for (int i = 0; i < max; i++) {
+            for (List<Candidate> candidates : perSource) {
+                if (i < candidates.size()) ordered.add(candidates.get(i));
+            }
+        }
+        Map<String, TrackBuilder> byExact = new LinkedHashMap<>();
+        Map<String, TrackBuilder> byName = new LinkedHashMap<>();
+        List<TrackBuilder> builders = new ArrayList<>();
+        for (Candidate candidate : ordered) {
+            MusicTrack track = candidate.track;
+            String nameKey = normalize(track.name);
+            if (nameKey.isEmpty()) continue;
+            String singerKey = singerKey(track, candidate.sourceLabel);
+            TrackBuilder builder = null;
+            if (!singerKey.isEmpty()) builder = byExact.get(nameKey + "|" + singerKey);
+            if (builder == null) {
+                TrackBuilder sameName = byName.get(nameKey);
+                if (sameName != null && (singerKey.isEmpty() || sameName.singerKey.isEmpty())) builder = sameName;
+            }
+            if (builder == null) {
+                if (builders.size() >= MAX_HOT_TRACKS) continue;
+                builder = new TrackBuilder(nameKey);
+                builders.add(builder);
+                byName.putIfAbsent(nameKey, builder);
+            }
+            builder.add(candidate, singerKey);
+            if (!builder.singerKey.isEmpty()) byExact.put(nameKey + "|" + builder.singerKey, builder);
+        }
+        List<UnifiedTrack> result = new ArrayList<>();
+        for (TrackBuilder builder : builders) result.add(builder.build());
+        return result;
+    }
+
     // ---------- 分类混排 ----------
 
     /**
-     * 并行拉统一分类在各站的同一页歌单，轮转混排、带徽标，陆续 onUpdate。
+     * 并行拉统一分类在各来源的同一页歌单/榜单/歌手/新碟，轮转混排、带徽标，陆续 onUpdate。
+     * T4 站走 categoryContent 分页；洛雪伪站点走平台歌单/榜单/歌手/新碟接口
+     * （无分页，第一页全量、后续页为空且不贡献 hasMore）。
      * category 应取自最新 Home 快照（首页未 complete 时站点映射可能不全）。
      */
     public static Token loadCategory(Category category, int page, CategoryCallback callback) {
@@ -483,15 +798,22 @@ public final class MusicUnified {
                 boolean hasMore = false;
                 String failure = null;
                 try {
-                    Site site = findSite(siteCategory.siteKey);
-                    Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
-                            siteCategory.siteKey, siteCategory.typeId, String.valueOf(requestPage), false, new HashMap<>()));
-                    if (result != null) {
-                        items.addAll(toItems(site, siteCategory, result.getList()));
-                        hasMore = result.getPageCount() != null && result.getPageCount() > requestPage;
+                    if (siteCategory.isLx()) {
+                        if (requestPage == 1) items.addAll(lxCategoryItems(siteCategory));
+                    } else {
+                        Site site = findSite(siteCategory.siteKey);
+                        Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
+                                siteCategory.siteKey, siteCategory.typeId, String.valueOf(requestPage), false, new HashMap<>()));
+                        if (result != null) {
+                            items.addAll(toItems(site, siteCategory, result.getList()));
+                            hasMore = result.getPageCount() != null && result.getPageCount() > requestPage;
+                        }
                     }
                 } catch (Exception e) {
-                    failure = siteCategory.sourceLabel + "：" + messageOf(e);
+                    // 平台明确不支持（咪咕歌手/新碟等）不记失败，其余源照常。
+                    if (!isUnsupported(messageOf(e))) {
+                        failure = siteCategory.sourceLabel + "：" + messageOf(e);
+                    }
                 }
                 CategoryPage snapshot;
                 synchronized (state) {
@@ -541,10 +863,17 @@ public final class MusicUnified {
         return token;
     }
 
-    /** 同步拉歌单歌曲（后台线程调用）。 */
+    /**
+     * 同步拉歌单/榜单/歌手/新碟歌曲（后台线程调用）：T4 项拉站点详情，
+     * 洛雪项按 platformId/kind 拉平台接口；歌曲带 sourceLabel/qualityLabel 徽标。
+     */
     public static List<MusicTrack> tracksSync(Item item) throws IOException {
         if (item == null || TextUtils.isEmpty(item.id())) throw new IOException("歌单无效");
+        if (item.isLx()) return lxTracksSync(item);
         Site site = findSite(item.siteKey);
+        if (site != null && !site.isEmpty() && MusicT4.isAdultMusicSite(site)) {
+            throw new IOException("该来源已被成人过滤屏蔽");
+        }
         Result result;
         try {
             result = siteCall(item.siteKey, () -> SiteApi.detailContent(item.siteKey, item.id()));
@@ -559,9 +888,97 @@ public final class MusicUnified {
         return tracks;
     }
 
+    /** 洛雪项歌曲：歌单/榜单走 playlistTracks（榜单 id 前缀由各平台 api 分流），歌手/新碟走对应接口。 */
+    private static List<MusicTrack> lxTracksSync(Item item) throws IOException {
+        List<MusicTrack> raw;
+        try {
+            if (KIND_ARTIST.equals(item.kind)) raw = MusicPlatforms.api(item.platformId).artistTracks(item.id());
+            else if (KIND_ALBUM.equals(item.kind)) raw = MusicPlatforms.api(item.platformId).albumTracks(item.id());
+            else raw = MusicPlatforms.api(item.platformId).playlistTracks(item.id());
+        } catch (Exception e) {
+            throw new IOException(item.sourceLabel + "加载失败：" + messageOf(e));
+        }
+        List<MusicTrack> tracks = new ArrayList<>();
+        String quality = MusicSourceManager.hasEnabledSources() ? "洛雪自动" : "洛雪未导入";
+        if (raw != null) {
+            for (MusicTrack track : raw) {
+                if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
+                if (AdultFilter.isEnabled()
+                        && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
+                if (TextUtils.isEmpty(track.source)) track.source = item.platformId;
+                track.sourceLabel = item.sourceLabel;
+                track.qualityLabel = quality;
+                if (TextUtils.isEmpty(track.playlistCover)) track.playlistCover = item.cover();
+                tracks.add(track);
+            }
+        }
+        if (tracks.isEmpty()) throw new IOException("该歌单暂无歌曲");
+        return tracks;
+    }
+
+    /** 洛雪伪站点分类项：按 kind 拉平台歌单/榜单/歌手/新碟，成人过滤后转 Item。 */
+    private static List<Item> lxCategoryItems(SiteCategory siteCategory) throws IOException {
+        MusicPlatforms.Platform platform = new MusicPlatforms.Platform(
+                siteCategory.platformId, siteCategory.sourceLabel);
+        List<Item> items = new ArrayList<>();
+        switch (siteCategory.kind) {
+            case KIND_CHART: {
+                List<MusicChart> beans = MusicPlatforms.api(platform.id).charts();
+                if (beans != null) {
+                    for (MusicChart bean : beans) {
+                        if (bean == null) continue;
+                        Item item = lxItem(platform, KIND_CHART, bean.id, bean.name, bean.cover,
+                                describe(bean.description, bean.trackCount));
+                        if (item != null) items.add(item);
+                    }
+                }
+                break;
+            }
+            case KIND_ARTIST: {
+                List<MusicArtist> beans = MusicPlatforms.api(platform.id).artists();
+                if (beans != null) {
+                    for (MusicArtist bean : beans) {
+                        if (bean == null) continue;
+                        Item item = lxItem(platform, KIND_ARTIST, bean.id, bean.name, bean.cover, "歌手");
+                        if (item != null) items.add(item);
+                    }
+                }
+                break;
+            }
+            case KIND_ALBUM: {
+                List<MusicAlbum> beans = MusicPlatforms.api(platform.id).newAlbums();
+                if (beans != null) {
+                    for (MusicAlbum bean : beans) {
+                        if (bean == null) continue;
+                        String description = TextUtils.isEmpty(bean.artist)
+                                ? describe("", bean.trackCount) : describe(bean.artist, bean.trackCount);
+                        Item item = lxItem(platform, KIND_ALBUM, bean.id, bean.name, bean.cover, description);
+                        if (item != null) items.add(item);
+                    }
+                }
+                break;
+            }
+            case KIND_PLAYLIST:
+            default: {
+                List<MusicPlaylist> beans = MusicPlatforms.api(platform.id).playlists();
+                if (beans != null) {
+                    for (MusicPlaylist bean : beans) {
+                        if (bean == null) continue;
+                        Item item = lxItem(platform, KIND_PLAYLIST, bean.id, bean.name, bean.cover,
+                                describe(bean.description, bean.trackCount));
+                        if (item != null) items.add(item);
+                    }
+                }
+                break;
+            }
+        }
+        return items;
+    }
+
     /**
-     * 点分类直接播放：拉分类第一页混排歌单前 limitItems 个，逐个拉详情汇总歌曲队列
-     * （单歌单失败跳过）。主线程回调，队列顺序为混排歌单序、歌单内原序。
+     * 点分类直接播放：拉分类第一页混排歌单/榜单/歌手/新碟前 limitItems 个
+     * （T4 与洛雪伪站点同口径），逐个拉歌曲汇总队列（单项失败跳过）。
+     * 主线程回调，队列顺序为混排项序、项内原序。
      */
     public static Token loadCategoryTracks(Category category, int limitItems, TracksCallback callback) {
         Token token = new Token();
@@ -575,10 +992,14 @@ public final class MusicUnified {
                 for (SiteCategory siteCategory : category.sites) {
                     List<Item> items = new ArrayList<>();
                     try {
-                        Site site = findSite(siteCategory.siteKey);
-                        Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
-                                siteCategory.siteKey, siteCategory.typeId, "1", false, new HashMap<>()));
-                        if (result != null) items.addAll(toItems(site, siteCategory, result.getList()));
+                        if (siteCategory.isLx()) {
+                            items.addAll(lxCategoryItems(siteCategory));
+                        } else {
+                            Site site = findSite(siteCategory.siteKey);
+                            Result result = siteCall(siteCategory.siteKey, () -> SiteApi.categoryContent(
+                                    siteCategory.siteKey, siteCategory.typeId, "1", false, new HashMap<>()));
+                            if (result != null) items.addAll(toItems(site, siteCategory, result.getList()));
+                        }
                     } catch (Exception ignored) {
                         // 单源失败跳过，其余源歌单照常汇总。
                     }
@@ -677,10 +1098,10 @@ public final class MusicUnified {
     // ---------- 统一搜索 ----------
 
     /**
-     * 统一搜索：并行搜全部真音乐 T4 站（搜索结果展开到歌曲级）+ 洛雪五平台，
+     * 统一搜索：只搜已启用音乐站（配置源+脚本源汇入多选，含手动启用的非正规站，
+     * 搜索结果展开到歌曲级）+ 洛雪五平台（仅有已启用洛雪源时，未导入/全停用不搜），
      * 同名同歌手合并去重，候选保留来源/音质并按音质排序；陆续 onUpdate，
-     * 单源失败只记 failedSources。洛雪未导入/未启用时其候选仍展示但排序垫底，
-     * 点歌会先试 T4 候选，全部失败才报洛雪导入提示。
+     * 单源失败只记 failedSources。两边都没有可用源时 onError。
      */
     public static Token search(String keyword, SearchCallback callback) {
         Token token = new Token();
@@ -690,7 +1111,12 @@ public final class MusicUnified {
             return token;
         }
         List<Site> sites = MusicT4.audioSites();
-        List<MusicPlatforms.Platform> platforms = MusicPlatforms.all();
+        List<MusicPlatforms.Platform> platforms = MusicSourceManager.hasEnabledSources()
+                ? MusicPlatforms.all() : new ArrayList<>();
+        if (sites.isEmpty() && platforms.isEmpty()) {
+            postError(token, () -> callback.onError("暂无可用音乐源，请在设置中启用音乐站或导入洛雪音源"));
+            return token;
+        }
         SearchState state = new SearchState(sites.size() + platforms.size());
         for (Site site : sites) {
             EXECUTOR.execute(() -> {
@@ -1060,11 +1486,50 @@ public final class MusicUnified {
         }
     }
 
+    /** 按 key 找站：先全部汇入音乐站（配置源+脚本源），再跨两源兜底（旧队列/收藏）。 */
     private static Site findSite(String siteKey) {
-        for (Site site : MusicT4.audioSites()) {
+        for (Site site : MusicT4.allMusicSites()) {
             if (site.getKey().equals(siteKey)) return site;
         }
         return com.fongmi.android.tv.api.config.VodConfig.get().getSite(siteKey == null ? "" : siteKey);
+    }
+
+    /**
+     * 洛雪歌单/榜单/歌手/新碟转混排 Item：合成 Vod 填 id/name/pic，
+     * platformId/kind 标明来源，description 供 remarks()；成人项返回 null。
+     */
+    private static Item lxItem(MusicPlatforms.Platform platform, String kind, String id,
+                               String name, String cover, String description) {
+        if (platform == null || TextUtils.isEmpty(id) || TextUtils.isEmpty(name)) return null;
+        if (AdultFilter.isEnabled() && AdultFilter.matchesExplicit(name, description)) return null;
+        Vod vod = new Vod();
+        vod.setId(id);
+        vod.setName(name);
+        vod.setPic(cover == null ? "" : cover);
+        return new Item(vod, LX_SITE_PREFIX + platform.id, platform.name, platform.id, kind, description);
+    }
+
+    /** 洛雪歌曲转热歌榜候选：填来源/音质徽标、成人过滤、上限截断。 */
+    private static List<Candidate> lxCandidates(MusicPlatforms.Platform platform,
+                                                List<MusicTrack> tracks, String playlistCover) {
+        List<Candidate> candidates = new ArrayList<>();
+        if (tracks == null) return candidates;
+        String quality = MusicSourceManager.hasEnabledSources() ? "洛雪自动" : "洛雪未导入";
+        int rank = MusicSourceManager.hasEnabledSources() ? 70 : 10;
+        for (MusicTrack track : tracks) {
+            if (candidates.size() >= MAX_HOT_TRACKS_PER_SOURCE) break;
+            if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
+            if (AdultFilter.isEnabled()
+                    && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
+            if (TextUtils.isEmpty(track.source)) track.source = platform.id;
+            track.sourceLabel = platform.name;
+            track.qualityLabel = quality;
+            if (TextUtils.isEmpty(track.playlistCover) && !TextUtils.isEmpty(playlistCover)) {
+                track.playlistCover = playlistCover;
+            }
+            candidates.add(new Candidate(track, "lx", platform.name, quality, rank));
+        }
+        return candidates;
     }
 
     private static List<Item> toItems(Site site, List<Vod> vods) {
@@ -1086,7 +1551,7 @@ public final class MusicUnified {
         return items;
     }
 
-    /** 按站点序轮转混排并按 站+id 去重，任一站排前面都不会整段霸屏。 */
+    /** 按源序轮转混排并按 站+kind+id 去重（洛雪歌单/榜单 id 可能同号），任一源排前面都不会整段霸屏。 */
     private static List<Item> interleave(List<List<Item>> perSite) {
         List<Item> mixed = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -1096,7 +1561,7 @@ public final class MusicUnified {
             for (List<Item> items : perSite) {
                 if (i >= items.size()) continue;
                 Item item = items.get(i);
-                if (seen.add(item.siteKey + "|" + item.id())) mixed.add(item);
+                if (seen.add(item.siteKey + "|" + item.kind + "|" + item.id())) mixed.add(item);
             }
         }
         return mixed;

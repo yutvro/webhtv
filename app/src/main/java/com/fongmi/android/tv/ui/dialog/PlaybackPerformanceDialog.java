@@ -102,7 +102,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
 
         MaterialTextView title = new MaterialTextView(requireContext());
         title.setText(getString(R.string.player_performance) + " · " + playerName());
-        title.setTextColor(Color.parseColor("#202124"));
+        title.setTextColor(ResUtil.colorOnSurface(requireContext()));
         title.setTextSize(18);
         title.setGravity(Gravity.CENTER_VERTICAL);
         titleBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -153,7 +153,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
 
         MaterialTextView title = new MaterialTextView(requireContext());
         title.setText(getString(R.string.player_performance_help_title) + " · " + playerName());
-        title.setTextColor(Color.parseColor("#202124"));
+        title.setTextColor(ResUtil.colorOnSurface(requireContext()));
         title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setGravity(Gravity.CENTER_VERTICAL);
@@ -237,7 +237,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
     private void addHelpIntro(LinearLayout content, String text) {
         MaterialTextView intro = new MaterialTextView(requireContext());
         intro.setText(text);
-        intro.setTextColor(Color.parseColor("#3C4043"));
+        intro.setTextColor(ResUtil.colorOnSurface(requireContext()));
         intro.setTextSize(13);
         intro.setLineSpacing(dp(3), 1f);
         content.addView(intro, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -246,7 +246,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
     private void addHelpSection(LinearLayout content, String text) {
         MaterialTextView section = new MaterialTextView(requireContext());
         section.setText(text);
-        section.setTextColor(Color.parseColor("#174EA6"));
+        section.setTextColor(ResUtil.colorPrimary(requireContext()));
         section.setTextSize(15);
         section.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -258,14 +258,14 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
     private void addHelpItem(LinearLayout content, String title, String description) {
         MaterialTextView name = new MaterialTextView(requireContext());
         name.setText(title);
-        name.setTextColor(Color.parseColor("#202124"));
+        name.setTextColor(ResUtil.colorOnSurface(requireContext()));
         name.setTextSize(14);
         name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         content.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         MaterialTextView detail = new MaterialTextView(requireContext());
         detail.setText(description);
-        detail.setTextColor(Color.parseColor("#5F6368"));
+        detail.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         detail.setTextSize(13);
         detail.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -293,9 +293,9 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
         button.setFocusable(true);
         button.setFocusableInTouchMode(Util.isLeanback());
         button.setCornerRadius(dp(6));
-        button.setTextColor(ColorStateList.valueOf(Color.parseColor("#174EA6")));
-        button.setBackgroundTintList(ColorStateList.valueOf(Color.WHITE));
-        button.setStrokeColor(ColorStateList.valueOf(Color.parseColor("#8AB4F8")));
+        button.setTextColor(ColorStateList.valueOf(ResUtil.colorPrimary(requireContext())));
+        button.setBackgroundTintList(ColorStateList.valueOf(ResUtil.colorSurface(requireContext())));
+        button.setStrokeColor(ColorStateList.valueOf(ResUtil.colorOutlineVariant(requireContext())));
         button.setStrokeWidth(dp(1));
         button.setOnFocusChangeListener((view, hasFocus) -> styleAction(button, hasFocus));
         button.setOnClickListener(listener);
@@ -319,15 +319,15 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
         button.setFocusable(true);
         button.setFocusableInTouchMode(Util.isLeanback());
         button.setBackgroundTintList(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_bg));
-        button.setTextColor(Color.parseColor("#5F6368"));
+        button.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         button.setOnClickListener(listener);
         return button;
     }
 
     private void styleAction(MaterialButton button, boolean focused) {
-        button.setTextColor(ColorStateList.valueOf(Color.parseColor(focused ? "#FFFFFF" : "#174EA6")));
-        button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(focused ? "#1A73E8" : "#FFFFFF")));
-        button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(focused ? "#1A73E8" : "#8AB4F8")));
+        button.setTextColor(ColorStateList.valueOf(focused ? ResUtil.colorOnPrimary(requireContext()) : ResUtil.colorPrimary(requireContext())));
+        button.setBackgroundTintList(ColorStateList.valueOf(focused ? ResUtil.colorPrimary(requireContext()) : ResUtil.colorSurface(requireContext())));
+        button.setStrokeColor(ColorStateList.valueOf(focused ? ResUtil.colorPrimary(requireContext()) : ResUtil.colorOutlineVariant(requireContext())));
         button.setStrokeWidth(dp(1));
     }
 
@@ -357,8 +357,8 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
         tabs.setBackgroundColor(Color.TRANSPARENT);
         tabs.setTabMode(TabLayout.MODE_FIXED);
         tabs.setTabGravity(TabLayout.GRAVITY_FILL);
-        tabs.setSelectedTabIndicatorColor(Color.parseColor("#1A73E8"));
-        tabs.setTabTextColors(Color.parseColor("#5F6368"), Color.parseColor("#1A73E8"));
+        tabs.setSelectedTabIndicatorColor(ResUtil.colorPrimary(requireContext()));
+        tabs.setTabTextColors(ResUtil.colorOnSurfaceVariant(requireContext()), ResUtil.colorPrimary(requireContext()));
         tabs.setTabRippleColor(ColorStateList.valueOf(Color.TRANSPARENT));
         tabs.setUnboundedRipple(false);
         tabs.setFocusable(false);
@@ -796,7 +796,7 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
     private void addHeader(String text) {
         MaterialTextView header = new MaterialTextView(requireContext());
         header.setText(text);
-        header.setTextColor(Color.parseColor("#5F6368"));
+        header.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         header.setTextSize(13);
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
@@ -817,12 +817,11 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
         button.setInsetBottom(0);
         button.setText(label + "    " + value);
         button.setTextSize(14);
-        button.setTextColor(ColorStateList.valueOf(Color.parseColor("#202124")));
+        button.setTextColor(ColorStateList.valueOf(ResUtil.colorOnSurface(requireContext())));
         button.setBackgroundTintList(ColorStateList.valueOf(overridden
-                ? Color.parseColor("#E8F0FE") : Color.WHITE));
+                ? ResUtil.colorSecondaryContainer(requireContext()) : ResUtil.colorSurface(requireContext())));
         button.setCornerRadius(dp(6));
-        button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(overridden
-                ? "#8AB4F8" : "#C4C7C5")));
+        button.setStrokeColor(ColorStateList.valueOf(ResUtil.colorOutlineVariant(requireContext())));
         button.setStrokeWidth(dp(1));
         button.setFocusable(true);
         button.setFocusableInTouchMode(Util.isLeanback());
@@ -837,12 +836,12 @@ public final class PlaybackPerformanceDialog extends DialogFragment {
 
     private void styleRow(MaterialButton button, boolean enabled,
                           boolean overridden, boolean focused) {
-        int text = focused ? Color.WHITE : enabled ? Color.parseColor("#202124") : Color.parseColor("#5F6368");
-        int bg = focused ? Color.parseColor("#1A73E8")
-                : overridden ? Color.parseColor("#E8F0FE") : Color.WHITE;
-        int stroke = focused ? Color.parseColor("#1A73E8")
-                : overridden ? Color.parseColor("#8AB4F8")
-                : Color.parseColor("#C4C7C5");
+        int text = focused ? ResUtil.colorOnPrimary(requireContext()) : enabled ? ResUtil.colorOnSurface(requireContext()) : ResUtil.colorOnSurfaceVariant(requireContext());
+        int bg = focused ? ResUtil.colorPrimary(requireContext())
+                : overridden ? ResUtil.colorSecondaryContainer(requireContext()) : ResUtil.colorSurface(requireContext());
+        int stroke = focused ? ResUtil.colorPrimary(requireContext())
+                : overridden ? ResUtil.colorOutlineVariant(requireContext())
+                : ResUtil.colorOutlineVariant(requireContext());
         button.setTextColor(ColorStateList.valueOf(text));
         button.setBackgroundTintList(ColorStateList.valueOf(bg));
         button.setStrokeColor(ColorStateList.valueOf(stroke));

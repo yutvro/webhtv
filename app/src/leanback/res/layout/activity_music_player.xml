@@ -57,7 +57,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="14dp"
                 android:text="♪ 音乐"
-                android:textColor="#1B1D22"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
@@ -142,7 +142,7 @@
                                 android:layout_width="168dp"
                                 android:layout_height="168dp"
                                 android:layout_gravity="center"
-                                android:background="#E8835F"
+                                android:background="?attr/colorPrimaryContainer"
                                 android:scaleType="centerCrop"
                                 app:shapeAppearanceOverlay="@style/Vod.Circle" />
                             <!-- 唱片中心圆点已去掉 -->
@@ -155,7 +155,7 @@
                             android:layout_gravity="center"
                             android:background="@drawable/shape_music_light_player_placeholder"
                             android:gravity="center"
-                            android:textColor="#FFFFFF"
+                            android:textColor="?attr/colorOnPrimaryContainer"
                             android:textSize="56sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
@@ -168,7 +168,7 @@
                             android:layout_marginStart="28dp"
                             android:layout_marginTop="22dp"
                             android:text="P"
-                            android:textColor="#B08968"
+                            android:textColor="?attr/colorOnSurfaceVariant"
                             android:textSize="30sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
@@ -201,7 +201,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="1"
-                    android:textColor="#1B1D22"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="27sp"
                     android:textStyle="bold" />
 
@@ -213,7 +213,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="1"
-                    android:textColor="#7C7F8C"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="16sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -224,7 +224,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="1"
-                    android:textColor="#D64545"
+                    android:textColor="?attr/colorError"
                     android:textSize="14sp"
                     android:visibility="gone" />
             </LinearLayout>
@@ -259,7 +259,7 @@
                     android:focusable="false"
                     android:gravity="center_vertical"
                     android:text="暂无歌词"
-                    android:textColor="#8A8F9C"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="24sp"
                     android:visibility="gone" />
 
@@ -272,7 +272,7 @@
                     android:focusable="false"
                     android:gravity="center_vertical"
                     android:maxLines="2"
-                    android:textColor="#1B1D22"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="26sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
@@ -305,12 +305,12 @@
                         android:paddingEnd="20dp"
                         android:text="自动"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="16sp"
                         android:textStyle="bold"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="22dp"
-                        app:strokeColor="#E8D5C8"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
 
                     <View
@@ -336,7 +336,7 @@
                         android:paddingStart="20dp"
                         android:paddingEnd="20dp"
                         android:text="歌单 - / -"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="16sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -370,7 +370,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="26sp"
                         android:textStyle="bold" />
 
@@ -381,7 +381,7 @@
                         android:layout_marginTop="3dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:textColor="#6E7280"
+                        android:textColor="?attr/colorOnSurfaceVariant"
                         android:textSize="16sp" />
                 </LinearLayout>
 
@@ -428,7 +428,7 @@
                     android:layout_width="46dp"
                     android:layout_height="wrap_content"
                     android:text="00:00"
-                    android:textColor="#7C7F8C"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="15sp" />
 
                 <SeekBar
@@ -455,7 +455,7 @@
                     android:layout_height="wrap_content"
                     android:gravity="end"
                     android:text="00:00"
-                    android:textColor="#7C7F8C"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="15sp" />
             </LinearLayout>
 
@@ -588,16 +588,16 @@
                         android:paddingEnd="6dp"
                         android:text="收藏"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="15sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="23dp"
                         app:icon="@drawable/ic_music_favorite"
                         app:iconGravity="textStart"
                         app:iconPadding="5dp"
                         app:iconSize="20dp"
-                        app:iconTint="#1B1D22"
-                        app:strokeColor="#E8D5C8"
+                        app:iconTint="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -622,16 +622,16 @@
                         android:paddingEnd="6dp"
                         android:text="歌词"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="15sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="23dp"
                         app:icon="@drawable/ic_music_lyrics"
                         app:iconGravity="textStart"
                         app:iconPadding="5dp"
                         app:iconSize="20dp"
-                        app:iconTint="#1B1D22"
-                        app:strokeColor="#E8D5C8"
+                        app:iconTint="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
 
                     <FrameLayout
@@ -661,16 +661,16 @@
                             android:paddingEnd="6dp"
                             android:text="下载"
                             android:textAllCaps="false"
-                            android:textColor="#1B1D22"
+                            android:textColor="?attr/colorOnSurface"
                             android:textSize="15sp"
-                            app:backgroundTint="#FFFFFF"
+                            app:backgroundTint="?attr/colorSurfaceContainerHigh"
                             app:cornerRadius="23dp"
                             app:icon="@drawable/ic_music_download"
                             app:iconGravity="textStart"
                             app:iconPadding="5dp"
                             app:iconSize="20dp"
-                            app:iconTint="#1B1D22"
-                            app:strokeColor="#E8D5C8"
+                            app:iconTint="?attr/colorOnSurface"
+                            app:strokeColor="?attr/colorOutlineVariant"
                             app:strokeWidth="1dp" />
 
                         <!-- 下载进度环套下载图标外一圈，无文字 -->
@@ -707,16 +707,16 @@
                         android:paddingEnd="6dp"
                         android:text="跳片头片尾"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="15sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="23dp"
                         app:icon="@drawable/ic_music_scissors"
                         app:iconGravity="textStart"
                         app:iconPadding="5dp"
                         app:iconSize="20dp"
-                        app:iconTint="#1B1D22"
-                        app:strokeColor="#E8D5C8"
+                        app:iconTint="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -741,16 +741,16 @@
                         android:paddingEnd="6dp"
                         android:text="歌词样式"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="15sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="23dp"
                         app:icon="@drawable/ic_music_tune"
                         app:iconGravity="textStart"
                         app:iconPadding="5dp"
                         app:iconSize="20dp"
-                        app:iconTint="#1B1D22"
-                        app:strokeColor="#E8D5C8"
+                        app:iconTint="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -774,16 +774,16 @@
                         android:paddingEnd="6dp"
                         android:text="定时"
                         android:textAllCaps="false"
-                        android:textColor="#1B1D22"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="15sp"
-                        app:backgroundTint="#FFFFFF"
+                        app:backgroundTint="?attr/colorSurfaceContainerHigh"
                         app:cornerRadius="23dp"
                         app:icon="@drawable/ic_music_timer"
                         app:iconGravity="textStart"
                         app:iconPadding="5dp"
                         app:iconSize="20dp"
-                        app:iconTint="#1B1D22"
-                        app:strokeColor="#E8D5C8"
+                        app:iconTint="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutlineVariant"
                         app:strokeWidth="1dp" />
                 </LinearLayout>
             </LinearLayout>

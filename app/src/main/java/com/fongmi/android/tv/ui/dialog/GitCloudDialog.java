@@ -263,24 +263,24 @@ public class GitCloudDialog extends BaseAlertDialog {
         LinearLayoutCompat root = new LinearLayoutCompat(requireContext());
         root.setOrientation(LinearLayoutCompat.VERTICAL);
         root.setPadding(dp(16), dp(14), dp(16), dp(14));
-        root.setBackground(round(Color.WHITE, 12, Color.TRANSPARENT));
+        root.setBackground(round(ResUtil.colorSurface(requireContext()), 12, Color.TRANSPARENT));
 
         LinearLayoutCompat header = row();
-        MaterialTextView title = text("Git 云盘", 20, Color.BLACK, true);
+        MaterialTextView title = text("Git 云盘", 20, ResUtil.colorOnSurface(requireContext()), true);
         header.addView(title, new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         binding = new DialogBinding(root);
         binding.close = iconButton("×");
         header.addView(binding.close, new LinearLayoutCompat.LayoutParams(dp(42), dp(42)));
         root.addView(header);
 
-        binding.status = text("", 13, Color.parseColor("#5F6368"), false);
+        binding.status = text("", 13, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         binding.status.setPadding(0, dp(4), 0, dp(2));
         root.addView(binding.status);
         binding.progress = new ProgressBar(requireContext(), null, android.R.attr.progressBarStyleHorizontal);
         binding.progress.setMax(100);
         binding.progress.setVisibility(View.GONE);
         root.addView(binding.progress, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-        binding.progressText = text("", 11, Color.parseColor("#5F6368"), false);
+        binding.progressText = text("", 11, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         binding.progressText.setPadding(0, dp(3), 0, dp(6));
         binding.progressText.setVisibility(View.GONE);
         root.addView(binding.progressText);
@@ -307,7 +307,7 @@ public class GitCloudDialog extends BaseAlertDialog {
 
         binding.accountCard = card();
         LinearLayoutCompat accountTop = row();
-        binding.accountName = text("", 15, Color.BLACK, true);
+        binding.accountName = text("", 15, ResUtil.colorOnSurface(requireContext()), true);
         accountTop.addView(binding.accountName, new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         binding.accountBadge = pill("");
         accountTop.addView(binding.accountBadge);
@@ -381,7 +381,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         binding.filePanel.addView(treeHeader);
         LinearLayoutCompat selectedRepo = card();
         LinearLayoutCompat selectedTop = row();
-        binding.repoTitle = text("", 15, Color.BLACK, true);
+        binding.repoTitle = text("", 15, ResUtil.colorOnSurface(requireContext()), true);
         selectedTop.addView(binding.repoTitle, new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         binding.repoBadge = pill("");
         selectedTop.addView(binding.repoBadge);
@@ -682,7 +682,7 @@ public class GitCloudDialog extends BaseAlertDialog {
     }
 
     private View repoTitle(GitRepo item) {
-        if (!shouldLinkOwner(item)) return text(item.displayName(), 15, Color.BLACK, true);
+        if (!shouldLinkOwner(item)) return text(item.displayName(), 15, ResUtil.colorOnSurface(requireContext()), true);
         String owner = repoOwner(item);
         String displayName = item.displayName();
         String suffix = displayName.startsWith(owner) ? displayName.substring(owner.length()) : "/" + item.name;
@@ -691,7 +691,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         MaterialButton ownerLink = ownerLink(owner);
         ownerLink.setOnClickListener(view -> loadUserRepos(owner));
         title.addView(ownerLink, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-        MaterialTextView repoName = text(suffix, 15, Color.BLACK, true);
+        MaterialTextView repoName = text(suffix, 15, ResUtil.colorOnSurface(requireContext()), true);
         repoName.setSingleLine(true);
         repoName.setEllipsize(TextUtils.TruncateAt.END);
         title.addView(repoName, new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -947,7 +947,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         line.addView(toggle, new LinearLayoutCompat.LayoutParams(dp(30), dp(30)));
         ImageView icon = treeIcon(R.drawable.ic_folder, Color.parseColor("#F9AB00"));
         line.addView(icon, new LinearLayoutCompat.LayoutParams(dp(22), dp(22)));
-        MaterialTextView name = text(repo == null ? "全部文件" : repo.name, 15, Color.BLACK, true);
+        MaterialTextView name = text(repo == null ? "全部文件" : repo.name, 15, ResUtil.colorOnSurface(requireContext()), true);
         name.setPadding(dp(8), 0, 0, 0);
         makeFocusable(name);
         name.setTag(treeFocusTag(FOCUS_TREE_INFO, ""));
@@ -984,12 +984,12 @@ public class GitCloudDialog extends BaseAlertDialog {
         MaterialCheckBox check = checkbox(file);
         check.setTag(treeFocusTag(FOCUS_TREE_CHECK, file.path));
         line.addView(check, new LinearLayoutCompat.LayoutParams(dp(30), dp(30)));
-        ImageView icon = treeIcon(file.directory ? R.drawable.ic_folder : R.drawable.ic_file, file.directory ? Color.parseColor("#F9AB00") : Color.parseColor("#5F6368"));
+        ImageView icon = treeIcon(file.directory ? R.drawable.ic_folder : R.drawable.ic_file, file.directory ? Color.parseColor("#F9AB00") : ResUtil.colorOnSurfaceVariant(requireContext()));
         line.addView(icon, new LinearLayoutCompat.LayoutParams(dp(22), dp(22)));
         LinearLayoutCompat info = new LinearLayoutCompat(requireContext());
         info.setOrientation(LinearLayoutCompat.VERTICAL);
-        MaterialTextView name = text(file.name, 14, Color.BLACK, true);
-        MaterialTextView meta = text(file.directory ? file.path : file.path + " · " + size(file.size), 11, Color.parseColor("#5F6368"), false);
+        MaterialTextView name = text(file.name, 14, ResUtil.colorOnSurface(requireContext()), true);
+        MaterialTextView meta = text(file.directory ? file.path : file.path + " · " + size(file.size), 11, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         info.addView(name);
         info.addView(meta);
         info.setPadding(dp(8), 0, 0, 0);
@@ -1086,9 +1086,9 @@ public class GitCloudDialog extends BaseAlertDialog {
     private void showCreateRepoDialog() {
         LinearLayoutCompat root = list();
         root.setPadding(dp(18), dp(16), dp(18), dp(14));
-        root.setBackground(round(Color.WHITE, 14, Color.TRANSPARENT));
+        root.setBackground(round(ResUtil.colorSurface(requireContext()), 14, Color.TRANSPARENT));
 
-        MaterialTextView title = text("创建仓库", 20, Color.BLACK, true);
+        MaterialTextView title = text("创建仓库", 20, ResUtil.colorOnSurface(requireContext()), true);
         root.addView(title);
 
         TextInput input = input("仓库名", false);
@@ -1096,7 +1096,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         input.edit.setText("webhtv-backup");
         root.addView(input.layout);
 
-        MaterialTextView modeLabel = text("可见性", 12, Color.parseColor("#5F6368"), true);
+        MaterialTextView modeLabel = text("可见性", 12, ResUtil.colorOnSurfaceVariant(requireContext()), true);
         modeLabel.setPadding(0, dp(12), 0, dp(6));
         root.addView(modeLabel);
 
@@ -1310,8 +1310,8 @@ public class GitCloudDialog extends BaseAlertDialog {
         line.addView(icon, new LinearLayoutCompat.LayoutParams(dp(22), dp(22)));
         LinearLayoutCompat info = new LinearLayoutCompat(requireContext());
         info.setOrientation(LinearLayoutCompat.VERTICAL);
-        MaterialTextView name = text(downloadDirName(dir), 14, Color.BLACK, true);
-        MaterialTextView path = text(displayDownloadDir(dir), 11, Color.parseColor("#5F6368"), false);
+        MaterialTextView name = text(downloadDirName(dir), 14, ResUtil.colorOnSurface(requireContext()), true);
+        MaterialTextView path = text(displayDownloadDir(dir), 11, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         info.addView(name);
         info.addView(path);
         info.setPadding(dp(8), 0, 0, 0);
@@ -2137,13 +2137,13 @@ public class GitCloudDialog extends BaseAlertDialog {
         TextInputLayout layout = new TextInputLayout(requireContext());
         layout.setHint(hint);
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         layout.setBoxStrokeColorStateList(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_stroke));
         layout.setBoxStrokeWidth(dp(1));
         layout.setBoxStrokeWidthFocused(dp(2));
         layout.setHintTextColor(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_focused}, new int[]{}},
-                new int[]{Color.parseColor("#0B57D0"), Color.parseColor("#5F6368")}
+                new int[]{ResUtil.colorPrimary(requireContext()), ResUtil.colorOnSurfaceVariant(requireContext())}
         ));
         layout.setBoxCornerRadii(dp(8), dp(8), dp(8), dp(8));
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2152,8 +2152,8 @@ public class GitCloudDialog extends BaseAlertDialog {
         TextInputEditText edit = "内容".contentEquals(hint) ? new SafeScrollEditText(layout.getContext()) : new TextInputEditText(layout.getContext());
         edit.setSingleLine(!"内容".contentEquals(hint));
         edit.setTextSize(14);
-        edit.setTextColor(Color.parseColor("#202124"));
-        edit.setHintTextColor(Color.parseColor("#5F6368"));
+        edit.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        edit.setHintTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         edit.setSelectAllOnFocus(false);
         edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         if (password) edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -2177,7 +2177,7 @@ public class GitCloudDialog extends BaseAlertDialog {
     }
 
     private View section(String title) {
-        MaterialTextView view = text(title, 12, Color.parseColor("#5F6368"), true);
+        MaterialTextView view = text(title, 12, ResUtil.colorOnSurfaceVariant(requireContext()), true);
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(14);
         params.bottomMargin = dp(6);
@@ -2202,7 +2202,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         LinearLayoutCompat view = new LinearLayoutCompat(requireContext());
         view.setOrientation(LinearLayoutCompat.VERTICAL);
         view.setPadding(dp(10), dp(9), dp(10), dp(9));
-        view.setBackground(round(Color.parseColor("#F8F9FA"), 8, Color.parseColor("#DADCE0")));
+        view.setBackground(round(ResUtil.colorSurfaceVariant(requireContext()), 8, ResUtil.colorOutlineVariant(requireContext())));
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(8);
         view.setLayoutParams(params);
@@ -2220,23 +2220,23 @@ public class GitCloudDialog extends BaseAlertDialog {
     }
 
     private MaterialTextView detail(String value) {
-        MaterialTextView view = text(value, 12, Color.parseColor("#5F6368"), false);
+        MaterialTextView view = text(value, 12, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         view.setPadding(0, dp(4), 0, dp(8));
         return view;
     }
 
     private MaterialTextView empty(String value) {
-        MaterialTextView view = text(value, 13, Color.parseColor("#5F6368"), false);
+        MaterialTextView view = text(value, 13, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         view.setGravity(Gravity.CENTER);
         view.setPadding(0, dp(14), 0, dp(14));
         return view;
     }
 
     private MaterialTextView pill(String value) {
-        MaterialTextView view = text(value, 11, Color.parseColor("#1967D2"), true);
+        MaterialTextView view = text(value, 11, ResUtil.colorPrimary(requireContext()), true);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(8), dp(3), dp(8), dp(3));
-        view.setBackground(round(Color.parseColor("#E8F0FE"), 16, Color.TRANSPARENT));
+        view.setBackground(round(ResUtil.colorSecondaryContainer(requireContext()), 16, Color.TRANSPARENT));
         return view;
     }
 
@@ -2275,7 +2275,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
-        button.setTextColor(Color.parseColor("#1967D2"));
+        button.setTextColor(ResUtil.colorPrimary(requireContext()));
         button.setBackground(ContextCompat.getDrawable(requireContext(), R.drawable.selector_git_cloud_inline_focus));
         button.setMinHeight(dp(28));
         button.setMinimumHeight(dp(28));
@@ -2329,7 +2329,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         ImageButton button = new ImageButton(requireContext());
         button.setImageResource(expanded ? R.drawable.ic_detail_minus : R.drawable.ic_detail_plus);
         button.setBackground(ContextCompat.getDrawable(requireContext(), R.drawable.selector_git_cloud_inline_focus));
-        button.setColorFilter(Color.parseColor("#174EA6"));
+        button.setColorFilter(ResUtil.colorPrimary(requireContext()));
         button.setPadding(dp(6), dp(6), dp(6), dp(6));
         makeFocusable(button);
         return button;
@@ -2421,7 +2421,7 @@ public class GitCloudDialog extends BaseAlertDialog {
     }
 
     private View treeMessage(String value, int depth) {
-        MaterialTextView view = text(value, 12, Color.parseColor("#5F6368"), false);
+        MaterialTextView view = text(value, 12, ResUtil.colorOnSurfaceVariant(requireContext()), false);
         view.setPadding(dp(44 + depth * 18), dp(6), dp(4), dp(6));
         return view;
     }
@@ -2443,11 +2443,11 @@ public class GitCloudDialog extends BaseAlertDialog {
                 new int[]{android.R.attr.state_pressed},
                 new int[]{}
         }, new int[]{
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#F1F3F4"),
-                Color.parseColor("#E8F0FE"),
-                Color.parseColor("#E8F0FE"),
-                Color.WHITE
+                ResUtil.colorPrimary(requireContext()),
+                ResUtil.colorSurfaceVariant(requireContext()),
+                ResUtil.colorSecondaryContainer(requireContext()),
+                ResUtil.colorSecondaryContainer(requireContext()),
+                ResUtil.colorSurface(requireContext())
         });
     }
 
@@ -2457,9 +2457,9 @@ public class GitCloudDialog extends BaseAlertDialog {
                 new int[]{-android.R.attr.state_enabled},
                 new int[]{}
         }, new int[]{
-                Color.WHITE,
-                Color.parseColor("#9AA0A6"),
-                Color.parseColor("#202124")
+                ResUtil.colorOnPrimary(requireContext()),
+                ResUtil.colorOnSurfaceVariant(requireContext()),
+                ResUtil.colorOnSurface(requireContext())
         });
     }
 
@@ -2470,10 +2470,10 @@ public class GitCloudDialog extends BaseAlertDialog {
                 new int[]{android.R.attr.state_pressed},
                 new int[]{}
         }, new int[]{
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#C8CDD2")
+                ResUtil.colorPrimary(requireContext()),
+                ResUtil.colorPrimary(requireContext()),
+                ResUtil.colorPrimary(requireContext()),
+                ResUtil.colorOutlineVariant(requireContext())
         });
     }
 
@@ -2482,7 +2482,7 @@ public class GitCloudDialog extends BaseAlertDialog {
         button.setTextSize(20);
         button.setMinWidth(0);
         button.setBackgroundTintList(ContextCompat.getColorStateList(requireContext(), R.color.dialog_outlined_button_bg));
-        button.setTextColor(Color.parseColor("#5F6368"));
+        button.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         return button;
     }
 

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 播放页底部弹层：主题 surfaceContainerHigh -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:topLeftRadius="28dp" android:topRightRadius="28dp" />
-    <gradient android:angle="270" android:startColor="#FFF6EC" android:endColor="#F8DCC8" android:type="linear" />
+    <corners android:topLeftRadius="24dp" android:topRightRadius="24dp" />
+    <solid android:color="?attr/colorSurfaceContainerHigh" />
 </shape>

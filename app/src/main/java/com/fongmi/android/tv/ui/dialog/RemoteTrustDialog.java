@@ -214,10 +214,10 @@ public final class RemoteTrustDialog {
         binding.root = new LinearLayoutCompat(context);
         binding.root.setOrientation(LinearLayoutCompat.VERTICAL);
         binding.root.setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14));
-        binding.root.setBackground(background(context, "#FFFFFF", Color.TRANSPARENT, 16));
+        binding.root.setBackground(background(context, ResUtil.colorSurface(context), Color.TRANSPARENT, 16));
 
         LinearLayoutCompat header = row(context);
-        MaterialTextView title = text(context, context.getString(R.string.setting_remote_trust), 18, "#202124", true);
+        MaterialTextView title = text(context, context.getString(R.string.setting_remote_trust), 18, ResUtil.colorOnSurface(context), true);
         header.addView(title);
         binding.bindCodeButton = pillButton(context, context.getString(R.string.remote_trust_bind_code_empty));
         LinearLayoutCompat.LayoutParams codeParams = new LinearLayoutCompat.LayoutParams(0, dp(context, 34), 1);
@@ -233,7 +233,7 @@ public final class RemoteTrustDialog {
         header.addView(binding.close, closeParams);
         binding.root.addView(header, matchWrap());
 
-        binding.summary = text(context, "", 13, "#5F6368", false);
+        binding.summary = text(context, "", 13, ResUtil.colorOnSurfaceVariant(context), false);
         binding.summary.setPadding(0, dp(context, 2), 0, dp(context, 6));
         binding.root.addView(binding.summary, matchWrap());
 
@@ -377,21 +377,21 @@ public final class RemoteTrustDialog {
     }
 
     private static void applyStatusStyle(Context context, MaterialButton button, RemoteProfile profile, String state) {
-        int bg = Color.parseColor("#F1F3F4");
-        int fg = Color.parseColor("#5F6368");
-        int stroke = Color.parseColor("#DADCE0");
+        int bg = ResUtil.colorSurfaceVariant(context);
+        int fg = ResUtil.colorOnSurfaceVariant(context);
+        int stroke = ResUtil.colorOutlineVariant(context);
         if (profile != null && profile.enabled && TextUtils.equals(state, context.getString(R.string.remote_trust_service_ok))) {
             bg = Color.parseColor("#E6F4EA");
             fg = Color.parseColor("#137333");
             stroke = Color.parseColor("#CEEAD6");
         } else if (profile != null && profile.enabled && TextUtils.equals(state, context.getString(R.string.remote_trust_service_error))) {
             bg = Color.parseColor("#FCE8E6");
-            fg = Color.parseColor("#B3261E");
+            fg = ResUtil.colorError(context);
             stroke = Color.parseColor("#F2B8B5");
         } else if (profile != null && profile.enabled) {
-            bg = Color.parseColor("#E8F0FE");
-            fg = Color.parseColor("#174EA6");
-            stroke = Color.parseColor("#D2E3FC");
+            bg = ResUtil.colorSecondaryContainer(context);
+            fg = ResUtil.colorPrimary(context);
+            stroke = ResUtil.colorPrimaryContainer(context);
         }
         button.setBackgroundTintList(ColorStateList.valueOf(bg));
         button.setTextColor(fg);
@@ -474,7 +474,7 @@ public final class RemoteTrustDialog {
         input.setText(currentServerText(binding));
         LinearLayoutCompat root = dialogRoot(activity);
         root.addView(inputLayout(activity, R.string.remote_trust_server_url, input), matchWrap());
-        MaterialTextView hint = text(activity, activity.getString(R.string.remote_trust_send_server_hint), 12, "#5F6368", false);
+        MaterialTextView hint = text(activity, activity.getString(R.string.remote_trust_send_server_hint), 12, ResUtil.colorOnSurfaceVariant(activity), false);
         hint.setPadding(0, dp(activity, 8), 0, 0);
         root.addView(hint, matchWrap());
         AlertDialog dialog = new MaterialAlertDialogBuilder(activity, R.style.ThemeOverlay_WebHTV_LightDialog)
@@ -726,7 +726,7 @@ public final class RemoteTrustDialog {
         for (DeviceRow row : rows) {
             LinearLayoutCompat item = card(context);
             LinearLayoutCompat line = row(context);
-            MaterialTextView text = text(context, deviceText(context, profile, row.device), 12, "#3C4043", false);
+            MaterialTextView text = text(context, deviceText(context, profile, row.device), 12, ResUtil.colorOnSurface(context), false);
             text.setMaxLines(2);
             text.setEllipsize(TextUtils.TruncateAt.END);
             line.addView(text, weight());
@@ -863,7 +863,7 @@ public final class RemoteTrustDialog {
             return;
         }
         LinearLayoutCompat root = dialogRoot(activity);
-        MaterialTextView code = text(activity, binding.bindCode, 28, "#202124", true);
+        MaterialTextView code = text(activity, binding.bindCode, 28, ResUtil.colorOnSurface(activity), true);
         code.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         code.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
         root.addView(code, matchWrap());
@@ -1183,7 +1183,7 @@ public final class RemoteTrustDialog {
         ConfigDialogState state = new ConfigDialogState();
 
         state.titleRow = row(activity);
-        state.title = text(activity, activity.getString(R.string.remote_trust_action_config), 18, "#202124", true);
+        state.title = text(activity, activity.getString(R.string.remote_trust_action_config), 18, ResUtil.colorOnSurface(activity), true);
         state.titleRow.addView(state.title, weight());
         state.homeBack = outline(activity, activity.getString(R.string.remote_trust_back_devices));
         state.homeBack.setTextSize(12);
@@ -1207,7 +1207,7 @@ public final class RemoteTrustDialog {
         root.addView(state.typeRow, topMargin(matchWrap(), 10));
 
         state.header = row(activity);
-        state.summary = text(activity, activity.getString(R.string.remote_trust_config_manage_hint), 13, "#5F6368", false);
+        state.summary = text(activity, activity.getString(R.string.remote_trust_config_manage_hint), 13, ResUtil.colorOnSurfaceVariant(activity), false);
         state.header.addView(state.summary, weight());
         state.refresh = outline(activity, activity.getString(R.string.remote_trust_refresh_short));
         state.header.addView(state.refresh, fixed(activity, 72, 34));
@@ -1232,7 +1232,7 @@ public final class RemoteTrustDialog {
         state.add.setTextSize(12);
         state.edit.setTextSize(12);
         state.delete.setTextSize(12);
-        state.delete.setTextColor(Color.parseColor("#B3261E"));
+        state.delete.setTextColor(ResUtil.colorError(activity));
         state.delete.setStrokeColor(ColorStateList.valueOf(Color.parseColor("#F2B8B5")));
         state.actionsRow.addView(state.home, weight());
         state.actionsRow.addView(state.add, leftWeight(activity, 6));
@@ -1416,14 +1416,14 @@ public final class RemoteTrustDialog {
         textBox.setOrientation(LinearLayoutCompat.VERTICAL);
         String title = configTitle(item);
         String urlValue = safe(item, "url");
-        MaterialTextView name = text(activity, title, 13, "#202124", active);
+        MaterialTextView name = text(activity, title, 13, ResUtil.colorOnSurface(activity), active);
         name.setSingleLine(false);
         name.setHorizontallyScrolling(false);
         name.setMaxLines(TextUtils.equals(title, urlValue) ? 3 : 1);
         name.setEllipsize(TextUtils.TruncateAt.END);
         textBox.addView(name, matchWrap());
         if (!TextUtils.equals(title, urlValue) && !TextUtils.isEmpty(urlValue)) {
-            MaterialTextView url = text(activity, urlValue, 12, "#5F6368", false);
+            MaterialTextView url = text(activity, urlValue, 12, ResUtil.colorOnSurfaceVariant(activity), false);
             url.setSingleLine(false);
             url.setHorizontallyScrolling(false);
             url.setMaxLines(2);
@@ -1451,7 +1451,7 @@ public final class RemoteTrustDialog {
     private static void addConfigUseLine(Context context, LinearLayoutCompat card, ConfigDialogState state, JsonObject item) {
         int status = configUseStatusFor(state, item);
         if (status == HOME_STATUS_NONE) return;
-        MaterialTextView view = text(context, configUseStatusText(context, state), 12, homeStatusColor(status), true);
+        MaterialTextView view = text(context, configUseStatusText(context, state), 12, homeStatusColor(context, status), true);
         view.setPadding(0, dp(context, 6), 0, 0);
         card.addView(view, matchWrap());
     }
@@ -1471,13 +1471,13 @@ public final class RemoteTrustDialog {
         if (payloadType(item) != 0) return;
         int status = homeStatusFor(state, item);
         if (status != HOME_STATUS_NONE) {
-            MaterialTextView home = text(context, homeStatusText(context, state), 12, homeStatusColor(status), true);
+            MaterialTextView home = text(context, homeStatusText(context, state), 12, homeStatusColor(context, status), true);
             home.setPadding(0, dp(context, 6), 0, 0);
             card.addView(home, matchWrap());
             return;
         }
         if (active && !TextUtils.isEmpty(safe(item, "homeName"))) {
-            MaterialTextView home = text(context, context.getString(R.string.remote_trust_config_home_label, safe(item, "homeName")), 12, "#137333", false);
+            MaterialTextView home = text(context, context.getString(R.string.remote_trust_config_home_label, safe(item, "homeName")), 12, Color.parseColor("#137333"), false);
             home.setPadding(0, dp(context, 5), 0, 0);
             card.addView(home, matchWrap());
         }
@@ -1495,10 +1495,10 @@ public final class RemoteTrustDialog {
         return context.getString(R.string.remote_trust_config_home_status_setting, name);
     }
 
-    private static String homeStatusColor(int status) {
-        if (status == HOME_STATUS_SUCCESS) return "#137333";
-        if (status == HOME_STATUS_FAILED) return "#B3261E";
-        return "#174EA6";
+    private static int homeStatusColor(Context context, int status) {
+        if (status == HOME_STATUS_SUCCESS) return Color.parseColor("#137333");
+        if (status == HOME_STATUS_FAILED) return ResUtil.colorError(context);
+        return ResUtil.colorPrimary(context);
     }
 
     private static void updateConfigActions(FragmentActivity activity, ConfigDialogState state) {
@@ -1685,7 +1685,7 @@ public final class RemoteTrustDialog {
         item.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         item.setClickable(true);
         item.setFocusable(true);
-        MaterialTextView url = text(context, safe(payload, "url"), 13, "#202124", selected);
+        MaterialTextView url = text(context, safe(payload, "url"), 13, ResUtil.colorOnSurface(context), selected);
         url.setTextIsSelectable(false);
         url.setClickable(false);
         url.setFocusable(false);
@@ -1881,14 +1881,14 @@ public final class RemoteTrustDialog {
             item.setClickable(TextUtils.isEmpty(state.settingHomeKey));
             item.setFocusable(TextUtils.isEmpty(state.settingHomeKey));
             LinearLayoutCompat top = row(activity);
-            MaterialTextView name = text(activity, safe(site, "name"), 14, "#202124", true);
+            MaterialTextView name = text(activity, safe(site, "name"), 14, ResUtil.colorOnSurface(activity), true);
             name.setMaxLines(2);
             name.setEllipsize(TextUtils.TruncateAt.END);
             top.addView(name, weight());
-            if (setting) top.addView(siteStateLabel(activity, R.string.remote_trust_config_home_setting, "#174EA6"), fixed(activity, 74, 28));
-            else if (bool(site, "selected")) top.addView(siteStateLabel(activity, R.string.remote_trust_config_current, "#137333"), fixed(activity, 58, 28));
+            if (setting) top.addView(siteStateLabel(activity, R.string.remote_trust_config_home_setting, ResUtil.colorPrimary(activity)), fixed(activity, 74, 28));
+            else if (bool(site, "selected")) top.addView(siteStateLabel(activity, R.string.remote_trust_config_current, Color.parseColor("#137333")), fixed(activity, 58, 28));
             item.addView(top, matchWrap());
-            MaterialTextView key = text(activity, safe(site, "key"), 12, "#5F6368", false);
+            MaterialTextView key = text(activity, safe(site, "key"), 12, ResUtil.colorOnSurfaceVariant(activity), false);
             key.setPadding(0, dp(activity, 4), 0, 0);
             key.setMaxLines(1);
             key.setEllipsize(TextUtils.TruncateAt.END);
@@ -1899,7 +1899,7 @@ public final class RemoteTrustDialog {
         if (state.contentScroll != null && TextUtils.isEmpty(state.settingHomeKey)) state.contentScroll.post(() -> state.contentScroll.scrollTo(0, 0));
     }
 
-    private static MaterialTextView siteStateLabel(Context context, int resId, String color) {
+    private static MaterialTextView siteStateLabel(Context context, int resId, int color) {
         MaterialTextView view = text(context, context.getString(resId), 12, color, true);
         view.setGravity(Gravity.CENTER);
         view.setMaxLines(1);
@@ -2898,7 +2898,7 @@ public final class RemoteTrustDialog {
         LinearLayoutCompat root = new LinearLayoutCompat(context);
         root.setOrientation(LinearLayoutCompat.VERTICAL);
         root.setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14));
-        root.setBackground(background(context, "#FFFFFF", Color.TRANSPARENT, 16));
+        root.setBackground(background(context, ResUtil.colorSurface(context), Color.TRANSPARENT, 16));
         return root;
     }
 
@@ -2914,29 +2914,29 @@ public final class RemoteTrustDialog {
     }
 
     private static MaterialTextView sectionTitle(Context context, String value) {
-        MaterialTextView view = text(context, value, 15, "#202124", true);
+        MaterialTextView view = text(context, value, 15, ResUtil.colorOnSurface(context), true);
         view.setTypeface(view.getTypeface(), Typeface.BOLD);
         return view;
     }
 
     private static MaterialTextView caption(Context context, int resId) {
-        return text(context, context.getString(resId), 12, "#5F6368", false);
+        return text(context, context.getString(resId), 12, ResUtil.colorOnSurfaceVariant(context), false);
     }
 
     private static MaterialTextView panel(Context context, String value) {
-        MaterialTextView view = text(context, value, 13, "#3C4043", false);
+        MaterialTextView view = text(context, value, 13, ResUtil.colorOnSurface(context), false);
         view.setTextIsSelectable(true);
         view.setLineSpacing(0, 1.08f);
         view.setPadding(dp(context, 10), dp(context, 9), dp(context, 10), dp(context, 9));
-        view.setBackground(background(context, "#F8F9FA", Color.parseColor("#DADCE0"), 8));
+        view.setBackground(background(context, ResUtil.colorSurfaceVariant(context), ResUtil.colorOutlineVariant(context), 8));
         return view;
     }
 
     private static LinearLayoutCompat statusDetailPanel(Context context, RemoteProfile profile, Binding binding) {
         LinearLayoutCompat card = card(context);
-        MaterialTextView title = text(context, context.getString(R.string.remote_trust_local_status), 14, "#202124", true);
+        MaterialTextView title = text(context, context.getString(R.string.remote_trust_local_status), 14, ResUtil.colorOnSurface(context), true);
         card.addView(title, matchWrap());
-        MaterialTextView detail = text(context, localStatus(context, profile) + serviceSuffix(binding), 12, "#5F6368", false);
+        MaterialTextView detail = text(context, localStatus(context, profile) + serviceSuffix(binding), 12, ResUtil.colorOnSurfaceVariant(context), false);
         detail.setPadding(0, dp(context, 4), 0, 0);
         card.addView(detail, matchWrap());
         return card;
@@ -2949,7 +2949,7 @@ public final class RemoteTrustDialog {
 
     private static LinearLayoutCompat serverTitleRow(Context context, Binding binding) {
         LinearLayoutCompat top = row(context);
-        MaterialTextView title = text(context, context.getString(R.string.remote_trust_settings_title), 15, "#202124", true);
+        MaterialTextView title = text(context, context.getString(R.string.remote_trust_settings_title), 15, ResUtil.colorOnSurface(context), true);
         title.setTypeface(title.getTypeface(), Typeface.BOLD);
         top.addView(title, weight());
         MaterialButton qr = iconButton(context, R.drawable.ic_remote_qr, context.getString(R.string.remote_trust_server_qr));
@@ -3001,7 +3001,7 @@ public final class RemoteTrustDialog {
         top.addView(edit, fixed(context, 36, 32));
         card.addView(top, matchWrap());
         String server = profile == null ? "-" : (TextUtils.isEmpty(profile.serverUrl) ? profile.serverOrigin : profile.serverUrl);
-        MaterialTextView text = text(context, server, 13, "#3C4043", false);
+        MaterialTextView text = text(context, server, 13, ResUtil.colorOnSurface(context), false);
         text.setTextIsSelectable(true);
         text.setLineSpacing(0, 1.08f);
         text.setPadding(0, dp(context, 6), 0, 0);
@@ -3012,7 +3012,7 @@ public final class RemoteTrustDialog {
     private static LinearLayoutCompat commandResultPanel(Context context, Binding binding) {
         LinearLayoutCompat card = card(context);
         LinearLayoutCompat top = row(context);
-        MaterialTextView title = text(context, context.getString(R.string.remote_trust_command_log_title), 14, "#202124", true);
+        MaterialTextView title = text(context, context.getString(R.string.remote_trust_command_log_title), 14, ResUtil.colorOnSurface(context), true);
         top.addView(title, weight());
         MaterialButton copy = iconButton(context, R.drawable.ic_remote_copy, context.getString(R.string.remote_trust_copy));
         copy.setOnClickListener(v -> copyText(context, context.getString(R.string.remote_trust_command_log_title), binding.lastResult, R.string.remote_trust_result_copied));
@@ -3022,7 +3022,7 @@ public final class RemoteTrustDialog {
         NestedScrollView scroll = new NestedScrollView(context);
         scroll.setFillViewport(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        MaterialTextView detail = text(context, binding.lastResult, 12, "#3C4043", false);
+        MaterialTextView detail = text(context, binding.lastResult, 12, ResUtil.colorOnSurface(context), false);
         detail.setTextIsSelectable(true);
         detail.setLineSpacing(0, 1.08f);
         detail.setPadding(0, dp(context, 6), dp(context, 4), dp(context, 6));
@@ -3034,7 +3034,7 @@ public final class RemoteTrustDialog {
     private static LinearLayoutCompat servicePanel(Context context, Binding binding, String state, String detail) {
         LinearLayoutCompat card = card(context);
         LinearLayoutCompat row = row(context);
-        MaterialTextView title = text(context, state, 14, "#202124", true);
+        MaterialTextView title = text(context, state, 14, ResUtil.colorOnSurface(context), true);
         row.addView(title, weight());
         if (!TextUtils.isEmpty(binding.diagnostics)) {
             MaterialButton copy = iconButton(context, R.drawable.ic_remote_copy, context.getString(R.string.remote_trust_copy_diagnostics));
@@ -3044,7 +3044,7 @@ public final class RemoteTrustDialog {
         }
         card.addView(row, matchWrap());
         if (!TextUtils.isEmpty(detail)) {
-            MaterialTextView text = text(context, detail, 12, "#5F6368", false);
+            MaterialTextView text = text(context, detail, 12, ResUtil.colorOnSurfaceVariant(context), false);
             text.setPadding(0, dp(context, 4), 0, 0);
             text.setMaxLines(5);
             text.setEllipsize(TextUtils.TruncateAt.END);
@@ -3055,7 +3055,7 @@ public final class RemoteTrustDialog {
 
     private static LinearLayoutCompat emptyPanel(Context context, String value) {
         LinearLayoutCompat card = card(context);
-        MaterialTextView text = text(context, value, 13, "#5F6368", false);
+        MaterialTextView text = text(context, value, 13, ResUtil.colorOnSurfaceVariant(context), false);
         text.setGravity(Gravity.CENTER);
         text.setPadding(0, dp(context, 8), 0, dp(context, 8));
         card.addView(text, matchWrap());
@@ -3066,15 +3066,15 @@ public final class RemoteTrustDialog {
         LinearLayoutCompat view = new LinearLayoutCompat(context);
         view.setOrientation(LinearLayoutCompat.VERTICAL);
         view.setPadding(dp(context, 10), dp(context, 9), dp(context, 10), dp(context, 9));
-        view.setBackground(background(context, "#F8F9FA", Color.parseColor("#DADCE0"), 8));
+        view.setBackground(background(context, ResUtil.colorSurfaceVariant(context), ResUtil.colorOutlineVariant(context), 8));
         return view;
     }
 
-    private static MaterialTextView text(Context context, String value, int sp, String color, boolean bold) {
+    private static MaterialTextView text(Context context, String value, int sp, int color, boolean bold) {
         MaterialTextView view = new MaterialTextView(context);
         view.setText(value);
         view.setTextSize(sp);
-        view.setTextColor(Color.parseColor(color));
+        view.setTextColor(color);
         if (bold) view.setTypeface(view.getTypeface(), Typeface.BOLD);
         return view;
     }
@@ -3087,8 +3087,8 @@ public final class RemoteTrustDialog {
         input.setMinHeight(dp(context, 46));
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setSelectAllOnFocus(false);
-        input.setTextColor(Color.BLACK);
-        input.setHintTextColor(Color.parseColor("#666666"));
+        input.setTextColor(ResUtil.colorOnSurface(context));
+        input.setHintTextColor(ResUtil.colorOnSurfaceVariant(context));
         return input;
     }
 
@@ -3096,9 +3096,9 @@ public final class RemoteTrustDialog {
         TextInputLayout layout = new TextInputLayout(context);
         layout.setHint(context.getString(hint));
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(context));
         layout.setBoxStrokeColor(ContextCompat.getColor(context, R.color.dialog_outlined_button_stroke));
-        layout.setHintTextColor(ColorStateList.valueOf(Color.parseColor("#5F6368")));
+        layout.setHintTextColor(ColorStateList.valueOf(ResUtil.colorOnSurfaceVariant(context)));
         layout.setBoxCornerRadii(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8));
         layout.addView(input, matchWrap());
         return layout;
@@ -3139,7 +3139,7 @@ public final class RemoteTrustDialog {
 
     private static MaterialButton dangerAction(Binding binding, Context context, int resId) {
         MaterialButton button = outlineAction(binding, context, resId);
-        button.setTextColor(Color.parseColor("#B3261E"));
+        button.setTextColor(ResUtil.colorError(context));
         button.setStrokeColor(ColorStateList.valueOf(Color.parseColor("#F2B8B5")));
         return button;
     }
@@ -3193,9 +3193,9 @@ public final class RemoteTrustDialog {
 
     private static MaterialButton segment(Context context, String text) {
         MaterialButton button = outline(context, text);
-        button.setBackgroundTintList(segmentBackground());
-        button.setTextColor(segmentText());
-        button.setStrokeColor(segmentStroke());
+        button.setBackgroundTintList(segmentBackground(context));
+        button.setTextColor(segmentText(context));
+        button.setStrokeColor(segmentStroke(context));
         return button;
     }
 
@@ -3203,7 +3203,7 @@ public final class RemoteTrustDialog {
         MaterialButton button = button(context, "×");
         button.setTextSize(20);
         button.setBackgroundTintList(ContextCompat.getColorStateList(context, R.color.dialog_outlined_button_bg));
-        button.setTextColor(Color.parseColor("#5F6368"));
+        button.setTextColor(ResUtil.colorOnSurfaceVariant(context));
         return button;
     }
 
@@ -3229,7 +3229,7 @@ public final class RemoteTrustDialog {
 
     private static void applyDeviceStyle(Context context, MaterialButton button, boolean online) {
         button.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(online ? "#E6F4EA" : "#FCE8E6")));
-        button.setTextColor(Color.parseColor(online ? "#137333" : "#B3261E"));
+        button.setTextColor(Color.parseColor(online ? "#137333" : ResUtil.colorError(context)));
         button.setStrokeColor(ColorStateList.valueOf(Color.parseColor(online ? "#CEEAD6" : "#F2B8B5")));
     }
 
@@ -3249,7 +3249,7 @@ public final class RemoteTrustDialog {
     private static MaterialButton listButton(Context context, String text) {
         MaterialButton button = outline(context, text);
         button.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
-        button.setTextColor(Color.parseColor("#202124"));
+        button.setTextColor(ResUtil.colorOnSurface(context));
         button.setMinHeight(dp(context, 56));
         button.setMaxLines(3);
         return button;
@@ -3263,7 +3263,7 @@ public final class RemoteTrustDialog {
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
         button.setIconPadding(dp(context, 8));
         button.setIconSize(dp(context, 18));
-        button.setIconTint(ColorStateList.valueOf(Color.parseColor(online ? "#137333" : "#B3261E")));
+        button.setIconTint(ColorStateList.valueOf(Color.parseColor(online ? "#137333" : ResUtil.colorError(context))));
         return button;
     }
 
@@ -3273,26 +3273,26 @@ public final class RemoteTrustDialog {
 
     private static View divider(Context context) {
         View view = new View(context);
-        view.setBackgroundColor(Color.parseColor("#E8EAED"));
+        view.setBackgroundColor(ResUtil.colorSecondaryContainer(context));
         view.setMinimumHeight(dp(context, 1));
         return view;
     }
 
-    private static GradientDrawable background(Context context, String color, int stroke, int radius) {
+    private static GradientDrawable background(Context context, int color, int stroke, int radius) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor(color));
+        drawable.setColor(color);
         drawable.setCornerRadius(dp(context, radius));
         if (stroke != Color.TRANSPARENT) drawable.setStroke(dp(context, 1), stroke);
         return drawable;
     }
 
     private static GradientDrawable configItemBackground(Context context, boolean active, boolean selected) {
-        if (active) return background(context, "#E6F4EA", Color.parseColor("#CEEAD6"), 8);
-        if (selected) return background(context, "#E8F0FE", Color.parseColor("#D2E3FC"), 8);
-        return background(context, "#F8F9FA", Color.parseColor("#DADCE0"), 8);
+        if (active) return background(context, Color.parseColor("#E6F4EA"), Color.parseColor("#CEEAD6"), 8);
+        if (selected) return background(context, ResUtil.colorSecondaryContainer(context), ResUtil.colorPrimaryContainer(context), 8);
+        return background(context, ResUtil.colorSurfaceVariant(context), ResUtil.colorOutlineVariant(context), 8);
     }
 
-    private static ColorStateList segmentBackground() {
+    private static ColorStateList segmentBackground(Context context) {
         return new ColorStateList(new int[][]{
                 new int[]{android.R.attr.state_checked},
                 new int[]{-android.R.attr.state_enabled},
@@ -3300,37 +3300,37 @@ public final class RemoteTrustDialog {
                 new int[]{android.R.attr.state_pressed},
                 new int[]{}
         }, new int[]{
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#F1F3F4"),
-                Color.parseColor("#E8F0FE"),
-                Color.parseColor("#E8F0FE"),
-                Color.WHITE
+                ResUtil.colorPrimary(context),
+                ResUtil.colorSurfaceVariant(context),
+                ResUtil.colorSecondaryContainer(context),
+                ResUtil.colorSecondaryContainer(context),
+                ResUtil.colorSurface(context)
         });
     }
 
-    private static ColorStateList segmentText() {
+    private static ColorStateList segmentText(Context context) {
         return new ColorStateList(new int[][]{
                 new int[]{android.R.attr.state_checked},
                 new int[]{-android.R.attr.state_enabled},
                 new int[]{}
         }, new int[]{
-                Color.WHITE,
-                Color.parseColor("#9AA0A6"),
-                Color.parseColor("#202124")
+                ResUtil.colorOnPrimary(context),
+                ResUtil.colorOnSurfaceVariant(context),
+                ResUtil.colorOnSurface(context)
         });
     }
 
-    private static ColorStateList segmentStroke() {
+    private static ColorStateList segmentStroke(Context context) {
         return new ColorStateList(new int[][]{
                 new int[]{android.R.attr.state_checked},
                 new int[]{android.R.attr.state_focused},
                 new int[]{android.R.attr.state_pressed},
                 new int[]{}
         }, new int[]{
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#0B57D0"),
-                Color.parseColor("#C8CDD2")
+                ResUtil.colorPrimary(context),
+                ResUtil.colorPrimary(context),
+                ResUtil.colorPrimary(context),
+                ResUtil.colorOutlineVariant(context)
         });
     }
 

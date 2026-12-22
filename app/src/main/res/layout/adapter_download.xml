@@ -26,7 +26,7 @@
             android:id="@+id/check"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:buttonTint="#FFD54F"
+            android:buttonTint="?attr/colorPrimary"
             android:clickable="false"
             android:focusable="false"
             android:visibility="gone" />
@@ -52,7 +52,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#FFFFFF"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="16sp" />
 
             <androidx.appcompat.widget.LinearLayoutCompat
@@ -68,7 +68,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:textColor="#E3DEF2"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="13sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -80,7 +80,7 @@
                     android:ellipsize="end"
                     android:gravity="end"
                     android:maxLines="1"
-                    android:textColor="#E3DEF2"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="13sp" />
 
             </androidx.appcompat.widget.LinearLayoutCompat>
@@ -94,7 +94,7 @@
             android:layout_height="wrap_content"
             android:gravity="center"
             android:text="›"
-            android:textColor="#FFFFFF"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="26sp"
             android:visibility="gone" />
 

@@ -123,7 +123,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
     }
 
     private void refreshSourcePill() {
-        int count = MusicLxSourceSheet.allSourceCount(MusicT4.audioSites().size());
+        int count = MusicLxSourceSheet.allSourceCount(MusicLxSourceSheet.enabledSiteCount());
         binding.source.setText("全部源 · " + count);
     }
 

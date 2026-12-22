@@ -66,14 +66,14 @@ public final class AppearanceDialog extends DialogFragment implements ThemeDialo
 
         MaterialTextView title = new MaterialTextView(requireContext());
         title.setText(titleRes);
-        title.setTextColor(Color.parseColor("#202124"));
+        title.setTextColor(ResUtil.colorOnSurface(requireContext()));
         title.setTextSize(15);
         title.setSingleLine(true);
         row.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         MaterialTextView summary = new MaterialTextView(requireContext());
         summary.setText(value);
-        summary.setTextColor(Color.parseColor("#5F6368"));
+        summary.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         summary.setTextSize(14);
         summary.setGravity(Gravity.END);
         summary.setSingleLine(true);

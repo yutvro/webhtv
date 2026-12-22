@@ -15,7 +15,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/setting_site_health_sort"
-        android:textColor="@color/black"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="20sp"
         android:textStyle="bold" />
 
@@ -32,7 +32,7 @@
             android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:text="@string/setting_site_health_enable"
-            android:textColor="@color/black"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="16sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -63,7 +63,7 @@
             android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:text="@string/setting_site_health_dialog_sort"
-            android:textColor="@color/black"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="16sp" />
 
         <com.google.android.material.button.MaterialButton

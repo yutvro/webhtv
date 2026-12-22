@@ -628,7 +628,7 @@ public class CustomCspDialog extends BaseAlertDialog {
         LinearLayoutCompat container = new LinearLayoutCompat(requireContext());
         container.setOrientation(LinearLayoutCompat.VERTICAL);
         container.setPadding(0, dp(4), 0, 0);
-        MaterialTextView title = text(getString(R.string.setting_custom_csp_recognize_title), 18, Color.BLACK, true);
+        MaterialTextView title = text(getString(R.string.setting_custom_csp_recognize_title), 18, ResUtil.colorOnSurface(requireContext()), true);
         container.addView(title, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(10);
@@ -949,8 +949,8 @@ public class CustomCspDialog extends BaseAlertDialog {
         TextInputEditText input = new TextInputEditText(requireContext());
         input.setSelectAllOnFocus(false);
         input.setSingleLine(!multiline);
-        input.setTextColor(Color.BLACK);
-        input.setHintTextColor(Color.parseColor("#666666"));
+        input.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        input.setHintTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         input.setInputType(multiline ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setGravity(multiline ? Gravity.START | Gravity.TOP : Gravity.CENTER_VERTICAL);
         return input;
@@ -967,9 +967,9 @@ public class CustomCspDialog extends BaseAlertDialog {
         TextInputLayout layout = new TextInputLayout(requireContext());
         layout.setHint(hint);
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         layout.setBoxStrokeColor(ResUtil.getColor(R.color.dialog_outlined_button_stroke));
-        layout.setHintTextColor(ColorStateList.valueOf(Color.parseColor("#5F6368")));
+        layout.setHintTextColor(ColorStateList.valueOf(ResUtil.colorOnSurfaceVariant(requireContext())));
         layout.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         container.addView(layout, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return container;
@@ -979,7 +979,7 @@ public class CustomCspDialog extends BaseAlertDialog {
         LinearLayoutCompat container = new LinearLayoutCompat(requireContext());
         container.setOrientation(LinearLayoutCompat.VERTICAL);
         container.setPadding(ResUtil.dp2px(20), ResUtil.dp2px(8), ResUtil.dp2px(20), 0);
-        MaterialTextView label = text(getString(R.string.setting_custom_csp_other_fields), 12, Color.parseColor("#5F6368"), true);
+        MaterialTextView label = text(getString(R.string.setting_custom_csp_other_fields), 12, ResUtil.colorOnSurfaceVariant(requireContext()), true);
         container.addView(label, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayoutCompat.LayoutParams buttonParams = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         buttonParams.topMargin = dp(4);
@@ -1004,9 +1004,9 @@ public class CustomCspDialog extends BaseAlertDialog {
     private TextInputLayout createOtherValueLayout(TextInputEditText input) {
         TextInputLayout layout = new TextInputLayout(requireContext());
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         layout.setBoxStrokeColor(ResUtil.getColor(R.color.dialog_outlined_button_stroke));
-        layout.setHintTextColor(ColorStateList.valueOf(Color.parseColor("#5F6368")));
+        layout.setHintTextColor(ColorStateList.valueOf(ResUtil.colorOnSurfaceVariant(requireContext())));
         layout.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return layout;
     }
@@ -1206,24 +1206,24 @@ public class CustomCspDialog extends BaseAlertDialog {
     }
 
     private int statusColor(CustomCspSetting.Item item) {
-        if (!effectiveEnabled(item)) return Color.parseColor("#6F7378");
-        return item.isValid() && !item.hasInvalidExtensions() ? Color.parseColor("#137333") : Color.parseColor("#B3261E");
+        if (!effectiveEnabled(item)) return ResUtil.colorOnSurfaceVariant(requireContext());
+        return item.isValid() && !item.hasInvalidExtensions() ? Color.parseColor("#137333") : ResUtil.colorError(requireContext());
     }
 
     private Drawable rowBackground(CustomCspSetting.Item item) {
         boolean disabled = !effectiveEnabled(item);
         StateListDrawable drawable = new StateListDrawable();
-        drawable.addState(new int[]{android.R.attr.state_focused}, rowShape("#E8F0FE", "#1A73E8", 2, 8));
-        drawable.addState(new int[]{android.R.attr.state_pressed}, rowShape("#E8F0FE", "#1A73E8", 2, 8));
-        drawable.addState(new int[]{android.R.attr.state_activated}, rowShape("#E8F0FE", "#1A73E8", 2, 8));
-        drawable.addState(new int[]{}, rowShape(disabled ? "#ECEFF1" : item.isValid() ? "#F5F6F7" : "#FFF7F7", disabled ? "#D5D9DE" : item.isValid() ? "#DADCE0" : "#F1C9C6", 1, 6));
+        drawable.addState(new int[]{android.R.attr.state_focused}, rowShape(ResUtil.colorSecondaryContainer(requireContext()), ResUtil.colorPrimary(requireContext()), 2, 8));
+        drawable.addState(new int[]{android.R.attr.state_pressed}, rowShape(ResUtil.colorSecondaryContainer(requireContext()), ResUtil.colorPrimary(requireContext()), 2, 8));
+        drawable.addState(new int[]{android.R.attr.state_activated}, rowShape(ResUtil.colorSecondaryContainer(requireContext()), ResUtil.colorPrimary(requireContext()), 2, 8));
+        drawable.addState(new int[]{}, rowShape(disabled || item.isValid() ? ResUtil.colorSurfaceVariant(requireContext()) : ResUtil.themeColor(requireContext(), com.google.android.material.R.attr.colorErrorContainer), ResUtil.colorOutlineVariant(requireContext()), 1, 6));
         return drawable;
     }
 
-    private GradientDrawable rowShape(String color, String stroke, int strokeDp, int radiusDp) {
+    private GradientDrawable rowShape(int color, int stroke, int strokeDp, int radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor(color));
-        drawable.setStroke(dp(strokeDp), Color.parseColor(stroke));
+        drawable.setColor(color);
+        drawable.setStroke(dp(strokeDp), stroke);
         drawable.setCornerRadius(dp(radiusDp));
         return drawable;
     }
@@ -1244,7 +1244,7 @@ public class CustomCspDialog extends BaseAlertDialog {
         view.setSingleLine(true);
         view.setPadding(dp(8), dp(3), dp(8), dp(3));
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.WHITE);
+        drawable.setColor(ResUtil.colorSurface(requireContext()));
         drawable.setStroke(dp(1), color);
         drawable.setCornerRadius(dp(6));
         view.setBackground(drawable);
@@ -1256,11 +1256,11 @@ public class CustomCspDialog extends BaseAlertDialog {
     }
 
     private int titleColor(boolean enabled) {
-        return Color.parseColor(enabled ? "#202124" : "#8A8D91");
+        return enabled ? ResUtil.colorOnSurface(requireContext()) : ResUtil.colorOnSurfaceVariant(requireContext());
     }
 
     private int detailColor(boolean disabled) {
-        return Color.parseColor(disabled ? "#9AA0A6" : "#5F6368");
+        return ResUtil.colorOnSurfaceVariant(requireContext());
     }
 
     private void addDetail(LinearLayoutCompat root, String value) {
@@ -1283,7 +1283,7 @@ public class CustomCspDialog extends BaseAlertDialog {
         button.setMinimumHeight(dp(36));
         button.setPadding(dp(6), 0, dp(6), 0);
         ColorStateList bg = ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_bg : R.color.dialog_outlined_button_bg);
-        ColorStateList fg = danger ? ColorStateList.valueOf(Color.parseColor("#B3261E")) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
+        ColorStateList fg = danger ? ColorStateList.valueOf(ResUtil.colorError(requireContext())) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
         button.setBackgroundTintList(bg);
         button.setTextColor(fg);
         if (!tonal) {
@@ -1303,7 +1303,7 @@ public class CustomCspDialog extends BaseAlertDialog {
         AppCompatImageButton button = new AppCompatImageButton(requireContext());
         button.setBackgroundResource(R.drawable.selector_dialog_switch);
         button.setImageResource(icon);
-        button.setColorFilter(Color.parseColor("#5F6368"));
+        button.setColorFilter(ResUtil.colorOnSurfaceVariant(requireContext()));
         button.setContentDescription(getString(contentDescription));
         button.setFocusable(true);
         button.setPadding(dp(8), dp(8), dp(8), dp(8));

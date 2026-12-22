@@ -349,7 +349,7 @@ public class WebHomeExtensionDebugDialog extends BaseAlertDialog implements Home
         binding.networkRows.removeAllViews();
         binding.networkRows.addView(networkRow(null, false));
         if (visible.isEmpty()) {
-            MaterialTextView empty = networkText(getString(R.string.web_home_extension_network_empty), 14, Color.parseColor("#5F6368"), false);
+            MaterialTextView empty = networkText(getString(R.string.web_home_extension_network_empty), 14, ResUtil.colorOnSurfaceVariant(requireContext()), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, dp(22), 0, dp(22));
             binding.networkRows.addView(empty, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -754,7 +754,7 @@ public class WebHomeExtensionDebugDialog extends BaseAlertDialog implements Home
         row.setOrientation(LinearLayoutCompat.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(8), dp(6), dp(8), dp(6));
-        row.setBackgroundColor(entry == null ? Color.parseColor("#F5F6F7") : selected ? Color.parseColor("#DCEBFF") : entry.isError() ? Color.parseColor("#FFF1F1") : Color.WHITE);
+        row.setBackgroundColor(entry == null ? ResUtil.colorSurfaceVariant(requireContext()) : selected ? ResUtil.colorPrimaryContainer(requireContext()) : entry.isError() ? ResUtil.themeColor(requireContext(), com.google.android.material.R.attr.colorErrorContainer) : ResUtil.colorSurface(requireContext()));
         row.addView(networkCell(entry == null ? "#" : String.valueOf(entry.id), 46, color(entry), entry == null));
         row.addView(networkCell(entry == null ? "Time" : entry.time, 104, color(entry), entry == null));
         row.addView(networkCell(entry == null ? "Type" : entry.displayKind(), 82, color(entry), entry == null));
@@ -781,7 +781,7 @@ public class WebHomeExtensionDebugDialog extends BaseAlertDialog implements Home
     }
 
     private MaterialTextView networkUrlCell(String value, boolean header) {
-        MaterialTextView view = networkText(value, 12, header ? Color.BLACK : Color.parseColor("#174EA6"), header);
+        MaterialTextView view = networkText(value, 12, header ? ResUtil.colorOnSurface(requireContext()) : ResUtil.colorPrimary(requireContext()), header);
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         view.setMinWidth(dp(620));
         view.setLayoutParams(params);
@@ -800,15 +800,15 @@ public class WebHomeExtensionDebugDialog extends BaseAlertDialog implements Home
     }
 
     private int color(NetworkEntry entry) {
-        if (entry == null) return Color.BLACK;
-        if (entry.isError()) return Color.parseColor("#B3261E");
-        if (entry.isPending()) return Color.parseColor("#5F6368");
-        return Color.parseColor("#202124");
+        if (entry == null) return ResUtil.colorOnSurface(requireContext());
+        if (entry.isError()) return ResUtil.colorError(requireContext());
+        if (entry.isPending()) return ResUtil.colorOnSurfaceVariant(requireContext());
+        return ResUtil.colorOnSurface(requireContext());
     }
 
     private int statusColor(NetworkEntry entry) {
-        if (entry == null) return Color.BLACK;
-        if (entry.isError()) return Color.parseColor("#B3261E");
+        if (entry == null) return ResUtil.colorOnSurface(requireContext());
+        if (entry.isError()) return ResUtil.colorError(requireContext());
         if (entry.status >= 200 && entry.status < 400) return Color.parseColor("#137333");
         return color(entry);
     }

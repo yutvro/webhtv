@@ -174,12 +174,12 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setOrientation(LinearLayoutCompat.HORIZONTAL);
         root.addView(header, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        header.addView(text(config.displayName(), 15, Color.BLACK, true), new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(text(config.displayName(), 15, ResUtil.colorOnSurface(requireContext()), true), new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         header.addView(badge(status(config), statusColor(config)));
 
         addDetail(root, config.url);
         addDetail(root, meta(config));
-        if (!TextUtils.isEmpty(config.lastError)) addDetail(root, getString(R.string.playback_remote_sync_last_error, config.lastError), Color.parseColor("#B3261E"));
+        if (!TextUtils.isEmpty(config.lastError)) addDetail(root, getString(R.string.playback_remote_sync_last_error, config.lastError), ResUtil.colorError(requireContext()));
 
         LinearLayoutCompat actions = new LinearLayoutCompat(requireContext());
         actions.setGravity(Gravity.CENTER_VERTICAL);
@@ -335,7 +335,7 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
 
     private int statusColor(RemoteSyncConfig config) {
         if (config.enabled && config.isUsable()) return Color.parseColor("#137333");
-        return Color.parseColor("#5F6368");
+        return ResUtil.colorOnSurfaceVariant(requireContext());
     }
 
     private RemoteSyncConfig copy(RemoteSyncConfig source) {
@@ -423,7 +423,7 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
         button.setMinimumHeight(dp(36));
         button.setPadding(dp(6), 0, dp(6), 0);
         ColorStateList bg = ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_bg : R.color.dialog_outlined_button_bg);
-        ColorStateList fg = danger ? ColorStateList.valueOf(Color.parseColor("#B3261E")) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
+        ColorStateList fg = danger ? ColorStateList.valueOf(ResUtil.colorError(requireContext())) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
         button.setBackgroundTintList(bg);
         button.setTextColor(fg);
         if (!tonal) {
@@ -434,7 +434,7 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
     }
 
     private void addDetail(LinearLayoutCompat root, String value) {
-        addDetail(root, value, Color.parseColor("#5F6368"));
+        addDetail(root, value, ResUtil.colorOnSurfaceVariant(requireContext()));
     }
 
     private void addDetail(LinearLayoutCompat root, String value, int color) {
@@ -461,7 +461,7 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
         view.setSingleLine(true);
         view.setPadding(dp(8), dp(3), dp(8), dp(3));
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor("#FFFFFF"));
+        drawable.setColor(ResUtil.colorSurface(requireContext()));
         drawable.setStroke(dp(1), color);
         drawable.setCornerRadius(dp(6));
         view.setBackground(drawable);
@@ -470,8 +470,8 @@ public class PlaybackRemoteSyncDialog extends BaseAlertDialog {
 
     private GradientDrawable rowBackground(RemoteSyncConfig config) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor("#F5F6F7"));
-        drawable.setStroke(dp(1), Color.parseColor(config.isUsable() ? "#DADCE0" : "#E2E5E8"));
+        drawable.setColor(ResUtil.colorSurfaceVariant(requireContext()));
+        drawable.setStroke(dp(1), ResUtil.colorOutlineVariant(requireContext()));
         drawable.setCornerRadius(dp(6));
         return drawable;
     }

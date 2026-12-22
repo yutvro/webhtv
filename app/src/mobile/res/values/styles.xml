@@ -90,15 +90,15 @@
         <item name="titleTextColor">@color/white</item>
     </style>
 
-    <style name="ToolbarPopupTheme" parent="ThemeOverlay.Material3.Light">
+    <style name="ToolbarPopupTheme">
         <item name="android:popupBackground">@drawable/shape_toolbar_popup</item>
-        <item name="android:textColorPrimary">#18333A</item>
-        <item name="android:textColorSecondary">#5D7278</item>
-        <item name="android:colorControlNormal">#2D4C55</item>
-        <item name="colorControlNormal">#2D4C55</item>
-        <item name="colorSurface">#F2FFFFFF</item>
-        <item name="colorOnSurface">#18333A</item>
-        <item name="colorOnSurfaceVariant">#5D7278</item>
+        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
+        <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
+        <item name="android:colorControlNormal">?attr/colorOnSurfaceVariant</item>
+        <item name="colorControlNormal">?attr/colorOnSurfaceVariant</item>
+        <item name="colorSurface">?attr/colorSurface</item>
+        <item name="colorOnSurface">?attr/colorOnSurface</item>
+        <item name="colorOnSurfaceVariant">?attr/colorOnSurfaceVariant</item>
         <item name="popupMenuStyle">@style/ToolbarPopupMenu</item>
         <item name="android:popupMenuStyle">@style/ToolbarPopupMenu</item>
         <item name="textAppearanceLargePopupMenu">@style/ToolbarPopupTextAppearance</item>
@@ -112,7 +112,7 @@
     </style>
 
     <style name="ToolbarPopupTextAppearance" parent="TextAppearance.AppCompat.Widget.PopupMenu.Large">
-        <item name="android:textColor">#18333A</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
         <item name="android:textSize">15sp</item>
     </style>
 

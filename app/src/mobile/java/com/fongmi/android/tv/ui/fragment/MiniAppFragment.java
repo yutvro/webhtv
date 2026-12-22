@@ -45,6 +45,7 @@ import com.fongmi.android.tv.miniapp.MiniItem;
 import com.fongmi.android.tv.miniapp.MiniRule;
 import com.fongmi.android.tv.miniapp.MiniStore;
 import com.fongmi.android.tv.setting.AdultFilter;
+import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.utils.FileUtil;
@@ -106,16 +107,8 @@ public class MiniAppFragment extends BaseFragment {
     }
 
     /** 网格总跨度：可被 1~6 列与 text_2~text_5 整除。 */
-    // V2 浅色双列白卡：浅紫底、主程序紫 #6A5ACD（顶栏/选中/导入）、白卡小药丸
-    private static final int COLOR_BG = 0xFFF6F3FF;
-    private static final int COLOR_PRIMARY = 0xFF6A5ACD;
-    private static final int COLOR_CARD = 0xFFFFFFFF;
-    private static final int COLOR_CARD_SELECTED = 0xFFEDE9FF;
-    private static final int COLOR_TITLE = 0xFF2B2140;
-    private static final int COLOR_MUTED = 0xFF7A6FA0;
-    private static final int COLOR_STROKE = 0xFFE4DCF8;
-    private static final int COLOR_CHIP_BG = 0xFFEDE9FB;
-    private static final int COLOR_CHIP_TEXT = 0xFF55439E;
+    // 背景/文字随主程序主题（DynamicColors DayNight）：页 surfaceVariant、顶栏/选中 primary、
+    // 卡 surface、选中卡 secondaryContainer、小药丸 secondaryContainer/onSecondaryContainer。
 
     private static final int SPAN_TOTAL = 60;
     private static final String KEY_COLUMNS = "mini_ui_columns";
@@ -187,7 +180,7 @@ public class MiniAppFragment extends BaseFragment {
 
     @Override
     protected void initView() {
-        binding.getRoot().setBackgroundColor(COLOR_BG);
+        binding.getRoot().setBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         columns = clampColumns(Prefers.getInt(KEY_COLUMNS, 3));
         currentGroup = Prefers.getString(KEY_GROUP, "");
         GridLayoutManager layout = new GridLayoutManager(requireContext(), SPAN_TOTAL);
@@ -782,7 +775,7 @@ public class MiniAppFragment extends BaseFragment {
             "sort".equals(key) ? R.string.mini_sort : "area".equals(key) ? R.string.mini_area : R.string.mini_year
         );
         label.setTextSize(13);
-        label.setTextColor(COLOR_MUTED);
+        label.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         label.setPadding(0, dp(4), dp(8), dp(4));
         row.addView(label);
         HorizontalScrollView scroll = new HorizontalScrollView(requireContext());
@@ -1917,12 +1910,12 @@ public class MiniAppFragment extends BaseFragment {
         TypedArray array = requireContext()
             .getTheme()
             .obtainStyledAttributes(new int[] { androidx.appcompat.R.attr.colorPrimary });
-        int color = array.getColor(0, COLOR_PRIMARY);
+        int color = array.getColor(0, ResUtil.colorPrimary(requireContext()));
         array.recycle();
         return color;
     }
 
-    /** 分组/分类小药丸：选中主紫白字，未选浅紫底深紫字。 */
+    /** 分组/分类小药丸：选中 primary/onPrimary，未选 secondaryContainer/onSecondaryContainer。 */
     private TextView chipView(String label, boolean selected) {
         TextView chip = new TextView(requireContext());
         chip.setText(label);
@@ -1937,9 +1930,9 @@ public class MiniAppFragment extends BaseFragment {
         chip.setLayoutParams(params);
         GradientDrawable background = new GradientDrawable();
         background.setCornerRadius(dp(18));
-        background.setColor(selected ? COLOR_PRIMARY : COLOR_CHIP_BG);
+        background.setColor(selected ? ResUtil.colorPrimary(requireContext()) : ResUtil.colorSecondaryContainer(requireContext()));
         chip.setBackground(background);
-        chip.setTextColor(selected ? Color.WHITE : COLOR_CHIP_TEXT);
+        chip.setTextColor(selected ? ResUtil.colorOnPrimary(requireContext()) : ResUtil.colorOnSecondaryContainer(requireContext()));
         if (selected) chip.setTypeface(chip.getTypeface(), Typeface.BOLD);
         return chip;
     }
@@ -1947,8 +1940,8 @@ public class MiniAppFragment extends BaseFragment {
     private GradientDrawable cardBackground(boolean selected) {
         GradientDrawable background = new GradientDrawable();
         background.setCornerRadius(dp(18));
-        background.setColor(selected ? COLOR_CARD_SELECTED : COLOR_CARD);
-        background.setStroke(dp(selected ? 2 : 1), selected ? COLOR_PRIMARY : COLOR_STROKE);
+        background.setColor(selected ? ResUtil.colorSecondaryContainer(requireContext()) : ResUtil.colorSurface(requireContext()));
+        background.setStroke(dp(selected ? 2 : 1), selected ? ResUtil.colorPrimary(requireContext()) : ResUtil.colorOutlineVariant(requireContext()));
         return background;
     }
 
@@ -2598,14 +2591,14 @@ public class MiniAppFragment extends BaseFragment {
                 title.setText(row.header);
                 title.setTextSize(16);
                 title.setTypeface(title.getTypeface(), Typeface.BOLD);
-                title.setTextColor(COLOR_TITLE);
+                title.setTextColor(ResUtil.colorOnSurface(root.getContext()));
                 title.setSingleLine(true);
                 title.setEllipsize(TextUtils.TruncateAt.END);
                 header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                 TextView count = new TextView(root.getContext());
                 count.setText(getString(R.string.mini_group_count, row.count));
                 count.setTextSize(13);
-                count.setTextColor(COLOR_MUTED);
+                count.setTextColor(ResUtil.colorOnSurfaceVariant(root.getContext()));
                 header.addView(count);
                 return;
             }
@@ -2617,8 +2610,8 @@ public class MiniAppFragment extends BaseFragment {
             layout.setMinimumHeight(dp(128));
             GradientDrawable background = new GradientDrawable();
             background.setCornerRadius(dp(18));
-            background.setColor(selected ? COLOR_CARD_SELECTED : COLOR_CARD);
-            background.setStroke(dp(selected ? 2 : 1), selected ? COLOR_PRIMARY : COLOR_STROKE);
+            background.setColor(selected ? ResUtil.colorSecondaryContainer(root.getContext()) : ResUtil.colorSurface(root.getContext()));
+            background.setStroke(dp(selected ? 2 : 1), selected ? ResUtil.colorPrimary(root.getContext()) : ResUtil.colorOutlineVariant(root.getContext()));
             layout.setBackground(background);
             FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2655,12 +2648,12 @@ public class MiniAppFragment extends BaseFragment {
                 check.setText(selected ? "\u2713" : "");
                 check.setTextSize(15);
                 check.setTypeface(check.getTypeface(), Typeface.BOLD);
-                check.setTextColor(Color.WHITE);
+                check.setTextColor(ResUtil.colorOnPrimary(root.getContext()));
                 check.setGravity(Gravity.CENTER);
                 GradientDrawable checkBg = new GradientDrawable();
                 checkBg.setShape(GradientDrawable.OVAL);
-                checkBg.setColor(selected ? COLOR_PRIMARY : COLOR_CHIP_BG);
-                if (!selected) checkBg.setStroke(dp(1), 0xFFC9BFF0);
+                checkBg.setColor(selected ? ResUtil.colorPrimary(root.getContext()) : ResUtil.colorSecondaryContainer(root.getContext()));
+                if (!selected) checkBg.setStroke(dp(1), ResUtil.colorOutlineVariant(root.getContext()));
                 check.setBackground(checkBg);
                 top.addView(check, new LinearLayout.LayoutParams(dp(26), dp(26)));
             } else {
@@ -2671,14 +2664,14 @@ public class MiniAppFragment extends BaseFragment {
                     TextView pill = new TextView(root.getContext());
                     pill.setText(tag);
                     pill.setTextSize(11);
-                    pill.setTextColor(COLOR_PRIMARY);
+                    pill.setTextColor(ResUtil.colorPrimary(root.getContext()));
                     pill.setSingleLine(true);
                     pill.setEllipsize(TextUtils.TruncateAt.END);
                     pill.setMaxWidth(dp(64));
                     pill.setPadding(dp(9), dp(3), dp(9), dp(3));
                     GradientDrawable pillBg = new GradientDrawable();
                     pillBg.setCornerRadius(dp(12));
-                    pillBg.setColor(COLOR_CHIP_BG);
+                    pillBg.setColor(ResUtil.colorSecondaryContainer(root.getContext()));
                     pill.setBackground(pillBg);
                     top.addView(pill);
                 }
@@ -2687,7 +2680,7 @@ public class MiniAppFragment extends BaseFragment {
             title.setText(rule.title);
             title.setTextSize(16);
             title.setTypeface(title.getTypeface(), Typeface.BOLD);
-            title.setTextColor(COLOR_TITLE);
+            title.setTextColor(ResUtil.colorOnSurface(root.getContext()));
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
@@ -2707,7 +2700,7 @@ public class MiniAppFragment extends BaseFragment {
             TextView subtitle = new TextView(root.getContext());
             subtitle.setText(meta.toString());
             subtitle.setTextSize(12);
-            subtitle.setTextColor(COLOR_MUTED);
+            subtitle.setTextColor(ResUtil.colorOnSurfaceVariant(root.getContext()));
             subtitle.setSingleLine(true);
             subtitle.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
@@ -2737,7 +2730,7 @@ public class MiniAppFragment extends BaseFragment {
 
         private int iconColor(String title) {
             int[] palette = {
-                COLOR_PRIMARY, 0xFFEC407A, 0xFFFB8C00, 0xFF2E9E6B,
+                0xFF6A5ACD, 0xFFEC407A, 0xFFFB8C00, 0xFF2E9E6B,
                 0xFF42A5F5, 0xFF00A8A8, 0xFFAB47BC, 0xFFF2B01E,
             };
             int hash = title == null ? 0 : Math.abs(title.hashCode());
@@ -2789,7 +2782,7 @@ public class MiniAppFragment extends BaseFragment {
                 LinearLayout layout = column(root);
                 if (type.startsWith("line")) {
                     View divider = new View(root.getContext());
-                    divider.setBackgroundColor(0x336A5ACD);
+                    divider.setBackgroundColor(ResUtil.colorOutlineVariant(root.getContext()));
                     layout.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
                 }
                 if (!TextUtils.isEmpty(item.title)) {
@@ -2916,12 +2909,12 @@ public class MiniAppFragment extends BaseFragment {
             TextView badge = new TextView(root.getContext());
             badge.setText(selected ? "✓" : "");
             badge.setTextSize(14);
-            badge.setTextColor(Color.WHITE);
+            badge.setTextColor(ResUtil.colorOnPrimary(root.getContext()));
             badge.setGravity(Gravity.CENTER);
             GradientDrawable background = new GradientDrawable();
             background.setShape(GradientDrawable.OVAL);
-            background.setColor(selected ? COLOR_PRIMARY : COLOR_CARD);
-            if (!selected) background.setStroke(dp(1), COLOR_STROKE);
+            background.setColor(selected ? ResUtil.colorPrimary(root.getContext()) : ResUtil.colorSurface(root.getContext()));
+            if (!selected) background.setStroke(dp(1), ResUtil.colorOutlineVariant(root.getContext()));
             badge.setBackground(background);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(24), dp(24));
             params.gravity = Gravity.TOP | Gravity.END;
@@ -2941,7 +2934,7 @@ public class MiniAppFragment extends BaseFragment {
             TextView view = new TextView(root.getContext());
             view.setText(value == null ? "" : value);
             view.setTextSize(sizeSp);
-            view.setTextColor(bold ? COLOR_TITLE : COLOR_MUTED);
+            view.setTextColor(bold ? ResUtil.colorOnSurface(root.getContext()) : ResUtil.colorOnSurfaceVariant(root.getContext()));
             if (bold) view.setTypeface(view.getTypeface(), Typeface.BOLD);
             view.setPadding(dp(4), dp(2), dp(4), dp(2));
             root.addView(view);

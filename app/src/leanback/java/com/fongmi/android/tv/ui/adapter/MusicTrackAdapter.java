@@ -58,7 +58,10 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
                 && item.id != null && item.id.equals(MusicPlayer.current().id);
         holder.binding.title.setText((current ? "♪ " : "") + item.name);
         holder.binding.title.setTypeface(Typeface.DEFAULT, current ? Typeface.BOLD : Typeface.NORMAL);
-        holder.binding.title.setTextColor(current ? 0xFF0A5CBD : 0xFF23202B);
+        holder.binding.title.setTextColor(com.google.android.material.color.MaterialColors.getColor(
+                holder.itemView, current
+                        ? com.google.android.material.R.attr.colorPrimary
+                        : com.google.android.material.R.attr.colorOnSurface, 0xFF888888));
         holder.binding.subtitle.setText(item.subtitle());
         String sources = sourceLabels(item);
         holder.binding.sourceBadge.setVisibility(sources.isEmpty() ? View.GONE : View.VISIBLE);

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 播放页按钮/选项底：主题 surfaceContainer -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#F5FFFFFF" />
-    <stroke android:width="1dp" android:color="#E8D5C8" />
+    <solid android:color="?attr/colorSurfaceContainer" />
+    <stroke android:width="1dp" android:color="?attr/colorOutlineVariant" />
 </shape>

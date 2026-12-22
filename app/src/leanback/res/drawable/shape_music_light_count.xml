@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 歌单曲数徽标：白底深字 -->
+<!-- 歌单曲数徽标：主题 surfaceContainerHigh 底 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:radius="10dp" />
-    <solid android:color="#E6FFFFFF" />
+    <solid android:color="?attr/colorSurfaceContainerHigh" />
 </shape>

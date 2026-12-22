@@ -115,7 +115,7 @@ public final class CodeEditorDialog {
 
             Window window = dialog.getWindow();
             if (window != null) {
-                window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+                window.setBackgroundDrawable(new ColorDrawable(ResUtil.colorSurface(context)));
                 window.getDecorView().setPadding(0, 0, 0, 0);
                 // ADJUST_RESIZE：键盘弹出时窗口收缩，底部取消/保存栏始终在键盘上方；
                 // STATE_HIDDEN：打开时先看内容不弹键盘，点击编辑区再输入。
@@ -132,7 +132,7 @@ public final class CodeEditorDialog {
         private View createRoot() {
             LinearLayout root = new LinearLayout(context);
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setBackgroundColor(Color.WHITE);
+            root.setBackgroundColor(ResUtil.colorSurface(context));
             root.addView(titleView(), matchWrap());
             root.addView(divider(), matchHeight(ResUtil.dp2px(1)));
             root.addView(editorArea(), new LinearLayout.LayoutParams(
@@ -145,7 +145,7 @@ public final class CodeEditorDialog {
         private View titleView() {
             MaterialTextView view = new MaterialTextView(context);
             view.setText(TextUtils.isEmpty(title) ? "编辑" : title);
-            view.setTextColor(Color.parseColor("#202124"));
+            view.setTextColor(ResUtil.colorOnSurface(context));
             view.setTextSize(17);
             view.setTypeface(Typeface.DEFAULT_BOLD);
             view.setSingleLine(true);
@@ -157,7 +157,7 @@ public final class CodeEditorDialog {
 
         private View divider() {
             View view = new View(context);
-            view.setBackgroundColor(Color.parseColor("#DADCE0"));
+            view.setBackgroundColor(ResUtil.colorOutlineVariant(context));
             return view;
         }
 
@@ -166,8 +166,8 @@ public final class CodeEditorDialog {
             gutter.setText("1");
             gutter.setTypeface(Typeface.MONOSPACE);
             gutter.setTextSize(13);
-            gutter.setTextColor(Color.parseColor("#80868B"));
-            gutter.setBackgroundColor(Color.parseColor("#EEF1F4"));
+            gutter.setTextColor(ResUtil.colorOnSurfaceVariant(context));
+            gutter.setBackgroundColor(ResUtil.colorSurfaceVariant(context));
             gutter.setGravity(Gravity.END | Gravity.TOP);
             gutter.setIncludeFontPadding(false);
             gutter.setLineSpacing(ResUtil.dp2px(2), 1.0f);
@@ -178,12 +178,12 @@ public final class CodeEditorDialog {
             editor = new CodeEditText(context);
             editor.setText(initial);
             editor.setHint("在此输入内容");
-            editor.setHintTextColor(Color.parseColor("#9AA0A6"));
+            editor.setHintTextColor(ResUtil.colorOnSurfaceVariant(context));
             editor.setTypeface(Typeface.MONOSPACE);
             editor.setTextSize(13);
-            editor.setTextColor(Color.parseColor("#202124"));
-            editor.setBackgroundColor(Color.WHITE);
-            editor.setHighlightColor(Color.parseColor("#C2E7FF"));
+            editor.setTextColor(ResUtil.colorOnSurface(context));
+            editor.setBackgroundColor(ResUtil.colorSurface(context));
+            editor.setHighlightColor(ResUtil.colorPrimaryContainer(context));
             editor.setGravity(Gravity.START | Gravity.TOP);
             editor.setIncludeFontPadding(false);
             editor.setLineSpacing(ResUtil.dp2px(2), 1.0f);
@@ -220,7 +220,7 @@ public final class CodeEditorDialog {
 
             row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setBackgroundColor(Color.WHITE);
+            row.setBackgroundColor(ResUtil.colorSurface(context));
             row.addView(gutter, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
             row.addView(gutterDivider, new LinearLayout.LayoutParams(
@@ -232,7 +232,7 @@ public final class CodeEditorDialog {
             scroll.setFillViewport(true);
             scroll.setVerticalScrollBarEnabled(true);
             scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            scroll.setBackgroundColor(Color.WHITE);
+            scroll.setBackgroundColor(ResUtil.colorSurface(context));
             scroll.addView(row, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             // 内容较短时行号栏/编辑区仍铺满可视高度；键盘弹出高度变化时同步收缩。
@@ -247,7 +247,7 @@ public final class CodeEditorDialog {
             LinearLayout bar = new LinearLayout(context);
             bar.setOrientation(LinearLayout.HORIZONTAL);
             bar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            bar.setBackgroundColor(Color.WHITE);
+            bar.setBackgroundColor(ResUtil.colorSurface(context));
             bar.setPadding(ResUtil.dp2px(16), ResUtil.dp2px(8), ResUtil.dp2px(16), ResUtil.dp2px(12));
 
             MaterialButton cancel = button(context.getString(R.string.dialog_negative), false);
@@ -348,7 +348,7 @@ public final class CodeEditorDialog {
             confirmShowing = true;
             MaterialTextView message = new MaterialTextView(context);
             message.setText("内容已修改，确定放弃并关闭吗？");
-            message.setTextColor(Color.parseColor("#5F6368"));
+            message.setTextColor(ResUtil.colorOnSurfaceVariant(context));
             message.setTextSize(14);
             Dialog[] holder = new Dialog[1];
             holder[0] = LightDialog.create(context, "放弃修改？", message,
@@ -386,7 +386,7 @@ public final class CodeEditorDialog {
 
         CodeEditText(Context context) {
             super(context);
-            currentLinePaint.setColor(Color.parseColor("#E8F0FE"));
+            currentLinePaint.setColor(ResUtil.colorSecondaryContainer(context));
         }
 
         @Override

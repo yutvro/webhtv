@@ -13,9 +13,9 @@
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
         android:background="@android:color/transparent"
-        app:navigationIconTint="#FFFFFF"
+        app:navigationIconTint="?attr/colorOnSurface"
         app:title="@string/download"
-        app:titleTextColor="#FFFFFF"
+        app:titleTextColor="?attr/colorOnSurface"
         app:titleTextAppearance="@style/ToolbarTextAppearance">
 
         <!-- 标题栏右上：共N集·大小，下面全部开始/全部暂停 -->
@@ -34,7 +34,7 @@
                 android:gravity="end"
                 android:maxLines="1"
                 android:paddingEnd="8dp"
-                android:textColor="#D8D2EC"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="12sp" />
 
             <androidx.appcompat.widget.LinearLayoutCompat
@@ -54,7 +54,7 @@
                     android:paddingEnd="4dp"
                     android:paddingBottom="3dp"
                     android:text="@string/download_start_all"
-                    android:textColor="#FFD54F"
+                    android:textColor="?attr/colorPrimary"
                     android:textSize="13sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -68,7 +68,7 @@
                     android:paddingEnd="8dp"
                     android:paddingBottom="3dp"
                     android:text="@string/download_pause_all"
-                    android:textColor="#FFFFFF"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="13sp" />
 
             </androidx.appcompat.widget.LinearLayoutCompat>
@@ -112,7 +112,7 @@
             android:paddingEnd="2dp"
             android:paddingBottom="8dp"
             android:text="@string/download_tab_all"
-            android:textColor="#B8B0D0"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="14sp" />
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/tabActive"
@@ -129,7 +129,7 @@
             android:paddingEnd="2dp"
             android:paddingBottom="8dp"
             android:text="@string/download_tab_active"
-            android:textColor="#B8B0D0"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="14sp" />
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/tabDone"
@@ -146,7 +146,7 @@
             android:paddingEnd="2dp"
             android:paddingBottom="8dp"
             android:text="@string/download_tab_done"
-            android:textColor="#B8B0D0"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="14sp" />
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/tabError"
@@ -163,7 +163,7 @@
             android:paddingEnd="2dp"
             android:paddingBottom="8dp"
             android:text="@string/download_tab_error"
-            android:textColor="#B8B0D0"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="14sp" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
@@ -178,7 +178,7 @@
         android:paddingTop="10dp"
         android:paddingEnd="8dp"
         android:paddingBottom="2dp"
-        android:textColor="#D8D2EC"
+        android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="13sp"
         android:visibility="gone" />
 
@@ -197,7 +197,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#FFFFFF"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="15sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -208,7 +208,7 @@
             android:focusable="true"
             android:minWidth="56dp"
             android:text="@string/download_select_all"
-            android:textColor="#FFFFFF" />
+            android:textColor="?attr/colorOnSurface" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/deleteSelected"
@@ -218,7 +218,7 @@
             android:focusable="true"
             android:minWidth="56dp"
             android:text="@string/download_delete_selected"
-            android:textColor="#FFFFFF" />
+            android:textColor="?attr/colorOnSurface" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/cancelSelection"
@@ -228,7 +228,7 @@
             android:focusable="true"
             android:minWidth="56dp"
             android:text="@string/download_cancel_selection"
-            android:textColor="#FFFFFF" />
+            android:textColor="?attr/colorOnSurface" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 
@@ -261,7 +261,7 @@
             android:layout_gravity="center"
             android:gravity="center"
             android:padding="24dp"
-            android:textColor="#B8B0D0"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="15sp"
             android:visibility="gone" />
 

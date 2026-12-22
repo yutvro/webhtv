@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.music;
 
 import android.text.TextUtils;
+import android.util.Base64;
 
 import com.fongmi.android.tv.api.SiteApi;
 import com.fongmi.android.tv.api.config.VodConfig;
@@ -9,22 +10,31 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.impl.ParseCallback;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.player.ParseJob;
+import com.fongmi.android.tv.setting.AdultFilter;
 import com.github.catvod.utils.Prefers;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 羊壳式 T4 音乐模式：音乐来自订阅配置里的音频站点（TVBox type=4 远程站点，
- * 也兼容 type=3 脚本站），分类=歌单/榜单，详情集=歌曲，
+ * 点播音乐站点汇入层：配置源与脚本源里检测到的全部音乐/音频站点
+ * （TVBox type=4 远程站点，也兼容 type=3 脚本站，含 KTV/电台/舞曲/戏曲/听书等
+ * 非正规音乐站）统一汇入设置-点播多选列表（{@link #allMusicSites()}），
+ * 用户逐站启用/停用并持久化；首页/搜索只用已启用站（{@link #audioSites()}），
+ * 不再受当前配置源/脚本源切换影响。分类=歌单/榜单，详情集=歌曲，
  * 播放时走 {@link SiteApi#playerContent} 解析音频直链。
- * 与洛雪音源模式互斥切换，选择持久化在 Prefers。
+ * 正规音乐站默认启用，非正规站默认停用但可手动启用。
  */
 public final class MusicT4 {
 
@@ -32,21 +42,38 @@ public final class MusicT4 {
     private static final String KEY_SITE_KEY = "music_t4_site_key";
     private static final String KEY_SITE_NAME = "music_t4_site_name";
     private static final String KEY_QUALITY_INDEX = "music_t4_quality_index";
+    /** 逐站启停持久化 key 前缀，后接站点 key 的 Base64Url 编码（key 可含任意字符）。 */
+    private static final String KEY_SITE_ENABLED_PREFIX = "music_site_enabled_";
     private static final String MODE_T4 = "t4";
     private static final String MODE_LX = "lx";
     /** ParseJob 自带超时，这里再兜底一个等待上限，避免解析卡死播放。 */
     private static final long PARSE_WAIT_SECONDS = 120;
-    /** 真正音乐站的站名标志：小酷┃音乐 / 易听┃音乐 / 酷听┃音乐 等。裸「听」不再算（听书/好听影视）。 */
-    private static final String[] AUDIO_KEYWORDS = {"音乐", "音频"};
     /**
-     * 非正规音乐源排除名单（Lin 2026-12-22 效果图确认）：带视频/非歌曲类站点一律不进音乐区，
-     * 哪怕站名带「音乐」或 key 以 Music 开头（如 KTV┃音乐、跳舞┃教学、戏曲┃秒播、
-     * 蜻蜓┃电台、轮回┃舞曲）。匹配站名（英文不分大小写）；分类名也共用此名单（见 MusicUnified）。
+     * 音乐站检测站名标志（放宽版）：正规音乐与非正规音频站都算检测到，
+     * 是否默认启用由 {@link #EXCLUDED_KEYWORDS} 区分。裸「听」不算（好听影视）。
+     * 英文词按小写子串匹配（ktv/music/audio/radio）。
+     */
+    private static final String[] AUDIO_KEYWORDS = {
+            "音乐", "音频", "电台", "舞曲", "戏曲", "听书", "有声", "歌曲",
+            "跳舞", "舞蹈", "广场舞", "相声", "评书", "脱口秀", "广播", "唱歌",
+            "ktv", "music", "audio", "radio"
+    };
+    /**
+     * 非正规音乐站标志：带视频/非歌曲类站点（如 KTV┃音乐、跳舞┃教学、戏曲┃秒播、
+     * 蜻蜓┃电台、轮回┃舞曲、听书/有声）。这类站仍汇入设置列表供手动启用，
+     * 但默认停用，不进首页/搜索；匹配站名（英文不分大小写）。
+     * 分类名也共用此名单（见 MusicUnified：正规站的非正规分类仍隐藏，
+     * 已手动启用的非正规站分类照常展示）。
+     * 注意「视频/影视/直播/秒播」只作非正规标志、不作检测标志，
+     * 避免纯影视站仅凭这些词被误检为音乐站。
      */
     private static final String[] EXCLUDED_KEYWORDS = {
             "跳舞", "舞蹈", "广场舞", "戏曲", "电台", "舞曲", "ktv", "听书", "有声",
-            "相声", "评书", "脱口秀", "视频", "影视", "电影", "电视剧", "直播", "秒播"
+            "相声", "评书", "脱口秀", "唱歌", "视频", "影视", "电影", "电视剧", "直播", "秒播"
     };
+    /** 成人站英文整词标志（name/key 用）：sex/adult 等不能靠子串，防 essex/available 误杀。 */
+    private static final Pattern ADULT_TOKEN = Pattern.compile(
+            "(?i)(?<![a-z0-9])(sex|adult|nsfw|r18|r-18|18\\+|porn|hentai|xxx|jav|erotic|uncensored)(?![a-z0-9])");
 
     private MusicT4() {
     }
@@ -79,11 +106,13 @@ public final class MusicT4 {
         Prefers.put(KEY_MODE, MODE_LX);
     }
 
+    /** 旧单站模式选中站点：同时把它设为已启用，保证 currentSite()/audioSites() 口径一致。 */
     public static void setT4Site(Site site) {
         if (site == null) return;
         Prefers.put(KEY_MODE, MODE_T4);
         Prefers.put(KEY_SITE_KEY, site.getKey());
         Prefers.put(KEY_SITE_NAME, site.getName());
+        setSiteEnabled(site, true);
     }
 
     public static String siteKey() {
@@ -95,59 +124,135 @@ public final class MusicT4 {
     }
 
     /**
-     * 当前选中的 T4 站点（配置里已删则返回空 Site）。
-     * 旧版本选中的若是现已排除的非正规源（跳舞/戏曲/KTV 等），同样视为未选中，
-     * UI 的 ensure 逻辑会改选 audioSites() 第一个真音乐站，不会继续加载被排除的源。
+     * 当前选中的 T4 站点（旧单站页用）：选中站仍在汇入列表且已启用时返回它，
+     * 否则回退第一个已启用站；没有已启用站返回空 Site。
+     * 非正规站手动启用后同样可作当前站；成人站（过滤开时）永不返回。
      */
     public static Site currentSite() {
-        Site site = VodConfig.get().getSite(siteKey());
-        if (site != null && !site.isEmpty() && !isAudioSite(site)) return VodConfig.get().getSite("");
-        return site;
+        List<Site> enabled = audioSites();
+        for (Site site : enabled) if (site.getKey().equals(siteKey())) return site;
+        return enabled.isEmpty() ? VodConfig.get().getSite("") : enabled.get(0);
     }
 
     /**
-     * 统一音乐区的 T4 站点：只留真正音乐站（含 hide 的音乐站——配置常把音频站设 hide，
-     * 只在音乐区展示）。不再兜底列全部非隐藏站点：没有音乐站就返回空，UI 提示无源，
-     * 避免影视/视频站混进音乐首页。顺序保持配置顺序，混排/徽标都以此为准。
+     * 全部检测到的音乐站（设置-点播多选列表用）：配置源（getConfigSites）+
+     * 脚本源（getPySites）合并，按站点 key 去重（配置源优先），
+     * 不受当前配置源/脚本源切换影响。含 KTV/电台/舞曲/戏曲/听书等非正规站，
+     * 也含 hide 的音乐站（配置常把音频站设 hide，只在音乐区展示）；
+     * 成人过滤开启时成人站整站隐藏（不出现在列表、也无法手动启用）。
+     * 顺序：配置源原序在前，脚本源原序在后。
      */
-    public static List<Site> audioSites() {
+    public static List<Site> allMusicSites() {
         List<Site> matched = new ArrayList<>();
-        for (Site site : VodConfig.get().getSites()) {
-            if (site == null || site.isEmpty()) continue;
-            if (isAudioSite(site)) matched.add(site);
-        }
+        Set<String> seen = new HashSet<>();
+        collectMusicSites(VodConfig.get().getConfigSites(), matched, seen);
+        collectMusicSites(VodConfig.get().getPySites(), matched, seen);
         return matched;
     }
 
-    /** 站名是否命中非正规源排除名单（跳舞/戏曲/电台/舞曲/KTV/听书等，英文不分大小写）。 */
+    private static void collectMusicSites(List<Site> sites, List<Site> matched, Set<String> seen) {
+        if (sites == null) return;
+        for (Site site : sites) {
+            if (site == null || site.isEmpty() || TextUtils.isEmpty(site.getKey())) continue;
+            if (!isAudioSite(site)) continue;
+            if (isAdultMusicSite(site)) continue;
+            if (seen.add(site.getKey())) matched.add(site);
+        }
+    }
+
+    /**
+     * 已启用音乐站（首页混排/统一搜索用）：{@link #allMusicSites()} 里
+     * {@link #isSiteEnabled(Site)} 为真的站，多源同时参与，
+     * 不再受当前脚本源/配置源切换影响。没有已启用站就返回空，UI 提示无源，
+     * 不兜底列全部站点，避免影视/视频站混进音乐首页。
+     */
+    public static List<Site> audioSites() {
+        List<Site> enabled = new ArrayList<>();
+        for (Site site : allMusicSites()) if (isSiteEnabled(site)) enabled.add(site);
+        return enabled;
+    }
+
+    /**
+     * 该站是否已启用（设置多选状态）：用户手动设置过则以持久化值为准；
+     * 从未设置过则正规音乐站默认启用、非正规站（KTV/电台/舞曲/戏曲/听书等）默认停用。
+     * 成人站（过滤开时）恒为停用。null/空站返回 false。
+     */
+    public static boolean isSiteEnabled(Site site) {
+        if (site == null || site.isEmpty() || TextUtils.isEmpty(site.getKey())) return false;
+        if (isAdultMusicSite(site)) return false;
+        return Prefers.getBoolean(enabledKey(site.getKey()), isRegularSite(site));
+    }
+
+    /** 启用/停用一个音乐站并持久化（多选，逐站独立）；成人站过滤开时不接受启用。 */
+    public static void setSiteEnabled(Site site, boolean enabled) {
+        if (site == null || TextUtils.isEmpty(site.getKey())) return;
+        if (enabled && isAdultMusicSite(site)) return;
+        Prefers.put(enabledKey(site.getKey()), enabled);
+    }
+
+    private static String enabledKey(String siteKey) {
+        // android.util.Base64（URL_SAFE|NO_WRAP|NO_PADDING）：老电视 API 也可用。
+        return KEY_SITE_ENABLED_PREFIX + Base64.encodeToString(
+                siteKey.getBytes(StandardCharsets.UTF_8),
+                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    /** 站名是否命中非正规站标志（跳舞/戏曲/电台/舞曲/KTV/听书等，英文不分大小写）。 */
     public static boolean isExcludedName(String name) {
         if (TextUtils.isEmpty(name)) return false;
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        String lower = name.toLowerCase(Locale.ROOT);
         for (String keyword : EXCLUDED_KEYWORDS) if (lower.contains(keyword)) return true;
         return false;
     }
 
+    /**
+     * 是否检测为音乐/音频站（含非正规站）：key 含 Music/Audio（不分大小写），
+     * 或站名含音乐/音频/电台/舞曲/戏曲/KTV/听书/有声等标志。
+     * 注意 KTV┃音乐、跳舞┃教学这类非正规站也返回 true——是否进首页/搜索
+     * 由 {@link #isSiteEnabled(Site)} 决定，不再靠检测排除。
+     */
     public static boolean isAudioSite(Site site) {
         if (site == null) return false;
+        String key = site.getKey() == null ? "" : site.getKey().toLowerCase(Locale.ROOT);
+        if (key.contains("music") || key.contains("audio")) return true;
         String name = site.getName();
-        // 排除名单优先于一切：KTV┃音乐 / 跳舞┃教学 这类哪怕 key 以 Music 开头也不进音乐区。
-        if (isExcludedName(name)) return false;
-        String key = site.getKey();
-        if (!TextUtils.isEmpty(key) && key.regionMatches(true, 0, "Music", 0, 5)) return true;
         if (TextUtils.isEmpty(name)) return false;
-        for (String keyword : AUDIO_KEYWORDS) if (name.contains(keyword)) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String keyword : AUDIO_KEYWORDS) if (lower.contains(keyword)) return true;
         return false;
     }
 
+    /** 是否正规音乐站（检测到且站名不命中非正规标志）：默认启用口径，设置列表分组/标注用。 */
+    public static boolean isRegularSite(Site site) {
+        return isAudioSite(site) && !isExcludedName(site.getName());
+    }
+
     /**
-     * 来源短名（徽标用）：🎼易听┃音乐🎼 → 易听，小酷┃音乐 → 小酷，酷听音乐 → 酷听。
-     * 取 displayName 的竖线前段，再剥掉尾部「音乐/音频」；剥完为空则回退 displayName。
+     * 成人音乐站判定（成人过滤开启时才为真）：站名/key/api/homePage 明确成人词、
+     * 英文成人整词、或 api/ext/homePage 成人域名。只用音乐口径（明确词+域名），
+     * 不套视频最严泛词子串，避免听书/戏曲站因 api 路径含 hot 等子串被整站误杀；
+     * 真成人站（成人音乐/色情电台/porn 域名等）仍整站隐藏。
+     */
+    public static boolean isAdultMusicSite(Site site) {
+        if (site == null || !AdultFilter.isEnabled()) return false;
+        if (AdultFilter.matchesExplicit(site.getName(), site.getKey(), site.getApi(), site.getHomePage())) return true;
+        if (ADULT_TOKEN.matcher(site.getName() == null ? "" : site.getName()).find()) return true;
+        if (ADULT_TOKEN.matcher(site.getKey() == null ? "" : site.getKey()).find()) return true;
+        return AdultFilter.isAdultUrl(site.getApi())
+                || AdultFilter.isAdultUrl(site.getExt())
+                || AdultFilter.isAdultUrl(site.getHomePage());
+    }
+
+    /**
+     * 来源短名（徽标用）：🎼易听┃音乐🎼 → 易听，小酷┃音乐 → 小酷，酷听音乐 → 酷听，
+     * 蜻蜓┃电台 → 蜻蜓，KTV┃音乐 → KTV。
+     * 取 displayName 的竖线前段，再剥掉尾部音乐类后缀；剥完为空则回退 displayName。
      */
     public static String shortName(Site site) {
         String display = displayName(site);
         if (TextUtils.isEmpty(display)) return "";
         String head = display.split("\\|")[0].trim();
-        for (String suffix : new String[]{"音乐", "音频"}) {
+        for (String suffix : new String[]{"音乐", "音频", "电台", "舞曲", "戏曲", "听书", "有声", "广播"}) {
             if (head.length() > suffix.length() && head.endsWith(suffix)) {
                 head = head.substring(0, head.length() - suffix.length()).trim();
                 break;
@@ -201,6 +306,9 @@ public final class MusicT4 {
 
     private static Resolved resolve(MusicTrack track, boolean preferHighest) throws IOException {
         if (track == null || !track.isT4()) throw new IOException("不是 T4 歌曲");
+        // 成人过滤开时成人站歌曲不解析（旧收藏/队列里的成人站歌曲同样拦）。
+        Site owner = VodConfig.get().getSite(track.t4SiteKey);
+        if (owner != null && !owner.isEmpty() && isAdultMusicSite(owner)) throw new IOException("该来源已被成人过滤屏蔽");
         Result result;
         try {
             result = SiteApi.playerContent(track.t4SiteKey, track.t4Flag == null ? "" : track.t4Flag, track.t4EpisodeUrl);

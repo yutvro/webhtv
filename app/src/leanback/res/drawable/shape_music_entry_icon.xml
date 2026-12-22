@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 五入口图标底：颜色由布局 backgroundTint 主题容器色区分 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="16dp" />
+    <solid android:color="?attr/colorSurfaceContainerHighest" />
+</shape>

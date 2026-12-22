@@ -269,10 +269,10 @@ public class OneKeySyncDialog extends BaseBottomSheetDialog implements SyncDevic
     }
 
     private void updateDirectionCard(com.google.android.material.card.MaterialCardView card, TextView role, boolean sender) {
-        card.setCardBackgroundColor(Color.parseColor(sender ? "#E8F0FE" : "#F8FAFD"));
+        card.setCardBackgroundColor(sender ? ResUtil.colorSecondaryContainer(requireContext()) : ResUtil.colorSurfaceVariant(requireContext()));
         card.setStrokeColor(Color.TRANSPARENT);
         card.setStrokeWidth(0);
-        role.setTextColor(Color.parseColor(sender ? "#174EA6" : "#5F6368"));
+        role.setTextColor(sender ? ResUtil.colorPrimary(requireContext()) : ResUtil.colorOnSurfaceVariant(requireContext()));
     }
 
     @Override

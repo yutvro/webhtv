@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 大圆角半透明白边卡片（歌单详情头/状态提示） -->
+<!-- 详情头/状态卡：主题 surfaceContainer -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:radius="24dp" />
-    <solid android:color="#BFFFFFFF" />
-    <stroke android:width="1dp" android:color="#B3FFFFFF" />
+    <corners android:radius="20dp" />
+    <solid android:color="?attr/colorSurfaceContainer" />
+    <stroke android:width="1dp" android:color="?attr/colorOutlineVariant" />
 </shape>

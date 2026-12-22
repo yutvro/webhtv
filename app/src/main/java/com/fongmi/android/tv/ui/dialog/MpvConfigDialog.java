@@ -84,8 +84,8 @@ public class MpvConfigDialog extends BaseAlertDialog implements MpvConfigProfile
     private void setupTabs() {
         binding.tabs.setTabMode(TabLayout.MODE_FIXED);
         binding.tabs.setTabGravity(TabLayout.GRAVITY_FILL);
-        binding.tabs.setSelectedTabIndicatorColor(Color.parseColor("#1A73E8"));
-        binding.tabs.setTabTextColors(Color.parseColor("#5F6368"), Color.parseColor("#1A73E8"));
+        binding.tabs.setSelectedTabIndicatorColor(ResUtil.colorPrimary(requireContext()));
+        binding.tabs.setTabTextColors(ResUtil.colorOnSurfaceVariant(requireContext()), ResUtil.colorPrimary(requireContext()));
         binding.tabs.setTabRippleColor(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT));
         binding.tabs.setUnboundedRipple(false);
         for (String label : targets()) binding.tabs.addTab(binding.tabs.newTab().setText(label));
@@ -239,7 +239,7 @@ public class MpvConfigDialog extends BaseAlertDialog implements MpvConfigProfile
         item.setPadding(ResUtil.dp2px(14), 0, ResUtil.dp2px(14), 0);
         item.setCompoundDrawablePadding(ResUtil.dp2px(12));
         item.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0);
-        int color = Color.parseColor(danger ? "#C5221F" : "#202124");
+        int color = danger ? ResUtil.colorError(requireContext()) : ResUtil.colorOnSurface(requireContext());
         item.setTextColor(color);
         TextViewCompat.setCompoundDrawableTintList(item, android.content.res.ColorStateList.valueOf(color));
         TypedValue value = new TypedValue();

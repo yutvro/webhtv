@@ -24,6 +24,7 @@ import com.fongmi.android.tv.download.OfflineDownloadManager;
 import com.fongmi.android.tv.ui.adapter.DownloadAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.ResUtil;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
@@ -266,9 +267,9 @@ public class DownloadActivity extends BaseActivity implements DownloadAdapter.On
         tabs[TAB_ERROR].setText(getString(R.string.download_tab_error_count, error));
         for (int i = 0; i < tabs.length; i++) {
             boolean selected = mTab == i;
-            // 背景走 selector（选中黄下划线、遥控焦点高亮），这里只切 selected 态与字色。
+            // 背景走 selector（选中 primary 下划线、遥控焦点高亮），这里只切 selected 态与主题字色。
             tabs[i].setSelected(selected);
-            tabs[i].setTextColor(selected ? 0xFFFFFFFF : 0xFFB8B0D0);
+            tabs[i].setTextColor(selected ? ResUtil.colorOnSurface(this) : ResUtil.colorOnSurfaceVariant(this));
         }
     }
 

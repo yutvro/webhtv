@@ -21,20 +21,11 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Util;
 
 /**
- * 深底白字弹窗：黑名单长按菜单 / 多选操作 / 黑名单管理专用。
- *
- * 此前这些弹窗走 MaterialAlertDialogBuilder + ThemeOverlay.WebHTV.LightDialog
- * 浅色覆盖，真机上容器底色仍是深色（Material3 对话框容器取 surface container
- * 系颜色，覆盖里写的 colorSurface 白色压不住），而字色被覆盖写成深色，
- * 深字压深底看不清。与其继续和主题解析较劲，这里直接自绘：深色圆角底、
- * 标题/选项/正文/按钮文字全部写死白色，不依赖任何主题属性，
- * 手机（浅色/深色模式）与电视上表现一致。结构仿 LightDialog。
+ * 随主程序主题的自绘弹窗：黑名单长按菜单 / 多选操作 / 黑名单管理专用。
+ * 底色 colorSurface、字色 colorOnSurface、聚焦/按下 colorSecondaryContainer，
+ * 手机 DynamicColors DayNight 与电视 Material3 Dark 下成套对比。结构仿 LightDialog。
  */
 public final class DarkDialog {
-
-    private static final int BG = Color.parseColor("#23232B");
-    private static final int FOCUSED_BG = Color.parseColor("#3DFFFFFF");
-    private static final int PRESSED_BG = Color.parseColor("#2EFFFFFF");
 
     private DarkDialog() {
     }
@@ -73,7 +64,7 @@ public final class DarkDialog {
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(BG);
+        bg.setColor(ResUtil.colorSurface(context));
         bg.setCornerRadius(ResUtil.dp2px(20));
         root.setBackground(bg);
         int horizontal = ResUtil.dp2px(24);
@@ -99,7 +90,7 @@ public final class DarkDialog {
                 TextView row = whiteText(context, items[i], Util.isLeanback() ? 18 : 16, false);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(13), ResUtil.dp2px(12), ResUtil.dp2px(13));
-                row.setBackground(rowBackground());
+                row.setBackground(rowBackground(context));
                 row.setFocusable(true);
                 row.setFocusableInTouchMode(Util.isLeanback());
                 row.setClickable(true);
@@ -144,7 +135,7 @@ public final class DarkDialog {
     private static TextView whiteText(Context context, CharSequence text, float sizeSp, boolean bold) {
         TextView view = new TextView(context);
         view.setText(text);
-        view.setTextColor(Color.WHITE);
+        view.setTextColor(ResUtil.colorOnSurface(context));
         view.setTextSize(sizeSp);
         if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
         return view;
@@ -154,7 +145,7 @@ public final class DarkDialog {
         TextView button = whiteText(context, text, Util.isLeanback() ? 17 : 15, false);
         button.setGravity(Gravity.CENTER);
         button.setPadding(ResUtil.dp2px(16), ResUtil.dp2px(10), ResUtil.dp2px(16), ResUtil.dp2px(10));
-        button.setBackground(rowBackground());
+        button.setBackground(rowBackground(context));
         button.setFocusable(true);
         button.setFocusableInTouchMode(Util.isLeanback());
         button.setClickable(true);
@@ -165,11 +156,11 @@ public final class DarkDialog {
         return button;
     }
 
-    /** 选项/按钮背景：聚焦（遥控）与按下时浅白高亮，其余透明；字色始终白色。 */
-    private static StateListDrawable rowBackground() {
+    /** 选项/按钮背景：聚焦（遥控）与按下时主题 secondaryContainer 高亮，其余透明。 */
+    private static StateListDrawable rowBackground(Context context) {
         StateListDrawable selector = new StateListDrawable();
-        selector.addState(new int[]{android.R.attr.state_focused}, rounded(FOCUSED_BG));
-        selector.addState(new int[]{android.R.attr.state_pressed}, rounded(PRESSED_BG));
+        selector.addState(new int[]{android.R.attr.state_focused}, rounded(ResUtil.colorSecondaryContainer(context)));
+        selector.addState(new int[]{android.R.attr.state_pressed}, rounded(ResUtil.colorSecondaryContainer(context)));
         selector.addState(new int[]{}, rounded(Color.TRANSPARENT));
         return selector;
     }

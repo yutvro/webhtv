@@ -331,7 +331,7 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setOrientation(LinearLayoutCompat.HORIZONTAL);
         root.addView(header);
-        header.addView(text(getString(R.string.web_home_extension_edit_source), 16, Color.BLACK, true), new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(text(getString(R.string.web_home_extension_edit_source), 16, ResUtil.colorOnSurface(requireContext()), true), new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         MaterialButton toggle = sourceActionButton(source.isEnabled() ? R.string.setting_enable : R.string.setting_disable, true, false);
         toggle.setOnClickListener(view -> {
             source.setDraftEnabled(!source.isEnabled());
@@ -477,7 +477,7 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         root.addView(form, params);
 
         form.addView(inputLayout(R.string.web_home_extension_name_hint, name));
-        form.addView(text(getString(R.string.web_home_extension_match_mode), 12, Color.parseColor("#5F6368"), false), topMargin(8));
+        form.addView(text(getString(R.string.web_home_extension_match_mode), 12, ResUtil.colorOnSurfaceVariant(requireContext()), false), topMargin(8));
         MaterialButtonToggleGroup matchGroup = toggleGroup();
         int siteMatchId = View.generateViewId();
         int regexMatchId = View.generateViewId();
@@ -490,7 +490,7 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         form.addView(sitePicker, topMargin(8));
         TextInputLayout matchLayout = inputLayout(R.string.web_home_extension_match_hint, match);
         form.addView(matchLayout, topMargin(8));
-        form.addView(text(getString(R.string.web_home_extension_run_at_hint), 12, Color.parseColor("#5F6368"), false), topMargin(8));
+        form.addView(text(getString(R.string.web_home_extension_run_at_hint), 12, ResUtil.colorOnSurfaceVariant(requireContext()), false), topMargin(8));
         MaterialButtonToggleGroup runAtGroup = toggleGroup();
         int startId = View.generateViewId();
         int endId = View.generateViewId();
@@ -850,7 +850,7 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         button.setMinimumHeight(dp(36));
         button.setPadding(dp(6), 0, dp(6), 0);
         ColorStateList bg = ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_bg : R.color.dialog_outlined_button_bg);
-        ColorStateList fg = danger ? ColorStateList.valueOf(Color.parseColor("#B3261E")) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
+        ColorStateList fg = danger ? ColorStateList.valueOf(ResUtil.colorError(requireContext())) : ContextCompat.getColorStateList(requireContext(), tonal ? R.color.dialog_tonal_button_text : R.color.dialog_outlined_button_text);
         button.setBackgroundTintList(bg);
         button.setTextColor(fg);
         if (!tonal) {
@@ -994,8 +994,8 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         TextInputEditText input = new TextInputEditText(requireContext());
         input.setSelectAllOnFocus(false);
         input.setSingleLine(!multiline);
-        input.setTextColor(Color.BLACK);
-        input.setHintTextColor(Color.parseColor("#666666"));
+        input.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        input.setHintTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
         input.setInputType(multiline ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setGravity(multiline ? Gravity.START | Gravity.TOP : Gravity.CENTER_VERTICAL);
         return input;
@@ -1005,9 +1005,9 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
         TextInputLayout layout = new TextInputLayout(requireContext());
         layout.setHint(hint);
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.setBoxBackgroundColor(Color.WHITE);
+        layout.setBoxBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
         layout.setBoxStrokeColor(ResUtil.getColor(R.color.dialog_outlined_button_stroke));
-        layout.setHintTextColor(ColorStateList.valueOf(Color.parseColor("#5F6368")));
+        layout.setHintTextColor(ColorStateList.valueOf(ResUtil.colorOnSurfaceVariant(requireContext())));
         layout.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return layout;
     }
@@ -1105,26 +1105,26 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
 
     private Drawable rowBackground(boolean disabled) {
         StateListDrawable drawable = new StateListDrawable();
-        drawable.addState(new int[]{android.R.attr.state_focused}, rowShape("#E8F0FE", "#1A73E8", 2, 8));
-        drawable.addState(new int[]{android.R.attr.state_pressed}, rowShape("#E8F0FE", "#1A73E8", 2, 8));
-        drawable.addState(new int[]{}, rowShape(disabled ? "#ECEFF1" : "#F5F6F7", disabled ? "#D5D9DE" : "#F5F6F7", disabled ? 1 : 0, 6));
+        drawable.addState(new int[]{android.R.attr.state_focused}, rowShape(ResUtil.colorSecondaryContainer(requireContext()), ResUtil.colorPrimary(requireContext()), 2, 8));
+        drawable.addState(new int[]{android.R.attr.state_pressed}, rowShape(ResUtil.colorSecondaryContainer(requireContext()), ResUtil.colorPrimary(requireContext()), 2, 8));
+        drawable.addState(new int[]{}, rowShape(ResUtil.colorSurfaceVariant(requireContext()), disabled ? ResUtil.colorOutlineVariant(requireContext()) : ResUtil.colorSurfaceVariant(requireContext()), disabled ? 1 : 0, 6));
         return drawable;
     }
 
-    private GradientDrawable rowShape(String color, String stroke, int strokeDp, int radiusDp) {
+    private GradientDrawable rowShape(int color, int stroke, int strokeDp, int radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.parseColor(color));
-        if (strokeDp > 0) drawable.setStroke(dp(strokeDp), Color.parseColor(stroke));
+        drawable.setColor(color);
+        if (strokeDp > 0) drawable.setStroke(dp(strokeDp), stroke);
         drawable.setCornerRadius(dp(radiusDp));
         return drawable;
     }
 
     private int titleColor(boolean enabled) {
-        return Color.parseColor(enabled ? "#202124" : "#8A8D91");
+        return enabled ? ResUtil.colorOnSurface(requireContext()) : ResUtil.colorOnSurfaceVariant(requireContext());
     }
 
     private int detailColor(boolean disabled) {
-        return Color.parseColor(disabled ? "#9AA0A6" : "#5F6368");
+        return ResUtil.colorOnSurfaceVariant(requireContext());
     }
 
     private String statusText(WebHomeExtensionRegistry.Item item) {
@@ -1143,9 +1143,9 @@ public class WebHomeExtensionDialog extends BaseAlertDialog {
     private int statusColor(String status) {
         return switch (status) {
             case "ready", "injected", "matched" -> Color.parseColor("#137333");
-            case "skipped" -> Color.parseColor("#B3261E");
-            case "disabled", "unmatched" -> Color.parseColor("#6F7378");
-            default -> Color.parseColor("#5F6368");
+            case "skipped" -> ResUtil.colorError(requireContext());
+            case "disabled", "unmatched" -> ResUtil.colorOnSurfaceVariant(requireContext());
+            default -> ResUtil.colorOnSurfaceVariant(requireContext());
         };
     }
 

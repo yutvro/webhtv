@@ -80,9 +80,22 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
     private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
     // 浅色流光配色：深字/灰字/蓝焦点与选中/收藏红。
-    private static final int INK = Color.parseColor("#1B1D22");
-    private static final int SUB = Color.parseColor("#7C7F8C");
-    private static final int ACCENT = Color.parseColor("#0A84FF");
+    // 文字/强调色随主程序主题取色，不写死。
+    private int ink() {
+        return themeColor(com.google.android.material.R.attr.colorOnSurface);
+    }
+
+    private int sub() {
+        return themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant);
+    }
+
+    private int accent() {
+        return themeColor(com.google.android.material.R.attr.colorPrimary);
+    }
+
+    private int themeColor(int attr) {
+        return com.google.android.material.color.MaterialColors.getColor(this, attr, 0xFF888888);
+    }
     private static final int FAVORITE_RED = Color.parseColor("#E5484D");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -503,21 +516,21 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.tonearmImage.bringToFront();
         layoutStage();
         // 三样式统一深字灰字（封面靠浅色罩+面板保可读，不再翻白字）。
-        binding.title.setTextColor(INK);
-        binding.artist.setTextColor(SUB);
-        binding.titleCover.setTextColor(INK);
-        binding.artistCover.setTextColor(SUB);
-        binding.lyricLine.setTextColor(INK);
-        binding.lyricEmpty.setTextColor(Color.parseColor("#8A8F9C"));
-        binding.queuePosition.setTextColor(INK);
-        binding.position.setTextColor(SUB);
-        binding.duration.setTextColor(SUB);
-        binding.close.setColorFilter(INK);
-        binding.styleSwitch.setColorFilter(INK);
-        binding.mode.setColorFilter(INK);
-        binding.previous.setColorFilter(INK);
-        binding.next.setColorFilter(INK);
-        binding.queue.setColorFilter(INK);
+        binding.title.setTextColor(ink());
+        binding.artist.setTextColor(sub());
+        binding.titleCover.setTextColor(ink());
+        binding.artistCover.setTextColor(sub());
+        binding.lyricLine.setTextColor(ink());
+        binding.lyricEmpty.setTextColor(sub());
+        binding.queuePosition.setTextColor(ink());
+        binding.position.setTextColor(sub());
+        binding.duration.setTextColor(sub());
+        binding.close.setColorFilter(ink());
+        binding.styleSwitch.setColorFilter(ink());
+        binding.mode.setColorFilter(ink());
+        binding.previous.setColorFilter(ink());
+        binding.next.setColorFilter(ink());
+        binding.queue.setColorFilter(ink());
         // 封面模式隐藏 6 功能胶囊，显示歌名行收藏/更多（功能经更多菜单）。
         binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
@@ -527,8 +540,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.play.setElevation(6 * getResources().getDisplayMetrics().density);
         MusicTrack current = MusicPlayer.current();
         applyFavoriteTint(current != null && MusicFavorites.isFavorite(current));
-        binding.download.setIconTint(android.content.res.ColorStateList.valueOf(INK));
-        binding.download.setTextColor(INK);
+        binding.download.setIconTint(android.content.res.ColorStateList.valueOf(ink()));
+        binding.download.setTextColor(ink());
         refreshDownloadButton(current);
         refreshTimerLabel();
         // 封面时右歌词列与底部加浅色半透明面板；其余样式直接落在粉桃底上。
@@ -553,7 +566,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.seek.setThumb(getDrawable(R.drawable.shape_music_light_player_seek_thumb));
         // 音质白胶囊深字。
         binding.quality.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
-        binding.quality.setTextColor(INK);
+        binding.quality.setTextColor(ink());
         refreshQuality();
         updateLyricsPanel();
         // 切样式后唱片尺寸变了，强制按新样式几何重摆唱针（播放落下/暂停停靠）。
@@ -574,7 +587,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     /** 收藏图标色：已收藏红心，未收藏深色（功能胶囊与封面白圆一致）。 */
     private void applyFavoriteTint(boolean favorite) {
-        int tint = favorite ? FAVORITE_RED : INK;
+        int tint = favorite ? FAVORITE_RED : ink();
         binding.favorite.setIconTint(android.content.res.ColorStateList.valueOf(tint));
         binding.favoriteCover.setColorFilter(tint);
     }
@@ -1022,7 +1035,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             option.setText(names[i]);
             option.setGravity(Gravity.CENTER);
             option.setTextSize(16);
-            option.setTextColor(selected ? Color.WHITE : Color.parseColor("#1A1D26"));
+            option.setTextColor(selected
+                        ? themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer) : ink());
             option.setBackgroundResource(selected ? R.drawable.shape_music_light_player_quality_option_selected : R.drawable.shape_music_light_player_quality_option);
             // TV：音质项可聚焦，foreground 焦点框叠在描边背景上，OK 选择、返回关闭。
             option.setFocusable(true);
@@ -1076,7 +1090,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void recolorSheetText(View view) {
         if (view instanceof TextView) {
             TextView text = (TextView) view;
-            if (!"HQ".contentEquals(text.getText())) text.setTextColor(INK);
+            if (!"HQ".contentEquals(text.getText())) text.setTextColor(ink());
         } else if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) recolorSheetText(group.getChildAt(i));
@@ -1444,8 +1458,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         if (binding == null) return;
         boolean active = MusicSheets.timerActive();
         binding.timer.setText(active ? MusicSheets.timerLabel() : "定时");
-        binding.timer.setTextColor(active ? ACCENT : INK);
-        binding.timer.setIconTint(android.content.res.ColorStateList.valueOf(active ? ACCENT : INK));
+        binding.timer.setTextColor(active ? accent() : ink());
+        binding.timer.setIconTint(android.content.res.ColorStateList.valueOf(active ? accent() : ink()));
     }
 
     private void loadLyrics(MusicTrack track) {

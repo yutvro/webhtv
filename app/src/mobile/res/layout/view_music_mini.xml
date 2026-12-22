@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 底部悬浮播放条（主题 colorPrimary 底 / colorOnPrimary 字，随主程序主题）：
+     封面 + 歌名/歌手 + 关闭X（暂停左侧）→ 暂停/播放 → 下一首。
+     外层只留边距透出页面底色，内层圆角，呈悬浮状。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/shape_music_mini_bg"
     android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="12dp"
     android:visibility="gone">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="64dp"
+        android:layout_height="68dp"
+        android:background="@drawable/shape_music_mini_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="12dp"
@@ -20,7 +27,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:scaleType="centerCrop"
-            app:shapeAppearanceOverlay="@style/Vod.Circle" />
+            app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -35,19 +42,33 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#F2F3F7"
-            android:textSize="15sp"
+                android:textColor="?attr/colorOnPrimary"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/artist"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#8B93A7"
-            android:textSize="13sp" />
+                android:alpha="0.75"
+                android:textColor="?attr/colorOnPrimary"
+                android:textSize="13sp" />
         </LinearLayout>
+
+        <!-- 关闭 X 在暂停左侧：停播并收起播放条（MusicPlayer.close） -->
+        <ImageButton
+            android:id="@+id/close"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/shape_music_mini_close"
+            android:contentDescription="关闭播放"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_action_close"
+            app:tint="?attr/colorOnPrimary" />
 
         <!-- 图标用矢量图不用 ▶/⏸ 字符：⏸ 会被系统渲染成橙色 emoji 方块 -->
         <com.google.android.material.button.MaterialButton
@@ -58,11 +79,11 @@
             android:backgroundTint="@android:color/transparent"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            app:icon="@drawable/ic_music_play"
+            app:icon="@drawable/ic_music_pause"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
-            app:iconSize="28dp"
-            app:iconTint="#F2F3F7" />
+            app:iconSize="30dp"
+            app:iconTint="?attr/colorOnPrimary" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/next"
@@ -75,15 +96,7 @@
             app:icon="@drawable/ic_music_next"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
-            app:iconSize="28dp"
-            app:iconTint="#F2F3F7" />
+            app:iconSize="30dp"
+            app:iconTint="?attr/colorOnPrimary" />
     </LinearLayout>
-
-    <ProgressBar
-        android:id="@+id/progress"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:max="1000"
-        android:progress="0" />
 </LinearLayout>

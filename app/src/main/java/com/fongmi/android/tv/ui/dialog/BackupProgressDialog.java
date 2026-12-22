@@ -47,11 +47,11 @@ public final class BackupProgressDialog extends DialogFragment {
         root.setOrientation(LinearLayoutCompat.VERTICAL);
         root.setPadding(dp(20), dp(18), dp(20), dp(18));
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.WHITE);
+        background.setColor(ResUtil.colorSurface(requireContext()));
         background.setCornerRadius(dp(14));
         root.setBackground(background);
 
-        MaterialTextView heading = text(title, 18, Color.parseColor("#202124"));
+        MaterialTextView heading = text(title, 18, ResUtil.colorOnSurface(requireContext()));
         heading.setGravity(Gravity.START);
         root.addView(heading, new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -61,7 +61,7 @@ public final class BackupProgressDialog extends DialogFragment {
         progressParams.topMargin = dp(16);
         root.addView(progress, progressParams);
 
-        detail = text("", 13, Color.parseColor("#5F6368"));
+        detail = text("", 13, ResUtil.colorOnSurfaceVariant(requireContext()));
         LinearLayoutCompat.LayoutParams detailParams = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         detailParams.topMargin = dp(10);
         root.addView(detail, detailParams);

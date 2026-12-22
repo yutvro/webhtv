@@ -3,8 +3,10 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:layout_margin="6dp"
+    android:background="@drawable/shape_music_white_card"
     android:orientation="vertical"
-    android:padding="6dp"
+    android:padding="10dp"
     android:clickable="true"
     android:descendantFocusability="blocksDescendants"
     android:focusable="true"
@@ -14,7 +16,7 @@
     <!-- 大圆角封面卡：clipToOutline 按卡底 drawable 的 20dp 圆角裁封面 -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="150dp"
+        android:layout_height="104dp"
         android:background="@drawable/shape_music_light_cover"
         android:clipToOutline="true">
 
@@ -36,7 +38,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:textColor="#5A463C"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -51,7 +53,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:textColor="#FFFFFF"
+            android:textColor="?attr/colorOnPrimaryContainer"
             android:textSize="12sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -64,7 +66,7 @@
             android:background="@drawable/shape_music_light_badge"
             android:padding="8dp"
             android:src="@drawable/ic_music_play_badge"
-            app:tint="#23202B" />
+            app:tint="?attr/colorOnSurface" />
     </FrameLayout>
 
     <!-- 标题在卡下，深色粗体 -->
@@ -77,8 +79,8 @@
         android:layout_marginEnd="2dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:minHeight="42dp"
-        android:textColor="#23202B"
+        android:minHeight="40dp"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="15sp"
         android:textStyle="bold" />
 </LinearLayout>

@@ -47,13 +47,42 @@ import java.util.Locale;
  */
 public final class MusicSheets {
 
-    // 浅色流光：浅粉面板（shape_music_sheet_bg）+ 白卡 + 深字，焦点/选中蓝。
-    static final int BG = 0xFFFFF6F0;
-    static final int CARD = 0xFFFFFFFF;
-    static final int TEXT = 0xFF1A1D26;
-    static final int SUB = 0xFF767C8C;
-    static final int ACCENT = 0xFF0A84FF;
-    static final int ACCENT_BG = 0xFFDCEBFF;
+    // 面板/卡片/文字全部随主程序主题取色（Material 主题属性），不写死浅色。
+    static int bg(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorSurfaceContainerHigh);
+    }
+
+    static int card(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorSurfaceContainer);
+    }
+
+    static int text(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorOnSurface);
+    }
+
+    static int sub(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant);
+    }
+
+    static int accent(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorPrimary);
+    }
+
+    static int accentBg(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorPrimaryContainer);
+    }
+
+    static int onAccent(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorOnPrimary);
+    }
+
+    static int outline(android.content.Context context) {
+        return themeColor(context, com.google.android.material.R.attr.colorOutlineVariant);
+    }
+
+    static int themeColor(android.content.Context context, int attr) {
+        return com.google.android.material.color.MaterialColors.getColor(context, attr, 0xFF888888);
+    }
 
     private MusicSheets() {
     }
@@ -287,11 +316,12 @@ public final class MusicSheets {
     }
 
     /** TV：让程序化创建的项/按钮可聚焦，焦点框作 foreground 叠加，不改原背景。 */
-    /** 浅色面板上的滑杆：蓝进度/滑块，浅暖灰轨道（不随深色主题）。 */
+    /** 面板滑杆随主题：primary 进度/滑块，surfaceVariant 轨道。 */
     static void tintSeekBar(SeekBar bar) {
-        bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFFE8DDD5));
-        bar.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        bar.setProgressTintList(ColorStateList.valueOf(accent(bar.getContext())));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(
+                themeColor(bar.getContext(), com.google.android.material.R.attr.colorSurfaceVariant)));
+        bar.setThumbTintList(ColorStateList.valueOf(accent(bar.getContext())));
     }
 
     static void makeFocusable(View view) {
@@ -386,10 +416,10 @@ public final class MusicSheets {
     }
 
     static TextView chip(Activity activity, String label, boolean selected, View.OnClickListener click) {
-        TextView chip = text(activity, label, selected ? Color.WHITE : TEXT, 14, selected);
+        TextView chip = text(activity, label, selected ? onAccent(activity) : text(activity), 14, selected);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
-        chip.setBackground(rounded(selected ? ACCENT : CARD, 18, activity));
+        chip.setBackground(rounded(selected ? accent(activity) : card(activity), 18, activity));
         makeFocusable(chip);
         chip.setOnClickListener(click);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -401,7 +431,7 @@ public final class MusicSheets {
 
     static View divider(Activity activity) {
         View view = new View(activity);
-        view.setBackgroundColor(0xFFE8DDD5);
+        view.setBackgroundColor(outline(activity));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
         params.topMargin = dp(activity, 10);
         params.bottomMargin = dp(activity, 10);
@@ -419,9 +449,9 @@ public final class MusicSheets {
 
         LinearLayout root = sheetRoot(activity);
         LinearLayout header = row(activity);
-        TextView title = text(activity, "播放列表 (" + queue.size() + ")", TEXT, 20, true);
+        TextView title = text(activity, "播放列表 (" + queue.size() + ")", text(activity), 20, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView sort = text(activity, "", ACCENT, 15, false);
+        TextView sort = text(activity, "", accent(activity), 15, false);
         makeFocusable(sort);
         ensureId(sort);
         sort.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
@@ -455,7 +485,7 @@ public final class MusicSheets {
                 activeItem[0] = null;
                 firstItem[0] = null;
                 if (queue.isEmpty()) {
-                    list.addView(text(activity, "播放列表为空", SUB, 15, false));
+                    list.addView(text(activity, "播放列表为空", sub(activity), 15, false));
                     wire(sort, sort, sort, sort, sort);
                     return;
                 }
@@ -467,21 +497,21 @@ public final class MusicSheets {
                     LinearLayout item = row(activity);
                     item.setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12));
                     if (active) {
-                        item.setBackground(rounded(ACCENT_BG, 12, activity));
+                        item.setBackground(rounded(accentBg(activity), 12, activity));
                         activeItem[0] = item;
                     }
-                    TextView number = text(activity, String.valueOf(index + 1), active ? ACCENT : SUB, 15, active);
+                    TextView number = text(activity, String.valueOf(index + 1), active ? accent(activity) : sub(activity), 15, active);
                     number.setGravity(Gravity.CENTER);
                     number.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 36), ViewGroup.LayoutParams.WRAP_CONTENT));
                     item.addView(number);
                     LinearLayout texts = column(activity);
                     texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-                    TextView name = text(activity, track.name, active ? ACCENT : TEXT, 16, active);
+                    TextView name = text(activity, track.name, active ? accent(activity) : text(activity), 16, active);
                     name.setMaxLines(1);
                     name.setEllipsize(TextUtils.TruncateAt.END);
                     texts.addView(name);
                     if (!TextUtils.isEmpty(track.singer)) {
-                        TextView singer = text(activity, track.singer, SUB, 13, false);
+                        TextView singer = text(activity, track.singer, sub(activity), 13, false);
                         singer.setMaxLines(1);
                         singer.setEllipsize(TextUtils.TruncateAt.END);
                         texts.addView(singer);
@@ -590,7 +620,7 @@ public final class MusicSheets {
         moon.setImageResource(R.drawable.ic_music_moon);
         moon.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 26), dp(activity, 26)));
         header.addView(moon);
-        TextView title = text(activity, "定时关闭", TEXT, 20, true);
+        TextView title = text(activity, "定时关闭", text(activity), 20, true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         titleParams.setMarginStart(dp(activity, 10));
         title.setLayoutParams(titleParams);
@@ -599,18 +629,19 @@ public final class MusicSheets {
 
         if (timerActive()) {
             LinearLayout remain = column(activity);
-            remain.setBackground(rounded(CARD, 14, activity));
+            remain.setBackground(rounded(card(activity), 14, activity));
             remain.setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 14));
             LinearLayout.LayoutParams remainParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             remainParams.topMargin = dp(activity, 16);
             remain.setLayoutParams(remainParams);
-            remain.addView(text(activity, timerAfterCurrent ? "将在播完当前曲目后暂停" : "剩余 " + timerLabel(), ACCENT, 16, true));
+            remain.addView(text(activity, timerAfterCurrent ? "将在播完当前曲目后暂停" : "剩余 " + timerLabel(), accent(activity), 16, true));
             if (!timerAfterCurrent && timerTotalMs > 0) {
                 ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
                 bar.setMax(1000);
-                bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
-                bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFFE8DDD5));
+                bar.setProgressTintList(ColorStateList.valueOf(accent(activity)));
+                bar.setProgressBackgroundTintList(ColorStateList.valueOf(
+                        themeColor(activity, com.google.android.material.R.attr.colorSurfaceVariant)));
                 bar.setProgress((int) Math.min(1000, timerRemainMs() * 1000 / timerTotalMs));
                 LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 6));
                 barParams.topMargin = dp(activity, 10);
@@ -629,15 +660,15 @@ public final class MusicSheets {
             final int value = minutes[i];
             LinearLayout item = row(activity);
             item.setPadding(dp(activity, 12), dp(activity, 15), dp(activity, 12), dp(activity, 15));
-            TextView label = text(activity, labels[i], TEXT, 16, false);
+            TextView label = text(activity, labels[i], text(activity), 16, false);
             label.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             item.addView(label);
             boolean selected = value == 0 ? timerAfterCurrent
                     : value > 0 && timerActive() && !timerAfterCurrent
                     && Math.abs(timerTotalMs - value * 60000L) < 1000;
             if (selected) {
-                item.setBackground(rounded(ACCENT_BG, 12, activity));
-                label.setTextColor(ACCENT);
+                item.setBackground(rounded(accentBg(activity), 12, activity));
+                label.setTextColor(accent(activity));
                 label.setTypeface(Typeface.DEFAULT_BOLD);
                 ImageView check = new ImageView(activity);
                 check.setImageResource(R.drawable.ic_music_check);
@@ -664,7 +695,7 @@ public final class MusicSheets {
             if (i < labels.length - 1) root.addView(divider(activity));
         }
 
-        TextView cancel = text(activity, "× 取消定时", 0xFFE5484D, 16, true);
+        TextView cancel = text(activity, "× 取消定时", themeColor(activity, com.google.android.material.R.attr.colorError), 16, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0, dp(activity, 18), 0, dp(activity, 6));
         makeFocusable(cancel);
@@ -686,9 +717,9 @@ public final class MusicSheets {
         input.setHint("输入分钟数");
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSingleLine(true);
-        input.setTextColor(TEXT);
-        input.setHintTextColor(SUB);
-        input.setBackground(rounded(CARD, 14, activity));
+        input.setTextColor(text(activity));
+        input.setHintTextColor(sub(activity));
+        input.setBackground(rounded(card(activity), 14, activity));
         int padding = dp(activity, 16);
         input.setPadding(padding, padding, padding, padding);
         androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
@@ -718,16 +749,16 @@ public final class MusicSheets {
         LinearLayout header = row(activity);
         ImageView icon = new ImageView(activity);
         icon.setImageResource(R.drawable.ic_music_scissors);
-        icon.setColorFilter(TEXT);
+        icon.setColorFilter(text(activity));
         icon.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 26), dp(activity, 26)));
         header.addView(icon);
-        TextView title = text(activity, "跳过片头片尾", TEXT, 20, true);
+        TextView title = text(activity, "跳过片头片尾", text(activity), 20, true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         titleParams.setMarginStart(dp(activity, 10));
         title.setLayoutParams(titleParams);
         header.addView(title);
         root.addView(header);
-        TextView desc = text(activity, "新歌自动跳过片头，进入片尾区间自动切下一首", SUB, 14, false);
+        TextView desc = text(activity, "新歌自动跳过片头，进入片尾区间自动切下一首", sub(activity), 14, false);
         desc.setPadding(0, dp(activity, 8), 0, dp(activity, 16));
         root.addView(desc);
 
@@ -738,9 +769,9 @@ public final class MusicSheets {
         for (int i = 0; i < 2; i++) {
             final int index = i;
             LinearLayout labelRow = row(activity);
-            TextView name = text(activity, names[i], TEXT, 16, false);
+            TextView name = text(activity, names[i], text(activity), 16, false);
             name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            valueLabels[i] = text(activity, skipText(values[i][0]), ACCENT, 15, true);
+            valueLabels[i] = text(activity, skipText(values[i][0]), accent(activity), 15, true);
             labelRow.addView(name);
             labelRow.addView(valueLabels[i]);
             root.addView(labelRow);
@@ -781,9 +812,9 @@ public final class MusicSheets {
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
         LinearLayout actions = row(activity);
         actions.setPadding(0, dp(activity, 16), 0, 0);
-        TextView clear = text(activity, "清除", SUB, 16, false);
+        TextView clear = text(activity, "清除", sub(activity), 16, false);
         clear.setGravity(Gravity.CENTER);
-        clear.setBackground(rounded(CARD, 14, activity));
+        clear.setBackground(rounded(card(activity), 14, activity));
         clear.setPadding(0, dp(activity, 14), 0, dp(activity, 14));
         clear.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         makeFocusable(clear);
@@ -791,9 +822,9 @@ public final class MusicSheets {
             setSkip(bars, valueLabels, values, 0, 0);
             setSkip(bars, valueLabels, values, 1, 0);
         });
-        TextView save = text(activity, "保存", Color.WHITE, 16, true);
+        TextView save = text(activity, "保存", onAccent(activity), 16, true);
         save.setGravity(Gravity.CENTER);
-        save.setBackground(rounded(ACCENT, 14, activity));
+        save.setBackground(rounded(accent(activity), 14, activity));
         save.setPadding(0, dp(activity, 14), 0, dp(activity, 14));
         LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         saveParams.setMarginStart(dp(activity, 12));
@@ -843,7 +874,7 @@ public final class MusicSheets {
     public static void showLyricStyle(Activity activity, Runnable onApply) {
         final LyricStyle style = lyricStyle();
         LinearLayout root = sheetRoot(activity);
-        root.addView(text(activity, "歌词样式", TEXT, 20, true));
+        root.addView(text(activity, "歌词样式", text(activity), 20, true));
 
         root.addView(sectionLabel(activity, "高亮颜色"));
         LinearLayout highlightRow = colorRow(activity, style.highlightColor, color -> {
@@ -911,15 +942,15 @@ public final class MusicSheets {
                 for (int j = 0; j < aligns.getChildCount(); j++) {
                     TextView chipView = (TextView) aligns.getChildAt(j);
                     boolean selected = j == align;
-                    chipView.setBackground(rounded(selected ? ACCENT : CARD, 18, activity));
-                    chipView.setTextColor(selected ? Color.WHITE : TEXT);
+                    chipView.setBackground(rounded(selected ? accent(activity) : card(activity), 18, activity));
+                    chipView.setTextColor(selected ? onAccent(activity) : text(activity));
                 }
             }));
         }
         root.addView(aligns);
 
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
-        TextView reset = text(activity, "恢复默认", ACCENT, 16, true);
+        TextView reset = text(activity, "恢复默认", accent(activity), 16, true);
         reset.setGravity(Gravity.CENTER);
         reset.setPadding(0, dp(activity, 22), 0, dp(activity, 4));
         makeFocusable(reset);
@@ -982,7 +1013,7 @@ public final class MusicSheets {
     }
 
     private static TextView sectionLabel(Activity activity, String label) {
-        TextView view = text(activity, label, SUB, 14, false);
+        TextView view = text(activity, label, sub(activity), 14, false);
         view.setPadding(0, dp(activity, 18), 0, dp(activity, 10));
         return view;
     }
@@ -994,8 +1025,8 @@ public final class MusicSheets {
             GradientDrawable drawable = new GradientDrawable();
             drawable.setShape(GradientDrawable.OVAL);
             drawable.setColor(color);
-            if (color == selected) drawable.setStroke(dp(activity, 3), ACCENT);
-            else drawable.setStroke(1, 0xFFD8CFC8);
+            if (color == selected) drawable.setStroke(dp(activity, 3), accent(activity));
+            else drawable.setStroke(1, outline(activity));
             dot.setBackground(drawable);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(activity, 30), dp(activity, 30));
             params.setMarginEnd(dp(activity, 10));
@@ -1005,8 +1036,8 @@ public final class MusicSheets {
                 callback.run(color);
                 for (int i = 0; i < row.getChildCount(); i++) {
                     GradientDrawable item = (GradientDrawable) row.getChildAt(i).getBackground();
-                    if (LYRIC_COLORS[i] == color) item.setStroke(dp(activity, 3), ACCENT);
-                    else item.setStroke(1, 0xFFD8CFC8);
+                    if (LYRIC_COLORS[i] == color) item.setStroke(dp(activity, 3), accent(activity));
+                    else item.setStroke(1, outline(activity));
                 }
             });
             row.addView(dot);
@@ -1018,9 +1049,9 @@ public final class MusicSheets {
         LinearLayout container = column(activity);
         LinearLayout labelRow = row(activity);
         labelRow.setPadding(0, dp(activity, 14), 0, 0);
-        TextView name = text(activity, label, TEXT, 15, false);
+        TextView name = text(activity, label, text(activity), 15, false);
         name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView valueView = text(activity, String.valueOf(value), ACCENT, 15, true);
+        TextView valueView = text(activity, String.valueOf(value), accent(activity), 15, true);
         labelRow.addView(name);
         labelRow.addView(valueView);
         container.addView(labelRow);
@@ -1052,7 +1083,7 @@ public final class MusicSheets {
     private static LinearLayout switchRow(Activity activity, String label, boolean checked, BoolCallback callback) {
         LinearLayout row = row(activity);
         row.setPadding(0, dp(activity, 12), 0, dp(activity, 4));
-        TextView name = text(activity, label, TEXT, 15, false);
+        TextView name = text(activity, label, text(activity), 15, false);
         name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row.addView(name);
         Switch toggle = new Switch(activity);
@@ -1069,11 +1100,11 @@ public final class MusicSheets {
         boolean available = applyEffects();
         LinearLayout root = sheetRoot(activity);
         LinearLayout header = row(activity);
-        TextView title = text(activity, "专业音效", TEXT, 20, true);
+        TextView title = text(activity, "专业音效", text(activity), 20, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         header.addView(title);
         final BottomSheetDialog[] holder = new BottomSheetDialog[1];
-        TextView close = text(activity, "✕", SUB, 18, false);
+        TextView close = text(activity, "✕", sub(activity), 18, false);
         close.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 4), dp(activity, 4));
         makeFocusable(close);
         close.setOnClickListener(view -> {
@@ -1118,14 +1149,14 @@ public final class MusicSheets {
 
     private static LinearLayout effectCard(Activity activity, String title, String body) {
         LinearLayout card = column(activity);
-        card.setBackground(rounded(CARD, 16, activity));
+        card.setBackground(rounded(card(activity), 16, activity));
         card.setPadding(dp(activity, 18), dp(activity, 16), dp(activity, 18), dp(activity, 16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(activity, 12);
         card.setLayoutParams(params);
-        card.addView(text(activity, title, TEXT, 17, true));
-        TextView bodyView = text(activity, body, SUB, 14, false);
+        card.addView(text(activity, title, text(activity), 17, true));
+        TextView bodyView = text(activity, body, sub(activity), 14, false);
         bodyView.setPadding(0, dp(activity, 6), 0, 0);
         card.addView(bodyView);
         return card;
@@ -1157,8 +1188,8 @@ public final class MusicSheets {
             boolean selected = effectPreset() == i;
             LinearLayout item = row(activity);
             item.setPadding(dp(activity, 14), dp(activity, 15), dp(activity, 14), dp(activity, 15));
-            if (selected) item.setBackground(rounded(ACCENT_BG, 12, activity));
-            TextView name = text(activity, EFFECT_PRESETS[i], selected ? ACCENT : TEXT, 16, selected);
+            if (selected) item.setBackground(rounded(accentBg(activity), 12, activity));
+            TextView name = text(activity, EFFECT_PRESETS[i], selected ? accent(activity) : text(activity), 16, selected);
             name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             item.addView(name);
             if (selected) {
@@ -1181,7 +1212,7 @@ public final class MusicSheets {
 
     private static void renderEqualizer(Activity activity, LinearLayout content, boolean available) {
         if (!available || equalizer == null) {
-            TextView note = text(activity, "均衡器不可用：当前设备不支持全局音效，预设与设置已保存，换设备后自动生效。", SUB, 15, false);
+            TextView note = text(activity, "均衡器不可用：当前设备不支持全局音效，预设与设置已保存，换设备后自动生效。", sub(activity), 15, false);
             note.setPadding(0, dp(activity, 16), 0, 0);
             content.addView(note);
             // 仍提供 5 段滑杆存设置。

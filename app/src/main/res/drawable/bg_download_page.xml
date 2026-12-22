@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 我们自己的紫色玻璃风背景（不用 1DM+ 黑色）：深紫渐变 -->
+<!-- 下载页底：随主程序主题 colorSurfaceVariant（手机 DynamicColors DayNight / 电视 Material3 Dark），不再写死深紫渐变 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient
-        android:angle="270"
-        android:startColor="#5B4A8A"
-        android:centerColor="#463A6E"
-        android:endColor="#2E2650" />
+    <solid android:color="?attr/colorSurfaceVariant" />
 </shape>

@@ -94,4 +94,12 @@
         <item name="cornerSize">50%</item>
     </style>
 
+    <!-- 电视主程序是 Material3 Dark：弹窗覆盖 main 的 DynamicColors DayNight，强制深色成套 -->
+    <style name="Theme.WebHTV.LightDialog" parent="Theme.Material3.Dark.Dialog.Alert">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/transparent</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:textCursorDrawable">@drawable/shape_cursor_dialog</item>
+    </style>
+
 </resources>

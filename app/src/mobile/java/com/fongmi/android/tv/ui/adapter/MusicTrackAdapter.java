@@ -55,10 +55,12 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
         MusicTrack item = items.get(position);
         boolean current = highlightCurrent && position == MusicPlayer.index() && MusicPlayer.current() != null && item.id.equals(MusicPlayer.current().id);
         holder.binding.title.setText((current ? "♪ " : "") + item.name);
-        holder.binding.title.setTypeface(Typeface.DEFAULT, current ? Typeface.BOLD : Typeface.NORMAL);
+        holder.binding.title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        holder.binding.title.setTextColor(themeColor(holder.itemView.getContext(), current
+                ? com.google.android.material.R.attr.colorPrimary
+                : com.google.android.material.R.attr.colorOnSurface));
         holder.binding.subtitle.setText(item.subtitle());
-        holder.binding.duration.setText(format(item.durationMs));
-        holder.itemView.setAlpha(current ? 1f : 0.92f);
+        holder.binding.duration.setText(item.durationMs > 0 ? format(item.durationMs) : "");
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         holder.itemView.setOnClickListener(view -> listener.onTrackClick(getItems(), position));
     }
@@ -66,6 +68,16 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
     @Override
     public int getItemCount() {
         return items.size();
+    }
+
+
+    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
+    private static int themeColor(android.content.Context context, int attr) {
+        android.content.res.TypedArray array = context.getTheme()
+                .obtainStyledAttributes(new int[]{attr});
+        int color = array.getColor(0, android.graphics.Color.BLACK);
+        array.recycle();
+        return color;
     }
 
     public static String format(long durationMs) {

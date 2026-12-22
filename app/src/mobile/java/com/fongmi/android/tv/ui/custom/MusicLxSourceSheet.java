@@ -17,8 +17,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.music.MusicSource;
 import com.fongmi.android.tv.music.MusicSourceManager;
+import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -32,11 +34,15 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 洛雪音源导入/管理弹层（音乐首页与统一搜索页共用）：
- * 链接粘贴导入、本地 .js 文件导入、启用/停用/删除。
- * 导入或启停后回调宿主刷新「全部源·N」与展示/搜索，洛雪自动并入统一搜索容灾。
+ * 音源管理弹层（音乐首页「全部源·N」与统一搜索页共用）：
+ * 上半列出全部点播音乐源（MusicT4.allMusicSites），可多选启用/停用
+ * （MusicT4.isSiteEnabled / setSiteEnabled），改后回调宿主刷新首页混排与计数；
+ * 下半洛雪导入/管理：链接粘贴导入、本地 .js 文件导入、启用/停用/删除，
+ * 导入后并入统一展示与搜索容灾。
  * 文件选择器须由宿主在 onCreate 前注册，选中后把 Uri 交给 {@link #importPickedFile}。
- * 颜色与主程序统一：主紫 #6A5ACD 底、浅紫 #7B6AD6 卡片、深紫 #2D145E 徽标/选中。
+ * 配色随主程序主题（Material3 DynamicColors DayNight）：底 colorSurface、
+ * 行卡 colorSurfaceVariant、选中药丸 colorPrimary、未选中 colorSecondaryContainer、
+ * 文字 colorOnSurface / colorOnSurfaceVariant，运行时解析不写死。
  */
 public final class MusicLxSourceSheet {
 
@@ -46,22 +52,55 @@ public final class MusicLxSourceSheet {
         /** 打开系统文件选择器选 .js（宿主注册的 ActivityResultLauncher）。 */
         void pickJsFile();
 
-        /** 导入/启停/删除后刷新宿主页面（全部源计数、列表）。 */
+        /** 启停/导入/删除后刷新宿主页面（全部源计数、首页混排）。 */
         void onSourcesChanged();
     }
 
-    private static final int COLOR_BG = 0xFF6A5ACD;
-    private static final int COLOR_CARD = 0xFF7B6AD6;
-    private static final int COLOR_DEEP = 0xFF2D145E;
-    private static final int COLOR_TEXT = 0xFFFFFFFF;
-    private static final int COLOR_SUB = 0xFFD9D2F5;
+    // 主题色（buildContent 时按宿主主题解析，仅 UI 线程使用）。
+    private static int colorBg;
+    private static int colorCard;
+    private static int colorPrimary;
+    private static int colorOnPrimary;
+    private static int colorPillOff;
+    private static int colorOnPillOff;
+    private static int colorText;
+    private static int colorSub;
+    private static int colorHandle;
+
+    private static void resolveThemeColors(Context context) {
+        colorBg = themeColor(context, com.google.android.material.R.attr.colorSurface);
+        colorCard = themeColor(context, com.google.android.material.R.attr.colorSurfaceVariant);
+        colorPrimary = themeColor(context, com.google.android.material.R.attr.colorPrimary);
+        colorOnPrimary = themeColor(context, com.google.android.material.R.attr.colorOnPrimary);
+        colorPillOff = themeColor(context, com.google.android.material.R.attr.colorSecondaryContainer);
+        colorOnPillOff = themeColor(context, com.google.android.material.R.attr.colorOnSecondaryContainer);
+        colorText = themeColor(context, com.google.android.material.R.attr.colorOnSurface);
+        colorSub = themeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant);
+        colorHandle = themeColor(context, com.google.android.material.R.attr.colorOutlineVariant);
+    }
+
+    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
+    private static int themeColor(Context context, int attr) {
+        android.content.res.TypedArray array = context.getTheme()
+                .obtainStyledAttributes(new int[]{attr});
+        int color = array.getColor(0, Color.BLACK);
+        array.recycle();
+        return color;
+    }
 
     private MusicLxSourceSheet() {
     }
 
-    /** 全部源计数：真音乐站数 + 洛雪（有启用源才算 1）。 */
-    public static int allSourceCount(int audioSiteCount) {
-        return audioSiteCount + (MusicSourceManager.hasEnabledSources() ? 1 : 0);
+    /** 全部源计数：已启用点播源数 + 洛雪（有启用源才算 1）。 */
+    public static int allSourceCount(int enabledAudioSiteCount) {
+        return enabledAudioSiteCount + (MusicSourceManager.hasEnabledSources() ? 1 : 0);
+    }
+
+    /** 已启用点播音乐源数（全部源·N 的点播部分）。 */
+    public static int enabledSiteCount() {
+        int count = 0;
+        for (Site site : MusicT4.allMusicSites()) if (MusicT4.isSiteEnabled(site)) count++;
+        return count;
     }
 
     public static void show(Host host) {
@@ -132,18 +171,19 @@ public final class MusicLxSourceSheet {
 
     private static View buildContent(Host host, BottomSheetDialog dialog) {
         Context context = host.context();
+        resolveThemeColors(context);
         float density = context.getResources().getDisplayMetrics().density;
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(COLOR_BG);
+        bg.setColor(colorBg);
         bg.setCornerRadii(new float[]{24 * density, 24 * density, 24 * density, 24 * density, 0, 0, 0, 0});
         root.setBackground(bg);
         root.setPadding(dp(density, 20), dp(density, 10), dp(density, 20), dp(density, 24));
 
         View handle = new View(context);
         GradientDrawable handleBg = new GradientDrawable();
-        handleBg.setColor(COLOR_SUB);
+        handleBg.setColor(colorHandle);
         handleBg.setCornerRadius(3 * density);
         handle.setBackground(handleBg);
         LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(density, 44), dp(density, 5));
@@ -152,37 +192,56 @@ public final class MusicLxSourceSheet {
         handle.setLayoutParams(handleParams);
         root.addView(handle);
 
+        List<Site> sites = MusicT4.allMusicSites();
+        int enabledSites = 0;
+        for (Site site : sites) if (MusicT4.isSiteEnabled(site)) enabledSites++;
         List<MusicSource> sources = MusicSourceManager.getSources();
-        int enabled = MusicSourceManager.enabledSources().size();
+        int enabledLx = MusicSourceManager.enabledSources().size();
 
         LinearLayout header = new LinearLayout(context);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(context, "洛雪音源", 22, COLOR_TEXT, true);
+        TextView title = text(context, "音源管理", 22, colorText, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView count = text(context, sources.isEmpty() ? "未导入"
-                : "已导入 " + sources.size() + " 个 · 启用 " + enabled + " · 自动容灾", 13, COLOR_SUB, false);
+        TextView count = text(context, "全部源 · " + allSourceCount(enabledSites), 14, colorPrimary, true);
         header.addView(title);
         header.addView(count);
         root.addView(header);
+        root.addView(text(context, "点播源可多选启用/停用，启用的源一起混排展示、一起搜索",
+                13, colorSub, false));
+
+        // ---------- 点播音乐源：全部列出，可启用/停用多选 ----------
+        root.addView(sectionTitle(context, density, "点播音乐源"
+                + (sites.isEmpty() ? "" : "（已启用 " + enabledSites + " / " + sites.size() + "）")));
+        if (sites.isEmpty()) {
+            root.addView(text(context, "订阅配置里没有点播音乐源，请检查配置，或在下方导入洛雪源后搜索。",
+                    14, colorSub, false));
+        }
+        for (Site site : sites) {
+            root.addView(siteRow(host, dialog, site, density));
+        }
+
+        // ---------- 洛雪音源：导入/管理 ----------
+        root.addView(sectionTitle(context, density, "洛雪音源"
+                + (sources.isEmpty() ? "（未导入）" : "（已导入 " + sources.size() + " 个 · 启用 " + enabledLx + "）")));
         root.addView(text(context, "链接 / 本地 .js 导入，网易·QQ·酷我·酷狗·咪咕一起搜索，点歌多源自动选可用/高音质",
-                13, COLOR_SUB, false));
+                13, colorSub, false));
 
         // 链接导入
         LinearLayout urlRow = new LinearLayout(context);
         urlRow.setOrientation(LinearLayout.HORIZONTAL);
         urlRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams urlRowParams = matchWrap();
-        urlRowParams.topMargin = dp(density, 16);
+        urlRowParams.topMargin = dp(density, 14);
         urlRow.setLayoutParams(urlRowParams);
         EditText urlInput = new EditText(context);
         urlInput.setHint("粘贴洛雪音源链接（https://…js）");
-        urlInput.setHintTextColor(COLOR_SUB);
-        urlInput.setTextColor(COLOR_TEXT);
+        urlInput.setHintTextColor(colorSub);
+        urlInput.setTextColor(colorText);
         urlInput.setTextSize(14);
         urlInput.setSingleLine(true);
         GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(COLOR_CARD);
+        inputBg.setColor(colorCard);
         inputBg.setCornerRadius(22 * density);
         urlInput.setBackground(inputBg);
         urlInput.setPadding(dp(density, 16), dp(density, 10), dp(density, 16), dp(density, 10));
@@ -230,12 +289,12 @@ public final class MusicLxSourceSheet {
         });
         root.addView(importFile);
 
-        // 已导入列表：启用/停用/删除
+        // 已导入洛雪列表：启用/停用/删除
         if (sources.isEmpty()) {
             TextView empty = text(context, "还没有导入洛雪音源。导入后网易/QQ 等平台歌曲会并入全部源展示与搜索。",
-                    14, COLOR_SUB, false);
+                    14, colorSub, false);
             LinearLayout.LayoutParams emptyParams = matchWrap();
-            emptyParams.topMargin = dp(density, 18);
+            emptyParams.topMargin = dp(density, 16);
             empty.setLayoutParams(emptyParams);
             root.addView(empty);
         }
@@ -248,28 +307,51 @@ public final class MusicLxSourceSheet {
         return scroll;
     }
 
-    private static View sourceRow(Host host, BottomSheetDialog dialog, MusicSource source, float density) {
+    /** 点播源行：点整行或药丸切换启用/停用，改后刷新弹层与宿主首页混排/计数。 */
+    private static View siteRow(Host host, BottomSheetDialog dialog, Site site, float density) {
         Context context = host.context();
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(COLOR_CARD);
-        bg.setCornerRadius(16 * density);
-        row.setBackground(bg);
-        row.setPadding(dp(density, 16), dp(density, 12), dp(density, 12), dp(density, 12));
-        LinearLayout.LayoutParams rowParams = matchWrap();
-        rowParams.topMargin = dp(density, 10);
-        row.setLayoutParams(rowParams);
+        boolean enabled = MusicT4.isSiteEnabled(site);
+        LinearLayout row = cardRow(context, density);
 
         LinearLayout texts = new LinearLayout(context);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        texts.addView(text(context, source.displayName(), 16, COLOR_TEXT, true));
+        String name = MusicT4.displayName(site);
+        texts.addView(text(context, TextUtils.isEmpty(name) ? MusicT4.shortName(site) : name,
+                16, colorText, true));
+        texts.addView(text(context, MusicT4.typeLabel(site) + (enabled ? " · 已启用，参与混排与搜索" : " · 已停用"),
+                12, colorSub, false));
+        row.addView(texts);
+
+        MaterialButton toggle = pill(context, density, enabled ? "已启用" : "启用", enabled);
+        toggle.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(density, 38)));
+        View.OnClickListener toggleClick = view -> {
+            boolean target = !MusicT4.isSiteEnabled(site);
+            MusicT4.setSiteEnabled(site, target);
+            if (!target && enabledSiteCount() == 0 && !MusicSourceManager.hasEnabledSources()) {
+                Notify.show("已停用全部音源，首页将无内容，可重新启用或导入洛雪源");
+            }
+            host.onSourcesChanged();
+            if (dialog.isShowing()) dialog.setContentView(buildContent(host, dialog));
+        };
+        toggle.setOnClickListener(toggleClick);
+        row.setOnClickListener(toggleClick);
+        row.addView(toggle);
+        return row;
+    }
+
+    private static View sourceRow(Host host, BottomSheetDialog dialog, MusicSource source, float density) {
+        Context context = host.context();
+        LinearLayout row = cardRow(context, density);
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        texts.addView(text(context, source.displayName(), 16, colorText, true));
         StringBuilder sub = new StringBuilder(source.isEnabled() ? "已启用 · 参与搜索容灾" : "已停用");
         if (!TextUtils.isEmpty(source.version)) sub.append(" · v").append(source.version);
         if (!TextUtils.isEmpty(source.author)) sub.append(" · ").append(source.author);
-        texts.addView(text(context, sub.toString(), 12, COLOR_SUB, false));
+        texts.addView(text(context, sub.toString(), 12, colorSub, false));
         row.addView(texts);
 
         MaterialButton toggle = pill(context, density, source.isEnabled() ? "已启用" : "启用", source.isEnabled());
@@ -296,7 +378,31 @@ public final class MusicLxSourceSheet {
         return row;
     }
 
-    private static MaterialButton pill(Context context, float density, String label, boolean deep) {
+    private static LinearLayout cardRow(Context context, float density) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(colorCard);
+        bg.setCornerRadius(16 * density);
+        row.setBackground(bg);
+        row.setPadding(dp(density, 16), dp(density, 12), dp(density, 12), dp(density, 12));
+        LinearLayout.LayoutParams rowParams = matchWrap();
+        rowParams.topMargin = dp(density, 10);
+        row.setLayoutParams(rowParams);
+        return row;
+    }
+
+    private static TextView sectionTitle(Context context, float density, String value) {
+        TextView view = text(context, value, 17, colorText, true);
+        LinearLayout.LayoutParams params = matchWrap();
+        params.topMargin = dp(density, 22);
+        params.bottomMargin = dp(density, 2);
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    private static MaterialButton pill(Context context, float density, String label, boolean selected) {
         MaterialButton button = new MaterialButton(context);
         button.setText(label);
         button.setAllCaps(false);
@@ -305,8 +411,9 @@ public final class MusicLxSourceSheet {
         button.setTextSize(14);
         button.setCornerRadius(dp(density, 22));
         button.setPadding(dp(density, 16), 0, dp(density, 16), 0);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(deep ? COLOR_DEEP : Color.WHITE));
-        button.setTextColor(deep ? COLOR_TEXT : COLOR_DEEP);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                selected ? colorPrimary : colorPillOff));
+        button.setTextColor(selected ? colorOnPrimary : colorOnPillOff);
         return button;
     }
 

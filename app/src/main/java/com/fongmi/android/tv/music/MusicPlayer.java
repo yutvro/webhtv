@@ -70,6 +70,28 @@ public final class MusicPlayer {
         update(false, false, positionMs(), durationMs(), "");
     }
 
+    /**
+     * 关闭音乐（迷你条关闭按钮用）：清队列/当前歌曲、停服务清通知、通知监听刷新，
+     * 不杀进程、App 照常运行。与 {@link #stop()} 的区别：stop 只停播放保留队列
+     * （退出确认路径），close 连队列一起清掉，迷你条随 current()==null 隐藏。
+     * 服务未运行时是无操作，不会为了关闭而启动服务；重复调用无副作用。
+     */
+    public static void close() {
+        // 先停服务：shutdown 会回写 update()，须在清状态之前完成，否则位置/时长被写回。
+        MusicService.stopForExit(App.get());
+        synchronized (MusicPlayer.class) {
+            queue = new ArrayList<>();
+            index = -1;
+            playing = false;
+            loading = false;
+            positionMs = 0;
+            durationMs = 0;
+            error = "";
+            speed = 1f;
+        }
+        notifyChanged();
+    }
+
     public static synchronized void next() {
         advance(true);
     }
@@ -187,6 +209,16 @@ public final class MusicPlayer {
     }
 
     static synchronized void update(boolean newPlaying, boolean newLoading, long newPosition, long newDuration, String newError) {
+        // close() 清队列后服务的迟到回调（publish/错误）不再复活已关闭状态。
+        if (queue.isEmpty()) {
+            playing = false;
+            loading = false;
+            positionMs = 0;
+            durationMs = 0;
+            error = "";
+            notifyChanged();
+            return;
+        }
         playing = newPlaying;
         loading = newLoading;
         positionMs = Math.max(0, newPosition);

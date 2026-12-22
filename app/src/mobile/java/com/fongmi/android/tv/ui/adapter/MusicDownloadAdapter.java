@@ -71,6 +71,16 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         return result;
     }
 
+
+    /** 取主程序主题色（Material3 DynamicColors DayNight），不写死颜色。 */
+    private static int themeColor(android.content.Context context, int attr) {
+        android.content.res.TypedArray array = context.getTheme()
+                .obtainStyledAttributes(new int[]{attr});
+        int color = array.getColor(0, android.graphics.Color.BLACK);
+        array.recycle();
+        return color;
+    }
+
     private Set<String> paths() {
         Set<String> result = new HashSet<>();
         for (MusicTrack item : items) if (item.localPath != null) result.add(item.localPath);
@@ -96,8 +106,10 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         float density = holder.itemView.getResources().getDisplayMetrics().density;
-        if (checked) circle.setColor(0xFF4D7CFF);
-        else circle.setStroke((int) (2 * density), 0xFF4A4E5E);
+        if (checked) circle.setColor(themeColor(holder.itemView.getContext(),
+                com.google.android.material.R.attr.colorPrimary));
+        else circle.setStroke((int) (2 * density), themeColor(holder.itemView.getContext(),
+                com.google.android.material.R.attr.colorOutlineVariant));
         holder.binding.check.setBackground(circle);
         holder.itemView.setOnClickListener(view -> {
             // 用点击时的实时位置，列表刷新/删除后不定位到错的那首。

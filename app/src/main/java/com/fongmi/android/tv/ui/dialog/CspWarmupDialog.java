@@ -65,7 +65,7 @@ public final class CspWarmupDialog {
 
         MaterialTextView title = new MaterialTextView(context);
         title.setText(R.string.setting_csp_warmup);
-        title.setTextColor(Color.parseColor("#202124"));
+        title.setTextColor(ResUtil.colorOnSurface(context));
         title.setTextSize(18);
         title.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);

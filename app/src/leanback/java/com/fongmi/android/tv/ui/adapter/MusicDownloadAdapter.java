@@ -100,10 +100,17 @@ public class MusicDownloadAdapter extends RecyclerView.Adapter<MusicDownloadAdap
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         float density = holder.itemView.getResources().getDisplayMetrics().density;
-        if (checked) circle.setColor(0xFF0A84FF);
-        else {
-            circle.setColor(0xB3FFFFFF);
-            circle.setStroke((int) (2 * density), 0xFFB9A99F);
+        // 勾选圈随主题：选中 primary 底 + onPrimary ✓，未选 surfaceContainerHigh 底 + outline 描边。
+        if (checked) {
+            circle.setColor(com.google.android.material.color.MaterialColors.getColor(
+                    holder.itemView, com.google.android.material.R.attr.colorPrimary, 0xFF888888));
+            holder.binding.check.setTextColor(com.google.android.material.color.MaterialColors.getColor(
+                    holder.itemView, com.google.android.material.R.attr.colorOnPrimary, 0xFFFFFFFF));
+        } else {
+            circle.setColor(com.google.android.material.color.MaterialColors.getColor(
+                    holder.itemView, com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFF888888));
+            circle.setStroke((int) (2 * density), com.google.android.material.color.MaterialColors.getColor(
+                    holder.itemView, com.google.android.material.R.attr.colorOutline, 0xFF888888));
         }
         holder.binding.check.setBackground(circle);
         holder.itemView.setOnClickListener(view -> {

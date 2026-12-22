@@ -165,7 +165,7 @@ public class SettingClipboardOverlay {
         panel = new LinearLayoutCompat(root.getContext());
         panel.setOrientation(LinearLayoutCompat.VERTICAL);
         panel.setPadding(dp(10), dp(8), dp(10), dp(10));
-        panel.setBackground(round(Color.WHITE, 10, Color.parseColor("#DADCE0")));
+        panel.setBackground(round(ResUtil.colorSurface(root.getContext()), 10, ResUtil.colorOutlineVariant(root.getContext())));
         panel.setClickable(true);
         panel.setFocusable(false);
 
@@ -207,7 +207,7 @@ public class SettingClipboardOverlay {
         list.removeAllViews();
         List<String> items = snapshot();
         if (items.isEmpty()) {
-            MaterialTextView empty = text("暂无剪贴内容", 13, Color.parseColor("#5F6368"), false);
+            MaterialTextView empty = text("暂无剪贴内容", 13, ResUtil.colorOnSurfaceVariant(root.getContext()), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, dp(20), 0, dp(20));
             list.addView(empty);
@@ -221,7 +221,7 @@ public class SettingClipboardOverlay {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setOrientation(LinearLayoutCompat.HORIZONTAL);
         row.setPadding(dp(2), dp(5), dp(4), dp(5));
-        row.setBackground(round(selected.contains(value) ? Color.parseColor("#E8F0FE") : Color.parseColor("#F8F9FA"), 7, selected.contains(value) ? Color.parseColor("#D2E3FC") : Color.parseColor("#E0E3E7")));
+        row.setBackground(round(selected.contains(value) ? ResUtil.colorSecondaryContainer(root.getContext()) : ResUtil.colorSurfaceVariant(root.getContext()), 7, selected.contains(value) ? ResUtil.colorPrimaryContainer(root.getContext()) : ResUtil.colorOutlineVariant(root.getContext())));
         LinearLayoutCompat.LayoutParams params = new LinearLayoutCompat.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.bottomMargin = dp(5);
         row.setLayoutParams(params);
@@ -232,7 +232,7 @@ public class SettingClipboardOverlay {
         check.setOnClickListener(view -> toggle(value));
         row.addView(check, new LinearLayoutCompat.LayoutParams(dp(38), dp(38)));
 
-        MaterialTextView content = text(display(value), 13, Color.parseColor("#202124"), false);
+        MaterialTextView content = text(display(value), 13, ResUtil.colorOnSurface(root.getContext()), false);
         content.setMaxLines(3);
         content.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(content, new LinearLayoutCompat.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));

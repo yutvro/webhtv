@@ -11,7 +11,7 @@ import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
 import com.fongmi.android.tv.utils.ImgUtil;
 
-/** 音乐迷你播放条，首页、搜索和歌单页共用。 */
+/** 底部播放条（深色条）：整条进播放页，关闭 X 在暂停左侧（X → 暂停 → 下一首）。 */
 public class MusicMiniBar implements MusicPlayer.Listener {
 
     private final ViewMusicMiniBinding binding;
@@ -21,21 +21,29 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         this.binding = binding;
         binding.getRoot().setFocusable(true);
         binding.getRoot().setFocusableInTouchMode(true);
+        binding.close.setFocusable(true);
         binding.play.setFocusable(true);
         binding.next.setFocusable(true);
-        // 迷你条内左右移焦链：整条（OK 进播放页）↔ 播放/暂停 ↔ 下一首，两端自锁不丢焦；
+        // 播放条内左右移焦链：整条（OK 进播放页）↔ 关闭 X ↔ 播放/暂停 ↔ 下一首，两端自锁不丢焦；
         // 上下由 MusicFragment 焦点图拦截（向上回原位置、向下自锁），这里先自锁防框架焦点乱跳。
         binding.getRoot().setNextFocusLeftId(binding.getRoot().getId());
-        binding.getRoot().setNextFocusRightId(binding.play.getId());
-        binding.play.setNextFocusLeftId(binding.getRoot().getId());
+        binding.getRoot().setNextFocusRightId(binding.close.getId());
+        binding.close.setNextFocusLeftId(binding.getRoot().getId());
+        binding.close.setNextFocusRightId(binding.play.getId());
+        binding.play.setNextFocusLeftId(binding.close.getId());
         binding.play.setNextFocusRightId(binding.next.getId());
         binding.next.setNextFocusLeftId(binding.play.getId());
         binding.next.setNextFocusRightId(binding.next.getId());
-        for (View view : new View[]{binding.getRoot(), binding.play, binding.next}) {
+        for (View view : new View[]{binding.getRoot(), binding.close, binding.play, binding.next}) {
             view.setNextFocusUpId(view.getId());
             view.setNextFocusDownId(view.getId());
         }
         binding.getRoot().setOnClickListener(view -> openPlayer(view.getContext()));
+        binding.close.setOnClickListener(view -> {
+            // 关闭播放：停播清队列收起播放条；焦点在条内时由 onHiddenListener 救回列表。
+            MusicPlayer.close();
+            binding.getRoot().post(this::refresh);
+        });
         binding.play.setOnClickListener(view -> MusicPlayer.toggle());
         binding.next.setOnClickListener(view -> MusicPlayer.next());
         MusicPlayer.addListener(this);
@@ -51,6 +59,10 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         return binding.getRoot();
     }
 
+    public View closeView() {
+        return binding.close;
+    }
+
     public View playView() {
         return binding.play;
     }
@@ -59,9 +71,10 @@ public class MusicMiniBar implements MusicPlayer.Listener {
         return binding.next;
     }
 
-    /** 焦点是否在迷你条内（整条/播放/下一首任一）。 */
+    /** 焦点是否在播放条内（整条/关闭/播放/下一首任一）。 */
     public boolean containsFocus(View focus) {
-        return focus == binding.getRoot() || focus == binding.play || focus == binding.next;
+        return focus == binding.getRoot() || focus == binding.close
+                || focus == binding.play || focus == binding.next;
     }
 
     /** 迷你条由可见变隐藏（停播）时回调，宿主借此把焦点救回列表。 */
