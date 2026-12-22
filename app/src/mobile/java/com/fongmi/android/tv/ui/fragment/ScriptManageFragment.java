@@ -1722,7 +1722,7 @@ public class ScriptManageFragment extends Fragment {
         note.setOrientation(LinearLayout.VERTICAL);
         note.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(10), ResUtil.dp2px(12), ResUtil.dp2px(10));
         GradientDrawable noteBg = new GradientDrawable();
-        noteBg.setColor(Color.parseColor("#5D4DBE"));
+        noteBg.setColor(Color.parseColor(CARD));
         noteBg.setCornerRadius(ResUtil.dp2px(12));
         note.setBackground(noteBg);
         MaterialTextView noteTitle = textView(getString(R.string.script_localize_note_title), 13, INK);

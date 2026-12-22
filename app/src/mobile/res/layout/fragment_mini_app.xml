@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#2B1852"
+    android:background="#6A5ACD"
     android:orientation="vertical"
     android:paddingHorizontal="16dp"
     android:paddingTop="12dp">
@@ -46,7 +46,7 @@
             android:contentDescription="@string/mini_search_rules"
             android:padding="9dp"
             android:src="@drawable/ic_action_search"
-            android:tint="#E6DEFF" />
+            android:tint="#D9D3FF" />
 
         <ImageButton
             android:id="@+id/action_filter"
@@ -56,7 +56,7 @@
             android:contentDescription="@string/mini_filter"
             android:padding="9dp"
             android:src="@drawable/ic_fab_filter"
-            android:tint="#E6DEFF" />
+            android:tint="#D9D3FF" />
 
         <TextView
             android:id="@+id/action_history"
@@ -65,7 +65,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="8dp"
             android:text="@string/mini_history_short"
-            android:textColor="#E6DEFF"
+            android:textColor="#D9D3FF"
             android:textSize="15sp" />
 
         <TextView
@@ -75,7 +75,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="8dp"
             android:text="@string/mini_favorite_short"
-            android:textColor="#E6DEFF"
+            android:textColor="#D9D3FF"
             android:textSize="15sp" />
 
         <TextView
@@ -85,7 +85,7 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:padding="8dp"
             android:text="@string/mini_edit"
-            android:textColor="#E6DEFF"
+            android:textColor="#D9D3FF"
             android:textSize="15sp" />
 
         <ImageButton
@@ -96,7 +96,7 @@
             android:contentDescription="@string/mini_more"
             android:padding="9dp"
             android:src="@drawable/ic_action_more_vert"
-            android:tint="#E6DEFF" />
+            android:tint="#D9D3FF" />
     </LinearLayout>
 
     <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
@@ -116,7 +116,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:hint="@string/mini_search_rules"
-            android:textColorHint="#B8A9D9"
+            android:textColorHint="#D9D3FF"
             android:background="@null"
             android:paddingVertical="12dp"
             android:imeOptions="actionSearch"
@@ -167,6 +167,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:hint="@string/mini_search_in_rule_hint"
+            android:textColorHint="#D9D3FF"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:maxLines="1"
@@ -214,7 +215,7 @@
         android:layout_height="wrap_content"
         android:paddingTop="8dp"
         android:paddingBottom="2dp"
-        android:textColor="#C9BCE8"
+        android:textColor="#D9D3FF"
         android:textSize="14sp" />
 
     <androidx.recyclerview.widget.RecyclerView
@@ -234,7 +235,7 @@
         android:gravity="center"
         android:paddingVertical="14dp"
         android:text="@string/mini_import_subscribe"
-        android:textColor="#E6DEFF"
+        android:textColor="#D9D3FF"
         android:textSize="16sp" />
 
     <!-- 批量编辑栏 -->
