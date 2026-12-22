@@ -1014,14 +1014,15 @@ public final class PanNetworkDiagnosticDialog extends DialogFragment implements 
             super(context);
             grid.setColor(ResUtil.colorOutlineVariant(getContext()));
             grid.setStrokeWidth(1f);
-            line.setColor(blue());
+            int primary = ResUtil.colorPrimary(context);
+            line.setColor(primary);
             line.setStyle(Paint.Style.STROKE);
             line.setStrokeWidth(context.getResources().getDisplayMetrics().density * 2.2f);
             line.setStrokeCap(Paint.Cap.ROUND);
             line.setStrokeJoin(Paint.Join.ROUND);
-            fill.setColor(Color.argb(34, Color.red(blue()), Color.green(blue()), Color.blue(blue())));
+            fill.setColor(withAlpha(primary, 34));
             fill.setStyle(Paint.Style.FILL);
-            setBackground(roundStatic(Color.rgb(248, 249, 250), context.getResources().getDisplayMetrics().density * 10, Color.rgb(218, 220, 224)));
+            setBackground(roundStatic(ResUtil.colorSurfaceVariant(context), context.getResources().getDisplayMetrics().density * 10, ResUtil.colorOutlineVariant(context)));
         }
 
         private void setSamples(List<Long> values) {
