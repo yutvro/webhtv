@@ -54,6 +54,7 @@ public class MusicFragment extends BaseFragment {
 
     private enum Mode {BROWSE, SEARCH, DETAIL, FAVORITES, RECENT, DOWNLOADED}
 
+    private Mode mode = Mode.BROWSE;
     private FragmentMusicBinding binding;
     private MusicPlaylistAdapter playlistAdapter;
     private MusicTrackAdapter trackAdapter;
@@ -716,7 +717,7 @@ public class MusicFragment extends BaseFragment {
                         if (!advanceCategory()) setRetryStatus(message);
                     }
                 });
-        if (more) moreToken = token;
+        if (more) this.moreToken = token;
         else pageToken = token;
     }
 
@@ -1125,8 +1126,13 @@ public class MusicFragment extends BaseFragment {
         if (tabs.contains(focus)) {
             if (!down) {
                 if (miniBar.isBarVisible()) jumpToMiniBar(focus);
-            } else {
+            } else if (!sourceRowViews().isEmpty()) {
                 focusNearest(sourceRowViews(), focus);
+            } else {
+                // 本地页签搜索行隐藏：页签下直达中间行/网格，不变死键。
+                List<List<View>> middle = middleRows();
+                if (!middle.isEmpty()) focusNearest(middle.get(0), focus);
+                else focusGridFirstRowOrMini(focus);
             }
             return true;
         }
@@ -1146,7 +1152,9 @@ public class MusicFragment extends BaseFragment {
             if (!middle.get(i).contains(focus)) continue;
             if (!down) {
                 if (i > 0) focusNearest(middle.get(i - 1), focus);
-                else focusNearest(sourceRow, focus);
+                // 本地页签搜索行隐藏时中间行上回页签行（详情页页签亦隐藏则自锁）。
+                else if (!sourceRow.isEmpty()) focusNearest(sourceRow, focus);
+                else focusNearest(tabs, focus);
             } else if (i + 1 < middle.size()) {
                 focusNearest(middle.get(i + 1), focus);
             } else {
@@ -1175,7 +1183,9 @@ public class MusicFragment extends BaseFragment {
             } else {
                 List<List<View>> middle = middleRows();
                 if (!middle.isEmpty()) focusNearest(middle.get(middle.size() - 1), focus);
-                else focusNearest(sourceRowViews(), focus);
+                // 本地页签搜索行隐藏时网格首行上直达页签行，不变死键。
+                else if (!sourceRowViews().isEmpty()) focusNearest(sourceRowViews(), focus);
+                else focusNearest(tabRowViews(), focus);
             }
             return;
         }

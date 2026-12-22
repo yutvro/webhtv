@@ -54,7 +54,8 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
     @Override
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         MusicTrack item = items.get(position);
-        boolean current = highlightCurrent && position == MusicPlayer.index() && MusicPlayer.current() != null && item.id.equals(MusicPlayer.current().id);
+        boolean current = highlightCurrent && position == MusicPlayer.index() && MusicPlayer.current() != null
+                && item.id != null && item.id.equals(MusicPlayer.current().id);
         holder.binding.title.setText((current ? "♪ " : "") + item.name);
         holder.binding.title.setTypeface(Typeface.DEFAULT, current ? Typeface.BOLD : Typeface.NORMAL);
         holder.binding.title.setTextColor(current ? 0xFF0A5CBD : 0xFF23202B);
@@ -69,7 +70,12 @@ public class MusicTrackAdapter extends RecyclerView.Adapter<MusicTrackAdapter.Ho
         holder.itemView.setAlpha(1f);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         holder.itemView.setFocusable(true);
-        holder.itemView.setOnClickListener(view -> listener.onTrackClick(getItems(), position));
+        holder.itemView.setOnClickListener(view -> {
+            // 列表刷新后绑定时的 position 可能过期，点击时取当前 adapter 位置并判界。
+            int currentPosition = holder.getBindingAdapterPosition();
+            if (currentPosition == RecyclerView.NO_POSITION || currentPosition >= items.size()) return;
+            listener.onTrackClick(getItems(), currentPosition);
+        });
     }
 
     @Override
