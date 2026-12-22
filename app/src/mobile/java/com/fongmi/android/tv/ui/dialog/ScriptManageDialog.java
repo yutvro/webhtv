@@ -2,6 +2,7 @@ package com.fongmi.android.tv.ui.dialog;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -72,13 +73,31 @@ public class ScriptManageDialog extends DialogFragment {
     private LinearLayout toolbarPanel;
     private LinearLayout listPanel;
     private MaterialTextView localizeStatus;
+    private boolean dismissed;
 
     public static void show(Fragment fragment) {
         if (fragment == null || !fragment.isAdded() || fragment.isStateSaved() || fragment.getChildFragmentManager().isStateSaved()) return;
         new ScriptManageDialog().show(fragment.getChildFragmentManager(), null);
     }
 
+    private boolean attached() {
+        return !dismissed && isAdded() && getContext() != null;
+    }
+
+    @Override
+    public void onDestroyView() {
+        dismissed = true;
+        super.onDestroyView();
+    }
+
+    @Override
+    public void onDismiss(@NonNull DialogInterface dialog) {
+        dismissed = true;
+        super.onDismiss(dialog);
+    }
+
     private final ActivityResultLauncher<Intent> fileLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        if (!attached()) return;
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) return;
         List<String> paths = FileChooser.getPathsFromIntent(result.getData());
         if (paths.isEmpty()) return;
@@ -92,6 +111,7 @@ public class ScriptManageDialog extends DialogFragment {
     });
 
     private final ActivityResultLauncher<Intent> folderLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        if (!attached()) return;
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) return;
         List<String> paths = FileChooser.getPathsFromIntent(result.getData());
         if (paths.isEmpty()) return;
@@ -130,12 +150,14 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void rebuild() {
+        if (!attached()) return;
         buildTabs();
         buildToolbar();
         refreshList();
     }
 
     private void buildTabs() {
+        if (!attached()) return;
         tabsPanel.removeAllViews();
         int[] titles = {R.string.script_tab_interface, R.string.script_tab_script, R.string.script_tab_site, R.string.script_tab_localize};
         for (int i = 0; i < titles.length; i++) {
@@ -150,6 +172,7 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void buildToolbar() {
+        if (!attached()) return;
         toolbarPanel.removeAllViews();
         // 筛选名称 / 重置 / 刷新（四页签共用）
         LinearLayout filterRow = new LinearLayout(requireContext());
@@ -368,7 +391,7 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void refreshList() {
-        if (listPanel == null) return;
+        if (!attached() || listPanel == null) return;
         listPanel.removeAllViews();
         if (tab == TAB_INTERFACE) refreshInterfaces();
         else if (tab == TAB_SCRIPT) refreshScripts();
@@ -398,6 +421,7 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void refreshScripts() {
+        if (!attached()) return;
         if (!"URL".equals(filterType)) {
             for (File dir : PySourceSetting.scriptDirs()) {
                 if (!nameMatches(dir.getName(), dir.getAbsolutePath())) continue;
@@ -422,6 +446,7 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private View folderRow(File dir) {
+        if (!attached()) return new LinearLayout(App.get());
         LinearLayout row = cardRow();
         LinearLayout texts = new LinearLayout(requireContext());
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -542,6 +567,7 @@ public class ScriptManageDialog extends DialogFragment {
     // ---------------------------------------------------------------- 接口管理
 
     private void refreshInterfaces() {
+        if (!attached()) return;
         List<PySourceSetting.InterfaceEntry> entries = PySourceSetting.listInterfaces();
         boolean any = false;
         for (PySourceSetting.InterfaceEntry entry : entries) {
@@ -707,6 +733,7 @@ public class ScriptManageDialog extends DialogFragment {
     // ---------------------------------------------------------------- 站点管理
 
     private void refreshSites() {
+        if (!attached()) return;
         if (VodConfig.get().isScriptSource()) refreshScriptSites();
         else refreshConfigSites();
     }
@@ -806,6 +833,7 @@ public class ScriptManageDialog extends DialogFragment {
     // ---------------------------------------------------------------- 本地化
 
     private void refreshLocalize() {
+        if (!attached()) return;
         boolean any = false;
         for (PySourceSetting.Item item : PySourceSetting.remoteItems()) {
             if (!nameMatches(item.getDisplayName(), item.getName(), item.getUrl())) continue;
@@ -856,6 +884,7 @@ public class ScriptManageDialog extends DialogFragment {
             int total = count;
             String failure = error;
             App.post(() -> {
+                if (!attached()) return;
                 setLocalizeStatus("");
                 selectedLocalize.clear();
                 if (total > 0) Notify.show(getString(R.string.script_localize_done, total));
@@ -875,12 +904,14 @@ public class ScriptManageDialog extends DialogFragment {
             try {
                 int count = PySourceSetting.localizeUrl(name, url, proxy);
                 App.post(() -> {
+                    if (!attached()) return;
                     setLocalizeStatus("");
                     Notify.show(getString(R.string.script_localize_done, count));
                     onChanged();
                 });
             } catch (Throwable e) {
                 App.post(() -> {
+                    if (!attached()) return;
                     setLocalizeStatus("");
                     Notify.show(getString(R.string.script_localize_failed, message(e)));
                     refreshList();
@@ -890,12 +921,13 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private void setLocalizeStatus(String text) {
-        if (localizeStatus != null) localizeStatus.setText(text);
+        if (attached() && localizeStatus != null) localizeStatus.setText(text);
     }
 
     // ---------------------------------------------------------------- 共用
 
     private void onChanged() {
+        if (!attached()) return;
         refreshList();
         VodConfig.get().clear().config(VodConfig.get().getConfig()).load(new Callback() {
             @Override public void success() { refreshList(); }
@@ -904,6 +936,7 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private LinearLayout cardRow() {
+        if (!attached()) return new LinearLayout(App.get());
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -954,7 +987,8 @@ public class ScriptManageDialog extends DialogFragment {
     }
 
     private String message(Throwable e) {
-        return TextUtils.isEmpty(e.getMessage()) ? getString(R.string.setting_py_source_save_failed) : e.getMessage();
+        if (!TextUtils.isEmpty(e.getMessage())) return e.getMessage();
+        return attached() ? getString(R.string.setting_py_source_save_failed) : "";
     }
 
     private LinearLayout.LayoutParams matchWrap() {

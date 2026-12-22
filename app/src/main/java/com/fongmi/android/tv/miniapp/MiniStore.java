@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 小程序规则的本地存储与管理：规则本体、订阅、分组、收藏、搜索历史、
@@ -61,6 +62,8 @@ public final class MiniStore {
 
     /** parse() 暂存的扩展字段，importRules 入库时落盘（未入库不污染存储）。 */
     private static final Map<String, JsonObject> PENDING_EXTRAS = new HashMap<>();
+    /** 订阅刷新进行中标记：刷新联网不持类锁，靠它防并发重复刷新。 */
+    private static final AtomicBoolean REFRESHING_SUBSCRIPTIONS = new AtomicBoolean(false);
 
     private MiniStore() {
     }
@@ -642,16 +645,29 @@ public final class MiniStore {
      * 刷新全部订阅：逐个拉取，成功以新规则替换该链接旧规则，失败保留旧规则。
      * 返回成功个数；须在后台线程调用。
      */
-    public static synchronized int refreshSubscriptions() {
+    public static int refreshSubscriptions() {
         return refreshSubscriptions(false);
     }
 
     /** 只刷新到期且开启自动检查的订阅（打开小程序页时调用）。 */
-    public static synchronized int refreshDueSubscriptions() {
+    public static int refreshDueSubscriptions() {
         return refreshSubscriptions(true);
     }
 
-    private static synchronized int refreshSubscriptions(boolean dueOnly) {
+    /**
+     * 刷新订阅：联网拉取与解析在锁外（后台线程）进行，只在合并入库时短暂持类锁。
+     * 旧版整段 synchronized 持锁联网，主线程打开小程序页读规则会被堵到 ANR。
+     */
+    private static int refreshSubscriptions(boolean dueOnly) {
+        if (!REFRESHING_SUBSCRIPTIONS.compareAndSet(false, true)) return 0;
+        try {
+            return refreshSubscriptionsInner(dueOnly);
+        } finally {
+            REFRESHING_SUBSCRIPTIONS.set(false);
+        }
+    }
+
+    private static int refreshSubscriptionsInner(boolean dueOnly) {
         long now = System.currentTimeMillis();
         Map<String, Boolean> targets = new LinkedHashMap<>();
         for (Subscription sub : subscriptions()) {
@@ -672,21 +688,24 @@ public final class MiniStore {
                 String text = OkHttp.string(url, 15000);
                 if (TextUtils.isEmpty(text)) throw new IOException("订阅链接没有返回内容");
                 List<MiniRule> incoming = parse(text, MiniRule.SOURCE_SUBSCRIPTION, url);
-                List<MiniRule> list = all();
-                list.removeIf(rule -> MiniRule.SOURCE_SUBSCRIPTION.equals(rule.source)
-                        && url.equals(normalizeUrl(rule.sourceUrl)));
-                Map<String, MiniRule> map = new LinkedHashMap<>();
-                for (MiniRule rule : list) map.put(rule.id, rule);
-                for (MiniRule rule : incoming) map.put(rule.id, rule);
-                save(new ArrayList<>(map.values()));
-                Map<String, JsonObject> extras = extrasMap();
-                synchronized (PENDING_EXTRAS) {
-                    for (MiniRule rule : incoming) {
-                        JsonObject pending = PENDING_EXTRAS.remove(rule.id);
-                        if (pending != null) extras.put(rule.id, pending);
+                // 合并入库短暂持锁，防止与主线程导入/删除交错丢数据；联网已在锁外完成。
+                synchronized (MiniStore.class) {
+                    List<MiniRule> list = all();
+                    list.removeIf(rule -> MiniRule.SOURCE_SUBSCRIPTION.equals(rule.source)
+                            && url.equals(normalizeUrl(rule.sourceUrl)));
+                    Map<String, MiniRule> map = new LinkedHashMap<>();
+                    for (MiniRule rule : list) map.put(rule.id, rule);
+                    for (MiniRule rule : incoming) map.put(rule.id, rule);
+                    save(new ArrayList<>(map.values()));
+                    Map<String, JsonObject> extras = extrasMap();
+                    synchronized (PENDING_EXTRAS) {
+                        for (MiniRule rule : incoming) {
+                            JsonObject pending = PENDING_EXTRAS.remove(rule.id);
+                            if (pending != null) extras.put(rule.id, pending);
+                        }
                     }
+                    saveExtras(extras);
                 }
-                saveExtras(extras);
                 updateSubscriptionStats(url, true, incoming.size(), "");
                 refreshed++;
             } catch (Exception e) {

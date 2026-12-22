@@ -236,15 +236,19 @@ public class AdultFilter {
     }
 
     private static boolean isScriptSite(Site site) {
+        // 脚本源站点 key 带 __py_ 前缀（PY/JS/HTML 同源）；HTML 的 api 是 csp_Builtin、
+        // 真实地址在 homePage，只靠 api/ext 判定会漏掉 HTML 脚本站。
+        if (site.getKey() != null && site.getKey().startsWith("__py_")) return true;
         return SCRIPT_API.matcher(site.getApi() == null ? "" : site.getApi()).find()
-                || SCRIPT_API.matcher(site.getExt() == null ? "" : site.getExt()).find();
+                || SCRIPT_API.matcher(site.getExt() == null ? "" : site.getExt()).find()
+                || SCRIPT_API.matcher(site.getHomePage() == null ? "" : site.getHomePage()).find();
     }
 
     private static boolean matchesPinyin(Site site) {
         // ext 不参与拼音匹配：ext 多为配置文件地址/内容，含 hot/se 等子串会误杀整站；
         // ext 只在 isAdultSite 里走 isAdultUrl 查域名，成人域名仍拦。
         String text = String.join(" ", String.valueOf(site.getName()), String.valueOf(site.getKey()),
-                String.valueOf(site.getApi()))
+                String.valueOf(site.getApi()), String.valueOf(site.getHomePage()))
                 .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ");
         return PINYIN.matcher(text).find();
     }
@@ -313,14 +317,19 @@ public class AdultFilter {
         if (site == null) return false;
         // 音乐站整站只按明确成人词 + 成人域名 + 脚本站拼音拦：站名/api 含 hot/girl/美女等
         // 泛词不能整站误杀；真成人站（成人/色情/无码/porn 域名等）仍整站拦截。
-        if (isMusicSite(site)) return matchesExplicit(site.getName(), site.getKey(), site.getApi())
-                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
+        if (isMusicSite(site)) return matchesExplicit(site.getName(), site.getKey(), site.getApi(), site.getHomePage())
+                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt()) || isAdultUrl(site.getHomePage())
                 || (isScriptSite(site) && matchesPinyin(site));
         // ext 只查域名（isAdultUrl），不做关键词子串匹配：ext 地址/配置内容含 hot 等
         // 泛词子串会误杀整站；站名/key/api 关键词与 ext 成人域名仍照拦。
+        // HTML 脚本站（+URL 任意起名、api=csp_Builtin）真实地址只在 homePage：
+        // 脚本站按 PY/JS 同口径对 homePage 做最严关键词+成人域名+拼音拦截，
+        // 任意显示名不能绕过；配置源 WebHome 只查成人域名，不套路径子串误杀正常页。
+        boolean script = isScriptSite(site);
         return matches(site.getName(), site.getKey(), site.getApi())
-                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt())
-                || (isScriptSite(site) && matchesPinyin(site));
+                || (script && matches(site.getHomePage()))
+                || isAdultUrl(site.getApi()) || isAdultUrl(site.getExt()) || isAdultUrl(site.getHomePage())
+                || (script && matchesPinyin(site));
     }
 
     public static List<Site> filterSites(List<Site> sites) {
