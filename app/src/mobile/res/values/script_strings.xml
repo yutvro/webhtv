@@ -121,4 +121,6 @@
     <string name="script_localize_current">Current source</string>
     <string name="script_localize_site">Site</string>
     <string name="script_localize_sites_zone">Current source sites · %1$d</string>
+    <string name="script_discard">Discard</string>
+    <string name="script_discard_confirm">%1$d</string>
 </resources>

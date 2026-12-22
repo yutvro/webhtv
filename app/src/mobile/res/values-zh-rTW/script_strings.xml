@@ -121,4 +121,6 @@
     <string name="script_localize_current">目前源</string>
     <string name="script_localize_site">站點</string>
     <string name="script_localize_sites_zone">目前源站點 · %1$d</string>
+    <string name="script_discard">棄</string>
+    <string name="script_discard_confirm">%1$d</string>
 </resources>
