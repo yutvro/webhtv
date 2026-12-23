@@ -89,19 +89,39 @@ public class ScriptManageFragment extends Fragment {
     private final Set<String> selectedInterfaces = new HashSet<>();
     private final Set<String> selectedLocalize = new HashSet<>();
 
-    // 背景随主程序系统壁纸（CustomWallView 垫底，根透明透出）；卡 surface、
-    // 选中 secondaryContainer、强调 primary 随主题；直接压在壁纸上的文字用白/白70
-    // （同主程序首页/音乐）；GREEN 为启用状态功能色保留。
+    // 背景随主程序壁纸玻璃（CustomWallView 垫底，根透明透出）：卡/标签不用
+    // 不透明 colorSurface（深色主题近黑、盖住壁纸即纯黑底），改主题色半透明
+    // 玻璃（surface/secondaryContainer 混 primary 并压暗，透壁纸且白字可读）；
+    // 选中态 primary 主题色 + onPrimary。ink/muted 只用于本页玻璃面（白/白80）；
+    // 弹窗内（LightDialog 主题面）另取 colorOnSurface 系成套，不用这两个。
+    // GREEN/成人红为功能色保留（红提亮到玻璃面上可读）。
     private static final int GREEN = 0xFF2E9E6B;
+    private static final int ADULT_RED = 0xFFFF8A80;
 
-    private int ink() { return ResUtil.colorOnSurface(requireContext()); }
-    private int muted() { return ResUtil.colorOnSurfaceVariant(requireContext()); }
-    private int card() { return ResUtil.colorSurface(requireContext()); }
-    private int cardSelected() { return ResUtil.colorSecondaryContainer(requireContext()); }
+    private int ink() { return Color.WHITE; }
+    private int muted() { return 0xCCFFFFFF; }
+    private int card() { return glass(ResUtil.colorSurface(requireContext()), 0x99); }
+    private int cardSelected() { return glass(ResUtil.colorSecondaryContainer(requireContext()), 0xCC); }
     private int deep() { return ResUtil.colorPrimary(requireContext()); }
-    private int stroke() { return ResUtil.colorOutlineVariant(requireContext()); }
+    private int stroke() { return 0x4DFFFFFF; }
     private int wallInk() { return Color.WHITE; }
     private int wallMuted() { return 0xB3FFFFFF; }
+
+    /** 主题色玻璃：与 primary 混色带主题色相，压暗到白字可读，再半透明透壁纸。 */
+    private int glass(int color, int alpha) {
+        int primary = deep();
+        int r = (Color.red(color) * 55 + Color.red(primary) * 45) / 100;
+        int g = (Color.green(color) * 55 + Color.green(primary) * 45) / 100;
+        int b = (Color.blue(color) * 55 + Color.blue(primary) * 45) / 100;
+        double luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+        if (luminance > 0.42) {
+            double scale = 0.42 / luminance;
+            r = (int) (r * scale);
+            g = (int) (g * scale);
+            b = (int) (b * scale);
+        }
+        return Color.argb(alpha, r, g, b);
+    }
 
     private boolean filterVisible;
     private LinearLayout headerPanel;
@@ -843,6 +863,7 @@ public class ScriptManageFragment extends Fragment {
         bg.setColor(selected ? cardSelected() : card());
         bg.setCornerRadius(ResUtil.dp2px(12));
         if (selected) bg.setStroke(ResUtil.dp2px(2), deep());
+        else bg.setStroke(ResUtil.dp2px(1), stroke());
         row.setBackground(bg);
         // 左侧圆点：实心=启用，空心=停用。圆点本身给足 44dp 触摸区，
         // 与卡片主体同一动作（切换启停），不再是只有十几 dp 的小字形。
@@ -903,13 +924,14 @@ public class ScriptManageFragment extends Fragment {
             return true;
         });
         side.addView(check, wrapWrap());
-        MaterialTextView type = textView(entry.getType().toLowerCase(Locale.ROOT), 11, ResUtil.colorOnSecondaryContainer(requireContext()));
+        MaterialTextView type = textView(entry.getType().toLowerCase(Locale.ROOT), 11, ink());
         type.setPadding(ResUtil.dp2px(7), ResUtil.dp2px(2), ResUtil.dp2px(7), ResUtil.dp2px(2));
         type.setClickable(false);
         type.setFocusable(false);
         GradientDrawable typeBg = new GradientDrawable();
-        typeBg.setColor(ResUtil.colorSecondaryContainer(requireContext()));
+        typeBg.setColor(glass(ResUtil.colorSecondaryContainer(requireContext()), 0x8C));
         typeBg.setCornerRadius(ResUtil.dp2px(9));
+        typeBg.setStroke(ResUtil.dp2px(1), stroke());
         type.setBackground(typeBg);
         side.addView(type, wrapWrap());
         row.addView(side, wrapWrap());
@@ -987,9 +1009,9 @@ public class ScriptManageFragment extends Fragment {
         button.setText(text);
         button.setTextSize(13);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        button.setTextColor(ink());
+        button.setTextColor(ResUtil.colorOnSurface(requireContext()));
         button.setBackgroundTintList(ColorStateList.valueOf(ResUtil.colorSurfaceVariant(requireContext())));
-        button.setStrokeColor(ColorStateList.valueOf(stroke()));
+        button.setStrokeColor(ColorStateList.valueOf(ResUtil.colorOutlineVariant(requireContext())));
         button.setStrokeWidth(ResUtil.dp2px(1));
         button.setCornerRadius(ResUtil.dp2px(14));
         button.setMinHeight(ResUtil.dp2px(38));
@@ -1514,10 +1536,10 @@ public class ScriptManageFragment extends Fragment {
     private SwitchMaterial siteSwitch(boolean checked, java.util.function.Consumer<Boolean> onChange) {
         SwitchMaterial toggle = new SwitchMaterial(requireContext());
         toggle.setChecked(checked);
-        toggle.setThumbTintList(ColorStateList.valueOf(ResUtil.colorSurface(requireContext())));
-        toggle.setTrackTintList(ColorStateList.valueOf(checked ? deep() : ResUtil.colorSurfaceVariant(requireContext())));
+        toggle.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        toggle.setTrackTintList(ColorStateList.valueOf(checked ? deep() : glass(ResUtil.colorSurfaceVariant(requireContext()), 0x8C)));
         toggle.setOnCheckedChangeListener((button, value) -> {
-            toggle.setTrackTintList(ColorStateList.valueOf(value ? deep() : ResUtil.colorSurfaceVariant(requireContext())));
+            toggle.setTrackTintList(ColorStateList.valueOf(value ? deep() : glass(ResUtil.colorSurfaceVariant(requireContext()), 0x8C)));
             onChange.accept(value);
         });
         return toggle;
@@ -1750,6 +1772,7 @@ public class ScriptManageFragment extends Fragment {
         GradientDrawable noteBg = new GradientDrawable();
         noteBg.setColor(card());
         noteBg.setCornerRadius(ResUtil.dp2px(12));
+        noteBg.setStroke(ResUtil.dp2px(1), stroke());
         note.setBackground(noteBg);
         MaterialTextView noteTitle = textView(getString(R.string.script_localize_note_title), 13, ink());
         noteTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1981,7 +2004,7 @@ public class ScriptManageFragment extends Fragment {
 
     /** 成人标注独立一行，不拼进会被省略号截掉的详情行。 */
     private void addAdultBadge(LinearLayout texts) {
-        MaterialTextView badge = textView(getString(R.string.script_adult_badge), 11, 0xFFC62828);
+        MaterialTextView badge = textView(getString(R.string.script_adult_badge), 11, ADULT_RED);
         badge.setSingleLine(true);
         texts.addView(badge, matchWrap());
     }
@@ -2011,6 +2034,7 @@ public class ScriptManageFragment extends Fragment {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(card());
         bg.setCornerRadius(ResUtil.dp2px(12));
+        bg.setStroke(ResUtil.dp2px(1), stroke());
         row.setBackground(bg);
         return row;
     }
@@ -2133,7 +2157,7 @@ public class ScriptManageFragment extends Fragment {
         input.setHint(hint);
         input.setSingleLine(true);
         input.setTextSize(14);
-        input.setTextColor(ink());
+        input.setTextColor(ResUtil.colorOnSurface(requireContext()));
         return input;
     }
 

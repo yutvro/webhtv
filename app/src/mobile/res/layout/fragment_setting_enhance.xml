@@ -4,15 +4,15 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurfaceVariant"
+    android:background="@android:color/transparent"
     android:orientation="vertical">
 
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        app:navigationIconTint="?attr/colorOnSurface"
-        app:titleTextColor="?attr/colorOnSurface"
+        app:navigationIconTint="@android:color/white"
+        app:titleTextColor="@android:color/white"
         app:menu="@menu/menu_setting_enhance"
         app:title="@string/setting_enhance"
         app:titleTextAppearance="@style/ToolbarTextAppearance" />

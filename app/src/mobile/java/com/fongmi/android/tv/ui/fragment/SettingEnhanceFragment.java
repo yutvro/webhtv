@@ -71,6 +71,8 @@ public class SettingEnhanceFragment extends BaseFragment {
 
     @Override
     protected void initEvent() {
+        // 设置页根透明透主程序壁纸：溢出菜单图标同标题/返回键用白色，压壁纸可读。
+        if (mBinding.toolbar.getOverflowIcon() != null) mBinding.toolbar.getOverflowIcon().setTint(android.graphics.Color.WHITE);
         mBinding.toolbar.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == R.id.githubRepo) {
                 openRepo(URL_GITHUB);

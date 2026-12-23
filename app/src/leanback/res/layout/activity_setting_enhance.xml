@@ -4,7 +4,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurfaceVariant"
+    android:background="@android:color/transparent"
     android:fillViewport="true"
     tools:ignore="NestedWeights">
 
@@ -28,7 +28,7 @@
                 android:layout_marginEnd="16dp"
                 android:layout_weight="1"
                 android:text="@string/setting_enhance"
-                android:textColor="?attr/colorOnSurface"
+                android:textColor="@android:color/white"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -41,7 +41,7 @@
                 android:focusable="true"
                 android:padding="10dp"
                 android:src="@drawable/ic_repo_github"
-                app:tint="?attr/colorOnSurface" />
+                app:tint="@android:color/white" />
 
             <androidx.appcompat.widget.AppCompatImageButton
                 android:id="@+id/cnbRepo"
@@ -53,7 +53,7 @@
                 android:focusable="true"
                 android:padding="10dp"
                 android:src="@drawable/ic_repo_cnb"
-                app:tint="?attr/colorOnSurface" />
+                app:tint="@android:color/white" />
 
         </androidx.appcompat.widget.LinearLayoutCompat>
 

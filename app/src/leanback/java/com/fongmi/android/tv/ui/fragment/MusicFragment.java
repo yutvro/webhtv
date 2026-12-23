@@ -16,7 +16,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
@@ -46,6 +45,7 @@ import com.fongmi.android.tv.ui.adapter.MusicPlaylistAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
+import com.fongmi.android.tv.ui.custom.CustomNestedScrollView;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
@@ -456,7 +456,14 @@ public class MusicFragment extends BaseFragment {
         lxRow.setOnClickListener(view -> Notify.show("洛雪音源导入在手机端，电视只显示状态"));
         container.addView(lxRow);
 
-        ScrollView scroll = new ScrollView(context);
+        // 与手机全部源面板同类：NestedScrollView 承载全量源行，焦点上下移动时
+        // 滚动跟随双向到头；容器本身不抢遥控焦点（焦点只落在源行/洛雪行/完成钮），
+        // 免得滚到下面后上键落到容器上像滑不回去。不设 maxHeight：
+        // AlertDialog 已给自定义区限高，CustomNestedScrollView 的限高会覆盖更小的
+        // 传入规格、把标题/完成钮挤出对话框。
+        CustomNestedScrollView scroll = new CustomNestedScrollView(context);
+        scroll.setFillViewport(true);
+        scroll.setFocusable(false);
         scroll.addView(container);
         android.app.Dialog dialog = new MaterialAlertDialogBuilder(context)
                 .setTitle("音乐源管理")

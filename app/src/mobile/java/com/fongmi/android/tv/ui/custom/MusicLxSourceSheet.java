@@ -13,8 +13,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.fongmi.android.tv.bean.Site;
@@ -23,6 +23,7 @@ import com.fongmi.android.tv.music.MusicSourceManager;
 import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 
@@ -114,6 +115,19 @@ public final class MusicLxSourceSheet {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
+        // 锁定面板拖拽（与音乐播放列表面板同一修法）：普通 ScrollView + 可拖拽
+        // BottomSheet 时下滑手势被 BottomSheetBehavior 拖拽拦截，列表上滑看后面后
+        // 滑不回顶部。展开定格 + 不可拖后，上下手势都只滚动列表本身，
+        // 关闭走点面板外 / 返回键。启停后 setContentView 重建内容不换 sheet 框，
+        // behavior 仍在，不用重复设置。
+        dialog.setOnShowListener(d -> {
+            FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (sheet == null) return;
+            BottomSheetBehavior<FrameLayout> behavior = BottomSheetBehavior.from(sheet);
+            behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+            behavior.setSkipCollapsed(true);
+            behavior.setDraggable(false);
+        });
         dialog.show();
     }
 
@@ -306,7 +320,13 @@ public final class MusicLxSourceSheet {
             root.addView(sourceRow(host, dialog, source, density));
         }
 
-        ScrollView scroll = new ScrollView(context);
+        // 有界高度的 NestedScrollView 承载全量内容（同包 CustomNestedScrollView）：
+        // 与可拖拽 BottomSheet 做嵌套滚动配合，配合 show() 里锁定拖拽，
+        // 上滑到底后下滑能一路滚回顶部；限高 88% 屏高，滚动范围确定，
+        // 顶部留出点面板外关闭的区域。
+        CustomNestedScrollView scroll = new CustomNestedScrollView(context);
+        scroll.setFillViewport(true);
+        scroll.setMaxHeight(context.getResources().getDisplayMetrics().heightPixels * 88 / 100);
         scroll.addView(root);
         return scroll;
     }

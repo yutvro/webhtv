@@ -130,7 +130,7 @@
                 android:layout_height="22dp"
                 android:contentDescription="@string/mini_search_rules"
                 android:src="@drawable/ic_action_search"
-                android:tint="?attr/colorOnSurfaceVariant" />
+                android:tint="@android:color/white" />
 
             <EditText
                 android:id="@+id/rule_search_input"
@@ -144,8 +144,8 @@
                 android:inputType="text"
                 android:maxLines="1"
                 android:paddingVertical="13dp"
-                android:textColor="?attr/colorOnSurface"
-                android:textColorHint="?attr/colorOnSurfaceVariant"
+                android:textColor="@android:color/white"
+                android:textColorHint="#B3FFFFFF"
                 android:textSize="15sp" />
 
             <TextView
@@ -156,7 +156,7 @@
                 android:padding="10dp"
                 android:singleLine="true"
                 android:text="@string/mini_clear"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="15sp"
                 android:visibility="gone" />
         </LinearLayout>
@@ -204,8 +204,8 @@
             android:inputType="text"
             android:maxLines="1"
             android:paddingVertical="12dp"
-            android:textColor="?attr/colorOnSurface"
-            android:textColorHint="?attr/colorOnSurfaceVariant"
+            android:textColor="@android:color/white"
+            android:textColorHint="#B3FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -217,7 +217,7 @@
             android:paddingVertical="10dp"
             android:singleLine="true"
             android:text="@string/mini_search"
-            android:textColor="?attr/colorPrimary"
+            android:textColor="@android:color/white"
             android:textSize="15sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -336,7 +336,7 @@
             android:paddingVertical="10dp"
             android:singleLine="true"
             android:text="@string/mini_delete"
-            android:textColor="#C62828"
+            android:textColor="#FF8A80"
             android:textSize="15sp" />
 
         <TextView
