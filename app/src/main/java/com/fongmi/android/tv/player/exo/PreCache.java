@@ -31,6 +31,7 @@ import com.fongmi.android.tv.setting.PlaybackExperimentSetting;
 import com.fongmi.android.tv.player.PlaybackExperimentPolicy;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
+import com.fongmi.android.tv.utils.Util;
 
 import java.io.IOException;
 import java.util.Locale;
@@ -543,10 +544,11 @@ public class PreCache implements Player.Listener {
         boolean recovery = bufferGate == BufferGate.RECOVERY;
         long bitrate = getSelectedBitrate();
         int effectiveCapacityBytes = ExoUtil.getEffectiveTargetBufferBytes();
-        long requiredMs = PreCachePolicy.safeBufferTargetMs(recovery, remainingMs, bitrate, effectiveCapacityBytes);
+        boolean leanback = Util.isLeanback();
+        long requiredMs = PreCachePolicy.safeBufferTargetMs(recovery, remainingMs, bitrate, effectiveCapacityBytes, leanback);
         long bufferedMs = player.getTotalBufferedDuration();
         boolean loading = player.isLoading();
-        boolean safe = PreCachePolicy.hasSafeBuffer(bufferedMs, loading, requiredMs, recovery);
+        boolean safe = PreCachePolicy.hasSafeBuffer(bufferedMs, loading, requiredMs, recovery, leanback);
         return new SafeBufferStatus(safe, recovery, requiredMs, bufferedMs, loading, bitrate, effectiveCapacityBytes, ExoPlaybackDiagnostics.capacityDurationMs(effectiveCapacityBytes, bitrate));
     }
 
@@ -851,7 +853,10 @@ public class PreCache implements Player.Listener {
         // disable disk preloading. Foreground playback already owns the higher
         // priority data source, so keeping a single small background task is
         // safe and preserves the old continuously-growing disk buffer.
-        if (automaticPreload && !decision.enabled()
+        // On TV that assumption failed: the priority handoff is per-read, so
+        // the degraded task still competed during startup and stuttered the
+        // first stretch. Leanback honors the policy pause as written.
+        if (automaticPreload && !decision.enabled() && !Util.isLeanback()
                 && !isHardAutomaticPause(decision.reason())) {
             return new AutoPreloadPolicy.Decision(
                     AutoPreloadPolicy.NORMAL_THREADS,

@@ -17,6 +17,15 @@ public class PreCachePolicyTest {
     }
 
     @Test
+    public void leanbackRequiresLargeReserveBeforePreload() {
+        assertEquals(20_000, PreCachePolicy.safeBufferTargetMs(false, -1, 0, 128 * 1024 * 1024, true));
+        assertEquals(20_000, PreCachePolicy.safeBufferTargetMs(true, -1, 0, 128 * 1024 * 1024, true));
+        assertFalse(PreCachePolicy.hasSafeBuffer(19_999, false, 20_000, false, true));
+        assertFalse(PreCachePolicy.hasSafeBuffer(3_000, false, 20_000, true, true));
+        assertTrue(PreCachePolicy.hasSafeBuffer(20_000, true, 20_000, false, true));
+    }
+
+    @Test
     public void highBitrateTargetFitsInsideEffectiveCapacity() {
         assertEquals(3_435, target(false, -1, 100, 51.2));
         assertEquals(3_435, target(true, -1, 100, 51.2));

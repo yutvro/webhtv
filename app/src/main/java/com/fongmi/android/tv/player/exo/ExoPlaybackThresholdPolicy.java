@@ -112,11 +112,12 @@ final class ExoPlaybackThresholdPolicy {
         }
 
         boolean segmented = segmented(protocol, transferUnit);
-        if (segmented && boundaryMs > 0) {
-            selected = new ThresholdPair(
-                    alignUp(selected.startMs(), boundaryMs, MAX_STREAMING_START_MS),
-                    alignUp(selected.rebufferMs(), boundaryMs, MAX_STREAMING_REBUFFER_MS));
-        }
+        // Do not align start/rebuffer thresholds up to TARGETDURATION: it is
+        // an upper bound, often longer than the actual first segment, so the
+        // alignment forced a second segment download before first frame on
+        // TV (startup stall, then smooth). Buffered duration already grows
+        // in segment-sized steps; risk floors above still raise thresholds
+        // when throughput/history evidence warrants it.
         ThresholdPair beforeLiveCap = selected;
         selected = capLiveThresholds(
                 selected,
@@ -501,14 +502,6 @@ final class ExoPlaybackThresholdPolicy {
 
     private static boolean validBoundary(Long value) {
         return value != null && value > 0 && value <= 60_000;
-    }
-
-    private static int alignUp(int valueMs, int boundaryMs, int maximumMs) {
-        int value = Math.clamp(valueMs, 0, maximumMs);
-        if (value <= 0 || boundaryMs <= 0) return value;
-        long units = ((long) value + boundaryMs - 1L) / boundaryMs;
-        long aligned = units * boundaryMs;
-        return (int) Math.min(maximumMs, aligned);
     }
 
     private static int saturatingMultiply(int value, int multiplier) {

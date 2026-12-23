@@ -73,7 +73,7 @@ public class ExoPlaybackThresholdPolicyTest {
     }
 
     @Test
-    public void hlsVodThresholdsAlignToCompleteSegment() {
+    public void hlsVodThresholdsDoNotAlignToTargetDuration() {
         PlaybackAutoContext.ManifestFacts manifest = manifest(
                 6_000L, null, null, false);
         ExoPlaybackThresholdPolicy.Decision decision = resolve(inputs(
@@ -97,9 +97,40 @@ public class ExoPlaybackThresholdPolicyTest {
                 -1));
 
         assertEquals(6_000, decision.boundaryMs());
-        assertEquals(6_000, decision.startBufferMs());
-        assertEquals(6_000, decision.rebufferMs());
+        // TARGETDURATION is an upper bound, not the first segment length:
+        // aligning up forced a second segment before first frame on TV.
+        assertEquals(1_500, decision.startBufferMs());
+        assertEquals(3_000, decision.rebufferMs());
         assertTrue(decision.segmented());
+    }
+
+    @Test
+    public void hlsLongTargetDurationKeepsConfiguredThresholds() {
+        PlaybackAutoContext.ManifestFacts manifest = manifest(
+                10_000L, null, null, false);
+        ExoPlaybackThresholdPolicy.Decision decision = resolve(inputs(
+                resource(
+                        PlaybackAutoContext.Protocol.HLS,
+                        PlaybackAutoContext.StreamKind.VOD,
+                        PlaybackAutoContext.TransferUnit.SEGMENT,
+                        manifest),
+                path(PlaybackRoute.Location.REMOTE),
+                ExoThroughputEstimator.Snapshot.empty(),
+                ForwardBufferTrend.Snapshot.unknown(),
+                1_500,
+                3_000,
+                0,
+                PlaybackAutoContext.Confidence.UNKNOWN,
+                0,
+                0,
+                false,
+                -1,
+                0,
+                -1));
+
+        assertEquals(10_000, decision.boundaryMs());
+        assertEquals(1_500, decision.startBufferMs());
+        assertEquals(3_000, decision.rebufferMs());
     }
 
     @Test

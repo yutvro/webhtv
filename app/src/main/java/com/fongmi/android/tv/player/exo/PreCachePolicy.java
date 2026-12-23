@@ -4,6 +4,11 @@ final class PreCachePolicy {
 
     static final long INITIAL_SAFE_BUFFER_MS = 5_000;
     static final long RECOVERY_SAFE_BUFFER_MS = 8_000;
+    // TV (leanback, armV7, weaker SoC/network): disk preload starting at a
+    // 5s reserve competed with foreground loading and stuttered the first
+    // stretch, then playback smoothed out once the buffer grew. Require a
+    // much larger foreground reserve before preload may start on TV.
+    static final long TV_SAFE_BUFFER_MS = 20_000;
     private static final long INITIAL_IDLE_FLOOR_MS = 2_000;
     private static final long RECOVERY_IDLE_FLOOR_MS = 3_000;
     private static final int CAPACITY_HEADROOM_PERCENT = 80;
@@ -17,7 +22,12 @@ final class PreCachePolicy {
     }
 
     static long safeBufferTargetMs(boolean recovery, long remainingMs, long bitrateBitsPerSecond, int capacityBytes) {
-        long targetMs = recovery ? RECOVERY_SAFE_BUFFER_MS : INITIAL_SAFE_BUFFER_MS;
+        return safeBufferTargetMs(recovery, remainingMs, bitrateBitsPerSecond, capacityBytes, false);
+    }
+
+    static long safeBufferTargetMs(boolean recovery, long remainingMs, long bitrateBitsPerSecond, int capacityBytes, boolean leanback) {
+        long targetMs = leanback ? TV_SAFE_BUFFER_MS
+                : recovery ? RECOVERY_SAFE_BUFFER_MS : INITIAL_SAFE_BUFFER_MS;
         if (remainingMs >= 0) targetMs = Math.min(targetMs, remainingMs);
         long capacityMs = capacityDurationMs(bitrateBitsPerSecond, capacityBytes);
         if (capacityMs > 0) {
@@ -28,7 +38,14 @@ final class PreCachePolicy {
     }
 
     static boolean hasSafeBuffer(long bufferedDurationMs, boolean loading, long targetMs, boolean recovery) {
+        return hasSafeBuffer(bufferedDurationMs, loading, targetMs, recovery, false);
+    }
+
+    static boolean hasSafeBuffer(long bufferedDurationMs, boolean loading, long targetMs, boolean recovery, boolean leanback) {
         if (bufferedDurationMs >= targetMs) return true;
+        // On TV the idle shortcut let preload start with only a 2-3s
+        // reserve whenever the foreground loader momentarily paused.
+        if (leanback) return false;
         long idleFloorMs = recovery ? RECOVERY_IDLE_FLOOR_MS : INITIAL_IDLE_FLOOR_MS;
         return !loading && bufferedDurationMs >= Math.min(targetMs, idleFloorMs);
     }
