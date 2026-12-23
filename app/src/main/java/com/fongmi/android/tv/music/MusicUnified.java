@@ -1123,12 +1123,12 @@ public final class MusicUnified {
                     }
                     boolean visibleHasMore = false;
                     List<String> visibleFailures = new ArrayList<>();
-                    for (int i = 0; i < state.siteCategories.size(); i++) {
-                        SiteCategory source = state.siteCategories.get(i);
+                    for (int j = 0; j < state.siteCategories.size(); j++) {
+                        SiteCategory source = state.siteCategories.get(j);
                         boolean sourceEnabled = source.isLx()
                                 ? lxEnabled : enabledKeys.contains(source.siteKey);
                         if (!sourceEnabled) continue;
-                        if (state.hasMore.get(i)) visibleHasMore = true;
+                        if (state.hasMore.get(j)) visibleHasMore = true;
                         String sourceFailure = state.failures.get(source.siteKey);
                         if (sourceFailure != null) visibleFailures.add(sourceFailure);
                     }
