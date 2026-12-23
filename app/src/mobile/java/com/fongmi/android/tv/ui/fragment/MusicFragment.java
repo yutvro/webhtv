@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -101,6 +102,10 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     private MusicUnified.Token homeToken;
     private MusicUnified.Token categoryToken;
     private MusicUnified.Token tracksToken;
+    // 播放意图守卫（同 TV）：点分类/歌单的异步加载凭 token 决定能否进播放页。
+    // 切页签/回首页/滑动浏览/离开页面一律作废，迟到回调丢弃，不在列表里自动打开播放。
+    private boolean resumed;
+    private int playIntentGeneration;
     private boolean loading;
     private boolean loadingMore;
     private boolean homeLoaded;
@@ -127,7 +132,10 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     @Override
     protected void initView() {
         playlistAdapter = new MusicPlaylistAdapter(this::openPlaylist);
-        trackAdapter = new MusicTrackAdapter((list, position) -> MusicPlayer.play(list, position));
+        trackAdapter = new MusicTrackAdapter((list, position) -> {
+            invalidatePlayIntent();
+            MusicPlayer.play(list, position);
+        });
         downloadAdapter = new MusicDownloadAdapter(new MusicDownloadAdapter.Listener() {
             @Override
             public void onTrackClick(List<MusicTrack> list, int position) {
@@ -169,7 +177,10 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     @Override
     protected void initEvent() {
         // 右上「全部源·N」：点开音源管理（点播源启停多选 + 洛雪导入/管理）。
-        binding.source.setOnClickListener(view -> MusicLxSourceSheet.show(this));
+        binding.source.setOnClickListener(view -> {
+            invalidatePlayIntent();
+            MusicLxSourceSheet.show(this);
+        });
         // 五入口：每日推荐=首页混排/热歌，歌单/排行榜/歌手=对应分类混排，已下载=本地列表。
         binding.entryDaily.setOnClickListener(view -> showHome());
         binding.entryPlaylist.setOnClickListener(view -> openCategoryEntry("歌单"));
@@ -179,6 +190,10 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         binding.favoritesLink.setOnClickListener(view -> showFavorites());
         binding.recentLink.setOnClickListener(view -> showRecent());
         // 白色搜索框无搜索按钮：键盘搜索键进统一搜索页（空关键词也进页再输入）。
+        // 点搜索框准备输入 = 介入浏览，作废待打开的播放意图，不在打字时被拽进播放页。
+        binding.searchInput.setOnFocusChangeListener((view, hasFocus) -> {
+            if (hasFocus) invalidatePlayIntent();
+        });
         binding.searchInput.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                 startSearch();
@@ -197,6 +212,12 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         binding.downloadCancel.setOnClickListener(view -> downloadAdapter.setSelecting(false));
         binding.downloadDelete.setOnClickListener(view -> confirmDeleteDownloads());
         // 分类网格在整页滚动容器内，靠外层滚动到底触发分页。
+        // 手指滑动列表 = 改主意浏览：作废在途「加载完进播放页」意图，
+        // 迟到回调不再把正在看列表的用户拽进播放页。程序滚动不触发触摸，不误伤直达播放。
+        binding.scroll.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_MOVE) invalidatePlayIntent();
+            return false;
+        });
         binding.scroll.setOnScrollChangeListener((androidx.core.widget.NestedScrollView.OnScrollChangeListener) (view, scrollX, scrollY, oldX, oldY) -> {
             if (scrollY <= oldY || mode != Mode.BROWSE || !categoryBrowsing
                     || loading || loadingMore || !hasMore) return;
@@ -213,6 +234,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     @Override
     public void onResume() {
         super.onResume();
+        resumed = true;
         if (binding == null) return;
         refreshSourcePill();
         // 配置可能刚导入/切换，或在搜索页改过音源：启用的点播源集合变了就刷新混排首页。
@@ -237,9 +259,18 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     @Override
     public void onPause() {
+        resumed = false;
+        invalidatePlayIntent();
         // 离开音乐页（切页签/进播放页）不拦截返回键，回来 onResume 再恢复。
         if (backCallback != null) backCallback.setEnabled(false);
         super.onPause();
+    }
+
+    @Override
+    public void onHiddenChanged(boolean hidden) {
+        super.onHiddenChanged(hidden);
+        // 底部导航 hide/show 切页不走 onPause：隐藏即作废待打开的播放意图。
+        if (hidden) invalidatePlayIntent();
     }
 
     @Override
@@ -266,6 +297,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     @Override
     public void onSourcesChanged() {
+        invalidatePlayIntent();
         // 点播源启停/洛雪导入启停删除后：刷新全部源计数与首页混排。
         refreshSourcePill();
         if (binding == null) return;
@@ -402,6 +434,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     /** 每日推荐入口 / 返回首页：恢复首页混排网格 + 热歌榜。 */
     private void showHome() {
+        invalidatePlayIntent();
         mode = Mode.BROWSE;
         categoryBrowsing = false;
         selectedCategory = null;
@@ -437,6 +470,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             }
         }
         if (target == null) {
+            invalidatePlayIntent();
             if (!homeLoaded && !loading) loadHome();
             Notify.show(categories.isEmpty() ? "分类加载中，请稍候再试" : "全部源暂无该分类");
             return;
@@ -459,16 +493,17 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         retryAction = () -> selectCategory(category);
         loadCategoryPage(false);
         if (tracksToken != null) tracksToken.cancel();
+        int playIntent = ++playIntentGeneration;
         tracksToken = MusicUnified.loadCategoryTracks(category, 30, new MusicUnified.TracksCallback() {
             @Override
             public void onSuccess(List<MusicTrack> list) {
-                if (binding == null || mode != Mode.BROWSE || !isSelected(category)) return;
+                if (!canOpenPlayer(playIntent) || mode != Mode.BROWSE || !isSelected(category)) return;
                 playAndOpen(list);
             }
 
             @Override
             public void onError(String message) {
-                if (binding == null || mode != Mode.BROWSE || !isSelected(category)) return;
+                if (!canOpenPlayer(playIntent) || mode != Mode.BROWSE || !isSelected(category)) return;
                 Notify.show("分类歌曲加载失败：" + message);
             }
         });
@@ -556,17 +591,18 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         if (target == null) return;
         setStatus("");
         if (tracksToken != null) tracksToken.cancel();
+        int playIntent = ++playIntentGeneration;
         tracksToken = MusicUnified.loadTracks(target, new MusicUnified.TracksCallback() {
             @Override
             public void onSuccess(List<MusicTrack> list) {
-                if (binding == null) return;
+                if (!canOpenPlayer(playIntent) || mode != Mode.BROWSE) return;
                 setStatus("");
                 playAndOpen(list);
             }
 
             @Override
             public void onError(String message) {
-                if (binding == null) return;
+                if (!canOpenPlayer(playIntent) || mode != Mode.BROWSE) return;
                 Notify.show("歌单加载失败：" + message);
             }
         });
@@ -574,6 +610,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
 
     /** 统一搜索页：搜全部源（点播源 + 洛雪平台），结果合并展示。 */
     private void startSearch() {
+        invalidatePlayIntent();
         String keyword = binding.searchInput.getText().toString().trim();
         Intent intent = new Intent(requireContext(), MusicSearchActivity.class);
         if (!TextUtils.isEmpty(keyword)) intent.putExtra(MusicSearchActivity.EXTRA_KEYWORD, keyword);
@@ -774,7 +811,20 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** 作废在途「加载完进播放页」意图：代次递增 + 取消歌曲请求，迟到回调凭 token 失效。 */
+    private void invalidatePlayIntent() {
+        playIntentGeneration++;
+        if (tracksToken != null) tracksToken.cancel();
+        tracksToken = null;
+    }
+
+    /** 异步歌曲回调能否打开播放页：仍是最新意图、页面在前台且未被底部导航隐藏。 */
+    private boolean canOpenPlayer(int playIntent) {
+        return binding != null && resumed && !isHidden() && playIntent == playIntentGeneration;
+    }
+
     private void cancelTokens() {
+        invalidatePlayIntent();
         if (homeToken != null) homeToken.cancel();
         if (categoryToken != null) categoryToken.cancel();
         if (tracksToken != null) tracksToken.cancel();
@@ -791,6 +841,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     private void playAndOpen(List<MusicTrack> list, int position) {
         if (list == null || list.isEmpty() || binding == null) return;
         if (position < 0 || position >= list.size()) return;
+        // 已打开播放页：作废其它在途意图，迟到回调不再叠开第二个播放页。
+        invalidatePlayIntent();
         tracks = list;
         MusicPlayer.play(list, position);
         startActivity(new Intent(requireContext(), MusicPlayerActivity.class));

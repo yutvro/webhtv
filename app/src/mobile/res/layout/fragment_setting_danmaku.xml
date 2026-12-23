@@ -34,7 +34,7 @@
                 android:id="@+id/danmakuLoad"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/shape_item"
+                android:background="@drawable/shape_setting_item"
                 android:orientation="horizontal">
 
                 <com.google.android.material.textview.MaterialTextView
@@ -42,7 +42,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="16dp"
                     android:text="@string/danmaku_load"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -50,7 +50,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="end"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp"
                     tools:text="開" />
 
@@ -61,7 +61,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:background="@drawable/shape_item"
+                android:background="@drawable/shape_setting_item"
                 android:orientation="horizontal"
                 android:visibility="gone"
                 tools:visibility="visible">
@@ -71,7 +71,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="16dp"
                     android:text="@string/danmaku_api"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -81,7 +81,7 @@
                     android:ellipsize="middle"
                     android:gravity="end"
                     android:singleLine="true"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp"
                     tools:text="https://" />
 
@@ -92,7 +92,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:background="@drawable/shape_item"
+                android:background="@drawable/shape_setting_item"
                 android:orientation="horizontal"
                 android:visibility="gone"
                 tools:visibility="visible">
@@ -102,7 +102,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="16dp"
                     android:text="@string/danmaku_auto_load"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -110,7 +110,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="end"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp"
                     tools:text="關" />
 
@@ -121,7 +121,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:background="@drawable/shape_item"
+                android:background="@drawable/shape_setting_item"
                 android:orientation="horizontal"
                 android:visibility="gone"
                 tools:visibility="visible">
@@ -131,7 +131,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="16dp"
                     android:text="@string/danmaku_spider_first"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp" />
 
                 <com.google.android.material.textview.MaterialTextView
@@ -139,7 +139,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="end"
-                    android:textColor="?attr/colorOnSurface"
+                    android:textColor="@android:color/white"
                     android:textSize="16sp"
                     tools:text="關" />
 

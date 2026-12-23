@@ -34,6 +34,11 @@ public class RefreshEvent {
         EventBus.getDefault().post(new RefreshEvent(Type.THEME));
     }
 
+    /** 壁纸取色变化：与手动改主题分开，接收方不得当场 recreate 正在操作的设置页。 */
+    public static void wallTheme() {
+        EventBus.getDefault().post(new RefreshEvent(Type.WALL_THEME));
+    }
+
     public static void language() {
         EventBus.getDefault().post(new RefreshEvent(Type.LANGUAGE));
     }
@@ -89,6 +94,6 @@ public class RefreshEvent {
     }
 
     public enum Type {
-        HOME, CATEGORY, HISTORY, KEEP, SIZE, THEME, LANGUAGE, LIVE, DETAIL, PLAYER, SUBTITLE, DANMAKU, VOD
+        HOME, CATEGORY, HISTORY, KEEP, SIZE, THEME, WALL_THEME, LANGUAGE, LIVE, DETAIL, PLAYER, SUBTITLE, DANMAKU, VOD
     }
 }

@@ -9,6 +9,7 @@ import android.text.TextUtils;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.bean.Download;
 import com.fongmi.android.tv.bean.History;
+import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.utils.Task;
 
 import java.io.File;
@@ -16,7 +17,9 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -211,6 +214,12 @@ public final class DownloadRecovery {
         purgeMediaIndexUnderRoot();
         File[] children = root.listFiles();
         if (children == null) return;
+        // 扫描顺序不能影响恢复结果：单文件先处理媒体、再处理 .part、最后 meta。
+        // 旧逻辑 meta 先被扫到时会先建一条 PAUSED 记录并占用 handled，随后完整
+        // 媒体文件被跳过，更新/重装后明明文件还在却显示需要继续/重新下载。
+        Arrays.sort(children, Comparator
+                .comparingInt(DownloadRecovery::scanPriority)
+                .thenComparing(File::getName));
         Map<String, Download> knownItems = new HashMap<>();
         for (Download item : Download.getAll()) knownItems.put(item.getId(), item);
         Set<String> known = knownItems.keySet();
@@ -237,8 +246,16 @@ public final class DownloadRecovery {
         }
         // 单文件记录不在目录分支里，同样补封面。
         for (Download item : knownItems.values()) backfillCover(item);
+        // 先自愈已被误标的记录：文件实际还在（更新后权限/存储恢复、旧版 meta
+        // 先扫建了暂停记录等）就恢复已完成，不让用户重新下载一份已有文件。
+        for (Download item : knownItems.values()) reconcileKnown(item, root);
         // 已完成但本地文件已不在（曾被误删/存储变化）：标失败让用户能点继续重新下载，
         // 不再假装已下载、点开却播不了。DASH 无 localPath 不在此列；正在删除的不碰。
+        // 但更新后文件访问权限未恢复/存储未就绪时，目录会暂时看不到文件；这种
+        // 一次扫描的“找不到”绝不能永久把已完成降级成失败，等权限恢复后自愈也来不及。
+        boolean meaningfulChildren = false;
+        for (File child : children) if (!".nomedia".equals(child.getName())) meaningfulChildren = true;
+        if (!Setting.hasFileAccess() || !root.isDirectory() || !root.canRead() || !meaningfulChildren) return;
         for (Download item : knownItems.values()) {
             if (!item.isDone() || TextUtils.isEmpty(item.getLocalPath())) continue;
             if (isDeleting(item.getId()) || FileDownloadEngine.isActive(item.getId())) continue;
@@ -262,6 +279,75 @@ public final class DownloadRecovery {
             writeMeta(item.getId());
         } catch (Exception ignored) {
         }
+    }
+
+    private static int scanPriority(File file) {
+        if (file.isDirectory()) return 0;
+        String lower = file.getName().toLowerCase(Locale.US);
+        if (lower.endsWith(".meta.json")) return 3;
+        if (lower.endsWith(".part")) return 2;
+        return mediaExt(file.getName()) != null ? 1 : 4;
+    }
+
+    /**
+     * 已有记录与磁盘文件对账：DONE 记录只刷新失效的 localPath；曾被标
+     * “本地文件已丢失”的 FAILED、或 meta/百分比证明已下完却被建为 PAUSED
+     * 的记录，文件完整存在时恢复 DONE。未下完的暂停/失败不碰。
+     */
+    private static void reconcileKnown(Download item, File root) {
+        if (item == null || isDeleting(item.getId()) || FileDownloadEngine.isActive(item.getId())) return;
+        File local = DownloadCenter.localFile(item);
+        if (local == null) return;
+        boolean lostMarked = item.isFailed() && "本地文件已丢失，可重新下载".equals(item.getFailureReason());
+        boolean completePaused = item.isPaused() && (item.getPercent() >= 100 || metaStatusDone(root, item.getId()));
+        if (!item.isDone() && !lostMarked && !completePaused) return;
+        if (!item.isDone() && !isCompleteLocal(item, local)) return;
+        long bytes = "local.m3u8".equals(local.getName()) && local.getParentFile() != null
+                ? dirSize(local.getParentFile()) : local.length();
+        boolean changed = !item.isDone()
+                || !local.getAbsolutePath().equals(item.getLocalPath())
+                || item.getPercent() != 100
+                || !TextUtils.isEmpty(item.getFailureReason());
+        item.setStatus(Download.DONE);
+        item.setLocalPath(local.getAbsolutePath());
+        item.setPercent(100);
+        item.setFailureReason(null);
+        if (bytes > 0) {
+            item.setDownloadedBytes(bytes);
+            item.setTotalBytes(bytes);
+        }
+        if (changed) {
+            item.save();
+            writeMeta(item.getId());
+        }
+    }
+
+    private static boolean isCompleteLocal(Download item, File local) {
+        if ("local.m3u8".equals(local.getName())) {
+            File dir = local.getParentFile();
+            if (dir == null) return false;
+            File[] files = dir.listFiles();
+            if (files != null) for (File file : files) {
+                if (file.getName().toLowerCase(Locale.US).endsWith(".part")) return false;
+            }
+            int[] segments = countSegments(dir, local, 0);
+            return segments[0] > 0 && segments[1] >= segments[0];
+        }
+        return local.length() > 0 && (item.getTotalBytes() <= 0 || local.length() >= item.getTotalBytes());
+    }
+
+    private static boolean metaStatusDone(File root, String id) {
+        File[] metas = {new File(new File(root, id), "meta.json"), new File(root, id + ".meta.json")};
+        for (File meta : metas) {
+            if (!meta.isFile()) continue;
+            try {
+                String text = new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8);
+                Download saved = App.gson().fromJson(text, Download.class);
+                if (saved != null && saved.isDone()) return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     /** HLS 目录：local.m3u8 引用分片齐全标完成，否则（有分片/.part）标暂停。空目录跳过。 */

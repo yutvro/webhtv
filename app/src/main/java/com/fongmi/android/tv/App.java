@@ -12,6 +12,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.os.HandlerCompat;
 
+import com.fongmi.android.tv.download.DownloadRecovery;
 import com.fongmi.android.tv.download.FileDownloadEngine;
 import com.fongmi.android.tv.download.OfflineDownloadService;
 import com.fongmi.android.tv.server.Server;
@@ -132,6 +133,9 @@ public class App extends Application implements Application.ActivityLifecycleCal
         Server.get().start();
         // 恢复未完成的下载（断点续传）；DownloadService 在 onCreate 里调 resumeDownloads()。
         OfflineDownloadService.startService(this);
+        // 更新/重装后先扫描外部下载目录恢复/对账记录，避免用户没进下载页、
+        // 直接进详情时已下载集被误判为未下载；扫描在后台线程，不挡启动。
+        DownloadRecovery.scanAndRestore(null);
         // 恢复未完成的本地文件下载（HLS 分片/MP4 断点续传）。
         FileDownloadEngine.restore();
         // 启动时清孤儿临时文件并把无上限缓存目录 LRU 压回上限（不碰下载文件）。

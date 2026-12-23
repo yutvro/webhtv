@@ -179,12 +179,26 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         int oldColor = Setting.getWallColor();
         if (newColor == oldColor) return;
         Setting.putWallColor(newColor);
-        if (Setting.getThemeColor() == 0) RefreshEvent.theme();
+        // 壁纸本身已在 refresh() 里换好；取色只影响动态色，绝不能在设置页
+        // 切换壁纸的当下 recreate 整个 HomeActivity，否则设置界面会空白闪烁/
+        // 恢复异常。发专用事件，HomeActivity 离开设置页时再应用新取色。
+        if (Setting.getThemeColor() == 0) RefreshEvent.wallTheme();
     }
 
     private void loadRes(int resId) {
         if (!isReady()) return;
-        binding.image.setImageResource(resId);
+        setImageResourceOrColor(resId, GREEN_WALL_COLOR);
+    }
+
+    /** 内置壁纸图解码失败/OOM 时垫同系纯色，壁纸层永不留空白。 */
+    private void setImageResourceOrColor(int resId, int color) {
+        try {
+            binding.image.setImageResource(resId);
+            if (binding.image.getDrawable() != null) return;
+        } catch (Throwable e) {
+            SpiderDebug.log("startup", "wall resource fallback res=%s error=%s", resId, e.toString());
+        }
+        loadColor(color);
     }
 
     private void loadColor(int color) {
@@ -195,7 +209,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     private void loadDesign(int wall) {
         if (!isReady()) return;
         int resId = getDesignResId(wall);
-        if (resId != 0) binding.image.setImageResource(resId);
+        if (resId != 0) setImageResourceOrColor(resId, Setting.getBuiltInWallColor(wall));
         else loadColor(Setting.getBuiltInWallColor(wall));
     }
 
@@ -232,7 +246,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         Drawable original = cache == null ? original() : null;
         if (isBuiltInColor(wall, type)) binding.image.setImageDrawable(new ColorDrawable(Setting.getBuiltInWallColor(wall)));
         else if (isBuiltInDesign(wall, type)) loadDesign(wall);
-        else if (isGreen(wall, type)) binding.image.setImageResource(R.drawable.wallpaper_1);
+        else if (isGreen(wall, type)) setImageResourceOrColor(R.drawable.wallpaper_1, GREEN_WALL_COLOR);
         else if (cache != null) binding.image.setImageDrawable(cache);
         else if (original != null) binding.image.setImageDrawable(original);
         else loadDesign(Setting.WALL_DREAM_PURPLE);

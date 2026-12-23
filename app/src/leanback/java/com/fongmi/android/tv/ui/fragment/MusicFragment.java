@@ -415,6 +415,7 @@ public class MusicFragment extends BaseFragment {
      * 有改动时关框后回首页重新拉取混排与热歌榜；焦点回全部源药丸。
      */
     private void showSourceDialog() {
+        invalidatePlayIntent();
         Context context = requireContext();
         float density = getResources().getDisplayMetrics().density;
         LinearLayout container = new LinearLayout(context);
@@ -567,6 +568,7 @@ public class MusicFragment extends BaseFragment {
 
     /** 每日推荐：热歌榜队列直达播放；热歌未到则退到榜单分类直达播放。 */
     private void openDaily() {
+        invalidatePlayIntent();
         // 源集合变过（别处停用后从收藏/已下载点每日推荐）不播旧热歌缓存，先清再拉。
         if (!currentAudioSiteKeys().equals(audioSiteKeys)) {
             clearBrowseCache();
@@ -635,6 +637,14 @@ public class MusicFragment extends BaseFragment {
         searchToken = null;
     }
 
+    /** 作废在途「加载完进播放页」意图：切页签/回首页/方向键浏览后迟到回调不再自动打开播放。 */
+    private void invalidatePlayIntent() {
+        playIntentGeneration++;
+        autoPlayCategory = false;
+        cancelToken(playToken);
+        playToken = null;
+    }
+
     // ---------- 本地页签：收藏 / 最近 / 已下载 ----------
 
     private void showFavorites() {
@@ -643,7 +653,7 @@ public class MusicFragment extends BaseFragment {
         loading = false;
         cancelLoadingMore();
         autoAdvanceCategory = false;
-        autoPlayCategory = false;
+        invalidatePlayIntent();
         retryAction = null;
         mode = Mode.FAVORITES;
         updateChrome();
@@ -661,7 +671,7 @@ public class MusicFragment extends BaseFragment {
         loading = false;
         cancelLoadingMore();
         autoAdvanceCategory = false;
-        autoPlayCategory = false;
+        invalidatePlayIntent();
         retryAction = null;
         mode = Mode.RECENT;
         updateChrome();
@@ -681,7 +691,7 @@ public class MusicFragment extends BaseFragment {
         loading = false;
         cancelLoadingMore();
         autoAdvanceCategory = false;
-        autoPlayCategory = false;
+        invalidatePlayIntent();
         retryAction = null;
         mode = Mode.DOWNLOADED;
         updateChrome();
@@ -774,7 +784,7 @@ public class MusicFragment extends BaseFragment {
         loading = false;
         cancelLoadingMore();
         cancelPageAndSearch();
-        autoPlayCategory = false;
+        invalidatePlayIntent();
         autoAdvanceCategory = false;
         currentCategoryId = "";
         searchKeyword = "";
@@ -811,7 +821,7 @@ public class MusicFragment extends BaseFragment {
         generation++;
         loading = false;
         cancelLoadingMore();
-        autoPlayCategory = false;
+        invalidatePlayIntent();
         updateChrome();
         if (pendingCategoriesBuild) {
             pendingCategoriesBuild = false;
@@ -1376,7 +1386,8 @@ public class MusicFragment extends BaseFragment {
         playToken = MusicUnified.loadTracks(target, new MusicUnified.TracksCallback() {
             @Override
             public void onSuccess(List<MusicTrack> list) {
-                if (binding == null || !resumed || playIntent != playIntentGeneration) return;
+                if (binding == null || !resumed || mode != Mode.BROWSE
+                        || playIntent != playIntentGeneration) return;
                 if (list == null || list.isEmpty()) {
                     setStatus(getString(R.string.music_empty));
                     return;
@@ -1387,7 +1398,8 @@ public class MusicFragment extends BaseFragment {
 
             @Override
             public void onError(String message) {
-                if (binding == null || !resumed || playIntent != playIntentGeneration) return;
+                if (binding == null || !resumed || mode != Mode.BROWSE
+                        || playIntent != playIntentGeneration) return;
                 setRetryStatus(message);
             }
         });
@@ -1431,6 +1443,8 @@ public class MusicFragment extends BaseFragment {
     private void playAndOpen(List<MusicTrack> list, int position) {
         if (list == null || list.isEmpty() || binding == null) return;
         if (position < 0 || position >= list.size()) return;
+        // 已打开播放页：作废其它在途意图，迟到回调不再叠开第二个播放页。
+        invalidatePlayIntent();
         // 进播放页前作废在途加载更多，返回时标志已清、页码未推进可重试同一页。
         cancelLoadingMore();
         tracks = list;
@@ -1500,6 +1514,9 @@ public class MusicFragment extends BaseFragment {
             }
             case KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                // 方向键移焦浏览 = 改主意看列表：作废在途直达播放意图，
+                // 迟到回调不再在列表里自动打开播放页。
+                invalidatePlayIntent();
                 if (focus == null) {
                     // 焦点环丢失时方向键先救回可见控件，不让遥控变死键。
                     ensureVisibleFocusNow();

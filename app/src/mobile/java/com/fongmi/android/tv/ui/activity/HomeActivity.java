@@ -65,6 +65,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     public static final String EXTRA_NAV_POSITION = "nav_position";
     private static final String STATE_RETURN_VOD_FROM_ENHANCE = "returnVodFromEnhance";
     private static final String STATE_CURRENT_POSITION = "currentPosition";
+    private static final String STATE_PENDING_WALL_THEME = "pendingWallTheme";
 
     private FragmentStateManager mManager;
     private ActivityHomeBinding mBinding;
@@ -73,6 +74,9 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private boolean wideWindow;
     private int currentPosition;
     private boolean returnVodFromEnhance;
+    // 壁纸取色已变但尚未应用到动态色：设置页内切换壁纸时不 recreate（会空白），
+    // 离开设置页切到其它主页面时再 recreate 一次应用新取色。
+    private boolean pendingWallTheme;
 
     @Override
     protected ViewBinding getBinding() {
@@ -97,6 +101,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         wideWindow = MobileWindow.isWide(this);
         returnVodFromEnhance = savedInstanceState != null && savedInstanceState.getBoolean(STATE_RETURN_VOD_FROM_ENHANCE);
         currentPosition = savedInstanceState == null ? 0 : savedInstanceState.getInt(STATE_CURRENT_POSITION, 0);
+        pendingWallTheme = savedInstanceState != null && savedInstanceState.getBoolean(STATE_PENDING_WALL_THEME);
         mStartupConfig = Config.vod();
         mChrome = new WebHomeChromeController(this, mBinding, this, savedInstanceState, WebHomeChromeStartup.restore(mStartupConfig));
         mBinding.getRoot().addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> checkWindowShape(right - left, bottom - top));
@@ -112,6 +117,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         outState.putBoolean(STATE_RETURN_VOD_FROM_ENHANCE, returnVodFromEnhance);
         outState.putInt(STATE_CURRENT_POSITION, currentPosition);
+        outState.putBoolean(STATE_PENDING_WALL_THEME, pendingWallTheme);
         if (mChrome != null) mChrome.save(outState);
         super.onSaveInstanceState(outState);
     }
@@ -286,6 +292,9 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onRefreshEvent(RefreshEvent event) {
         if (event.getType() == RefreshEvent.Type.THEME) recreate();
+        // 壁纸切换引起的取色变化：壁纸图已即时换好，只记待应用，
+        // 不在设置界面当场 recreate（整页空白/恢复异常的根源）。
+        else if (event.getType() == RefreshEvent.Type.WALL_THEME) pendingWallTheme = true;
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -321,6 +330,15 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     }
 
     private boolean changeFragment(int position) {
+        // 离开设置页（1-4）切到其它主页面时，顺带 recreate 应用壁纸新取色；
+        // 目标位置先写入 currentPosition，重建后 restorePosition 直接恢复到目标页。
+        // position == currentPosition 是重建恢复路径，不触发，避免循环重建。
+        if (pendingWallTheme && position != currentPosition && (position < 1 || position > 4)) {
+            pendingWallTheme = false;
+            currentPosition = position;
+            recreate();
+            return true;
+        }
         boolean changed = mManager.change(position);
         if (changed) currentPosition = position;
         refreshWebHomeChromeLayout();
