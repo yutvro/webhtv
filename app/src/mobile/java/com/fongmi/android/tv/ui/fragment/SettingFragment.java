@@ -99,20 +99,25 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     }
 
     private void setBlacklistText() {
+        // 恢复的 Fragment 可能在视图创建前收到 onHiddenChanged(false)，此时 mBinding 为 null；
+        // 跳过即可，视图创建后 initView() 会再刷一次。
+        if (mBinding == null) return;
         mBinding.blacklistText.setText(Blacklist.count() + " 条");
     }
 
     private void setOtherText() {
+        if (mBinding == null) return;
         mBinding.dohText.setText(getDohList()[getDohIndex()]);
         mBinding.incognitoText.setText(getSwitch(Setting.isIncognito()));
         mBinding.blockAdultText.setText(getSwitch(Setting.isBlockAdult()));
     }
 
     private void setCacheText() {
+        if (mBinding == null) return;
         FileUtil.getCacheSize(new Callback() {
             @Override
             public void success(String result) {
-                mBinding.cacheText.setText(result);
+                if (mBinding != null) mBinding.cacheText.setText(result);
             }
         });
     }
@@ -401,6 +406,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onConfigEvent(ConfigEvent event) {
+        if (mBinding == null) return;
         if (event.type() == ConfigEvent.Type.WALL) {
             setWallText();
             return;
@@ -412,18 +418,21 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     }
 
     private void setWallText() {
+        if (mBinding == null) return;
         mBinding.wallUrl.setText(Setting.getWallDesc(WallConfig.getDesc()));
     }
 
     @Override
     public void onHiddenChanged(boolean hidden) {
-        if (hidden) return;
+        super.onHiddenChanged(hidden);
+        if (hidden || mBinding == null || getView() == null) return;
         setCacheText();
         setBlacklistText();
     }
 
     @Override
     public void onDestroyView() {
+        if (versionAboutRunnable != null) versionHandler.removeCallbacks(versionAboutRunnable);
         super.onDestroyView();
         EventBus.getDefault().unregister(this);
     }

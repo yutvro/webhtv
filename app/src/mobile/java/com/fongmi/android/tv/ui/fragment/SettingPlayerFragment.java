@@ -530,6 +530,6 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
 
     @Override
     public void onHiddenChanged(boolean hidden) {
-        if (!hidden) initView();
+        if (!hidden && mBinding != null && getView() != null) initView();
     }
 }

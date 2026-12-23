@@ -100,6 +100,6 @@ public class SettingDanmakuFragment extends BaseFragment implements DanmakuListe
 
     @Override
     public void onHiddenChanged(boolean hidden) {
-        if (!hidden) initView();
+        if (!hidden && mBinding != null && getView() != null) initView();
     }
 }

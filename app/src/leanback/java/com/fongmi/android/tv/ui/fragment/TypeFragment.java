@@ -300,6 +300,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     @Override
     public void onHiddenChanged(boolean hidden) {
         super.onHiddenChanged(hidden);
+        if (mBinding == null || getView() == null) return;
         if (hidden) {
             mBinding.recycler.showHeader();
         } else {
