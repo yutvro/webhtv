@@ -180,7 +180,9 @@ public class MiniAppFragment extends BaseFragment {
 
     @Override
     protected void initView() {
-        binding.getRoot().setBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
+        // 背景随主程序系统壁纸：根透明透出 HomeActivity 的 CustomWallView，
+        // 不再用 colorSurfaceVariant 不透明底盖住壁纸（顶栏同理见布局）。
+        binding.getRoot().setBackgroundColor(Color.TRANSPARENT);
         columns = clampColumns(Prefers.getInt(KEY_COLUMNS, 3));
         currentGroup = Prefers.getString(KEY_GROUP, "");
         GridLayoutManager layout = new GridLayoutManager(requireContext(), SPAN_TOTAL);
@@ -776,12 +778,14 @@ public class MiniAppFragment extends BaseFragment {
         );
         label.setTextSize(13);
         label.setTextColor(ResUtil.colorOnSurfaceVariant(requireContext()));
+        label.setSingleLine(true);
         label.setPadding(0, dp(4), dp(8), dp(4));
         row.addView(label);
         HorizontalScrollView scroll = new HorizontalScrollView(requireContext());
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chips = new LinearLayout(requireContext());
         chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setGravity(Gravity.CENTER_VERTICAL);
         String selected = filterValues.getOrDefault(key, "");
         TextView all = chipView(getString(R.string.mini_filter_all), selected.isEmpty());
         all.setOnClickListener(view -> applyFilter(key, ""));
@@ -1920,12 +1924,20 @@ public class MiniAppFragment extends BaseFragment {
         TextView chip = new TextView(requireContext());
         chip.setText(label);
         chip.setTextSize(14);
+        chip.setGravity(Gravity.CENTER);
+        chip.setIncludeFontPadding(false);
         chip.setPadding(dp(16), dp(7), dp(16), dp(7));
-        chip.setSingleLine(true);
+        // 长分组/分类名不得单行冲出屏幕：宽度封顶到可视区内（预留筛选行行首标签与左右边距），
+        // 先换行显示完整，超过两行才省略；横滚行里其余标签仍可滚动到达。
+        int screenWidth = requireContext().getResources().getDisplayMetrics().widthPixels;
+        chip.setMaxWidth(Math.max(dp(96), screenWidth - dp(80)));
+        chip.setMaxLines(2);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
+        params.gravity = Gravity.CENTER_VERTICAL;
         params.setMarginEnd(dp(8));
         chip.setLayoutParams(params);
         GradientDrawable background = new GradientDrawable();
@@ -2598,6 +2610,7 @@ public class MiniAppFragment extends BaseFragment {
                 TextView count = new TextView(root.getContext());
                 count.setText(getString(R.string.mini_group_count, row.count));
                 count.setTextSize(13);
+                count.setSingleLine(true);
                 count.setTextColor(ResUtil.colorOnSurfaceVariant(root.getContext()));
                 header.addView(count);
                 return;
@@ -2665,9 +2678,12 @@ public class MiniAppFragment extends BaseFragment {
                     pill.setText(tag);
                     pill.setTextSize(11);
                     pill.setTextColor(ResUtil.colorPrimary(root.getContext()));
+                    pill.setGravity(Gravity.CENTER);
+                    pill.setIncludeFontPadding(false);
                     pill.setSingleLine(true);
                     pill.setEllipsize(TextUtils.TruncateAt.END);
-                    pill.setMaxWidth(dp(64));
+                    // 64dp 只够三四个字、标签常被截断；放宽到 96dp，实际宽度仍被卡片行剩余空间封顶，不会偏出卡片。
+                    pill.setMaxWidth(dp(96));
                     pill.setPadding(dp(9), dp(3), dp(9), dp(3));
                     GradientDrawable pillBg = new GradientDrawable();
                     pillBg.setCornerRadius(dp(12));
@@ -2773,6 +2789,8 @@ public class MiniAppFragment extends BaseFragment {
                 layout.setBackground(cardBackground(false));
                 TextView label = text(layout, item.title, 14, false);
                 label.setGravity(Gravity.CENTER);
+                label.setMaxLines(3);
+                label.setEllipsize(TextUtils.TruncateAt.END);
                 label.setPadding(dp(4), dp(10), dp(4), dp(10));
                 root.setOnClickListener(view -> onItemClick(item));
                 return;
@@ -2799,6 +2817,8 @@ public class MiniAppFragment extends BaseFragment {
                 LinearLayout layout = column(root);
                 TextView label = text(layout, item.title, 14, false);
                 label.setGravity(Gravity.CENTER);
+                label.setMaxLines(3);
+                label.setEllipsize(TextUtils.TruncateAt.END);
                 label.setPadding(dp(8), dp(8), dp(8), dp(8));
                 label.setBackground(cardBackground(false));
                 root.setOnClickListener(view -> onItemClick(item));
@@ -2873,6 +2893,8 @@ public class MiniAppFragment extends BaseFragment {
                     TextView badge = new TextView(root.getContext());
                     badge.setText(item.desc);
                     badge.setTextSize(11);
+                    badge.setSingleLine(true);
+                    badge.setEllipsize(TextUtils.TruncateAt.END);
                     badge.setTextColor(Color.WHITE);
                     badge.setPadding(dp(6), dp(2), dp(6), dp(2));
                     GradientDrawable badgeBg = new GradientDrawable();
@@ -2937,7 +2959,15 @@ public class MiniAppFragment extends BaseFragment {
             view.setTextColor(bold ? ResUtil.colorOnSurface(root.getContext()) : ResUtil.colorOnSurfaceVariant(root.getContext()));
             if (bold) view.setTypeface(view.getTypeface(), Typeface.BOLD);
             view.setPadding(dp(4), dp(2), dp(4), dp(2));
-            root.addView(view);
+            // 满宽而非 wrap_content：否则 Gravity.CENTER 只在文字自身宽度内生效，
+            // 选集/按钮/头像标题会贴左偏出去，长标题的换行/省略也不按格子宽度算。
+            root.addView(
+                view,
+                new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            );
             return view;
         }
     }

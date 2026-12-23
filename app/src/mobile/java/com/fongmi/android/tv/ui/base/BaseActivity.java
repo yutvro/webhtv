@@ -41,8 +41,10 @@ public abstract class BaseActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         enableEdgeToEdge();
-        enableDynamicColor();
         super.onCreate(savedInstanceState);
+        // DynamicColors 须在 super.onCreate 之后、setContentView 之前应用，
+        // 否则 AppCompat 安装主题时可能把动态色覆盖掉，主题切换看起来没生效。
+        enableDynamicColor();
         setContentView(getBinding().getRoot());
         EventBus.getDefault().register(this);
         initView(savedInstanceState);

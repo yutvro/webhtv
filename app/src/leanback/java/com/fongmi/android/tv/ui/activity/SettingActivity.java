@@ -274,6 +274,8 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
     }
 
     private void setWallDefault(View view) {
+        // 先取消在途的自定义壁纸下载，迟到结果不许把刚切的内置壁纸覆盖回去。
+        WallConfig.get().cancelPendingWallLoad();
         Setting.putWall(Setting.nextDefaultWall());
         Setting.putWallType(0);
         setWallText();

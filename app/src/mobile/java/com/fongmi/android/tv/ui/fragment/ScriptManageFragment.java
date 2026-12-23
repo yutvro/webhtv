@@ -89,8 +89,9 @@ public class ScriptManageFragment extends Fragment {
     private final Set<String> selectedInterfaces = new HashSet<>();
     private final Set<String> selectedLocalize = new HashSet<>();
 
-    // 背景/文字随主程序主题（DynamicColors DayNight）：页 surfaceVariant、卡 surface、
-    // 选中 secondaryContainer、强调 primary；GREEN 为启用状态功能色保留。
+    // 背景随主程序系统壁纸（CustomWallView 垫底，根透明透出）；卡 surface、
+    // 选中 secondaryContainer、强调 primary 随主题；直接压在壁纸上的文字用白/白70
+    // （同主程序首页/音乐）；GREEN 为启用状态功能色保留。
     private static final int GREEN = 0xFF2E9E6B;
 
     private int ink() { return ResUtil.colorOnSurface(requireContext()); }
@@ -99,6 +100,8 @@ public class ScriptManageFragment extends Fragment {
     private int cardSelected() { return ResUtil.colorSecondaryContainer(requireContext()); }
     private int deep() { return ResUtil.colorPrimary(requireContext()); }
     private int stroke() { return ResUtil.colorOutlineVariant(requireContext()); }
+    private int wallInk() { return Color.WHITE; }
+    private int wallMuted() { return 0xB3FFFFFF; }
 
     private boolean filterVisible;
     private LinearLayout headerPanel;
@@ -174,7 +177,7 @@ public class ScriptManageFragment extends Fragment {
     private View createContent() {
         LinearLayout root = new LinearLayout(requireContext());
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ResUtil.colorSurfaceVariant(requireContext()));
+        root.setBackgroundColor(Color.TRANSPARENT);
         int pad = ResUtil.dp2px(16);
         root.setPadding(pad, pad, pad, pad);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
@@ -212,13 +215,13 @@ public class ScriptManageFragment extends Fragment {
         if (!attached()) return;
         headerPanel.removeAllViews();
         int[] titles = {R.string.script_tab_interface, R.string.script_tab_script, R.string.script_tab_site, R.string.script_tab_localize};
-        MaterialTextView back = textView("‹", 30, ink());
+        MaterialTextView back = textView("‹", 30, wallInk());
         back.setGravity(Gravity.CENTER);
         back.setPadding(0, 0, ResUtil.dp2px(8), ResUtil.dp2px(4));
         back.setContentDescription(getString(R.string.dialog_negative));
         back.setOnClickListener(v -> requireActivity().finish());
         headerPanel.addView(back, wrapWrap());
-        MaterialTextView title = textView(getString(titles[tab]), 20, ink());
+        MaterialTextView title = textView(getString(titles[tab]), 20, wallInk());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setSingleLine(true);
         headerPanel.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -357,7 +360,7 @@ public class ScriptManageFragment extends Fragment {
         MaterialButton importFile = chip(getString(R.string.script_import_file), false);
         importFile.setOnClickListener(v -> FileChooser.from(fileLauncher).show("*/*", new String[]{"*/*"}));
         importRow.addView(importFile, wrapWrap());
-        MaterialTextView path = textView("Download/影视/默认本地目录", 12, muted());
+        MaterialTextView path = textView("Download/影视/默认本地目录", 12, wallMuted());
         path.setSingleLine(true);
         path.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams pathParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
@@ -385,13 +388,13 @@ public class ScriptManageFragment extends Fragment {
         List<PySourceSetting.ScriptEntry> all = visibleEntries();
         int enabledCount = 0;
         for (PySourceSetting.ScriptEntry entry : all) if (entry.isEnabled()) enabledCount++;
-        countView = textView(getString(R.string.script_enabled_count, enabledCount, all.size()), 12, muted());
+        countView = textView(getString(R.string.script_enabled_count, enabledCount, all.size()), 12, wallMuted());
         countView.setSingleLine(true);
         countView.setPadding(ResUtil.dp2px(2), ResUtil.dp2px(6), 0, ResUtil.dp2px(6));
         types.addView(countView, wrapWrap());
         toolbarPanel.addView(scrollRow(types), topMargin(8));
         toolbarPanel.addView(scriptBatchRow(), topMargin(8));
-        MaterialTextView hint = textView(getString(R.string.script_batch_hint), 12, muted());
+        MaterialTextView hint = textView(getString(R.string.script_batch_hint), 12, wallMuted());
         toolbarPanel.addView(hint, topMargin(4));
     }
 
@@ -404,7 +407,7 @@ public class ScriptManageFragment extends Fragment {
         LinearLayout row = new LinearLayout(requireContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        batchCountView = textView(getString(R.string.script_selected_count, selectedScripts.size()), 12, ink());
+        batchCountView = textView(getString(R.string.script_selected_count, selectedScripts.size()), 12, wallInk());
         batchCountView.setSingleLine(true);
         batchCountView.setPadding(0, 0, ResUtil.dp2px(6), 0);
         row.addView(batchCountView, wrapWrap());
@@ -474,7 +477,7 @@ public class ScriptManageFragment extends Fragment {
         row.setGravity(Gravity.CENTER_VERTICAL);
         CheckBox proxy = new CheckBox(requireContext());
         proxy.setText(R.string.script_url_proxy);
-        proxy.setTextColor(ink());
+        proxy.setTextColor(wallInk());
         proxy.setButtonTintList(ColorStateList.valueOf(deep()));
         row.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         MaterialButton add = chip(getString(R.string.script_url_add), true);
@@ -543,7 +546,7 @@ public class ScriptManageFragment extends Fragment {
         row.setGravity(Gravity.CENTER_VERTICAL);
         CheckBox proxy = new CheckBox(requireContext());
         proxy.setText(R.string.script_url_proxy);
-        proxy.setTextColor(ink());
+        proxy.setTextColor(wallInk());
         proxy.setButtonTintList(ColorStateList.valueOf(deep()));
         row.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         MaterialButton add = chip(getString(interfaceSubscribeMode ? R.string.script_register_and_load : R.string.script_register), true);
@@ -598,7 +601,7 @@ public class ScriptManageFragment extends Fragment {
         boolean script = VodConfig.get().isScriptSource();
         String title = script ? getString(R.string.script_site_current_script)
                 : getString(R.string.script_site_current_config, VodConfig.getDesc());
-        toolbarPanel.addView(textView(title + getString(R.string.script_site_sort_hint), 12, muted()), topMargin(8));
+        toolbarPanel.addView(textView(title + getString(R.string.script_site_sort_hint), 12, wallMuted()), topMargin(8));
     }
 
     private void buildLocalizeToolbar() {
@@ -650,7 +653,7 @@ public class ScriptManageFragment extends Fragment {
         toolbarPanel.addView(scrollRow(row), topMargin(10));
         String currentUrl = VodConfig.getUrl();
         if (!TextUtils.isEmpty(currentUrl)) {
-            MaterialTextView url = textView(currentUrl, 11, muted());
+            MaterialTextView url = textView(currentUrl, 11, wallMuted());
             url.setSingleLine(true);
             url.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             toolbarPanel.addView(url, topMargin(8));
@@ -665,7 +668,7 @@ public class ScriptManageFragment extends Fragment {
             formRow.setGravity(Gravity.CENTER_VERTICAL);
             CheckBox proxy = new CheckBox(requireContext());
             proxy.setText(R.string.script_url_proxy);
-            proxy.setTextColor(ink());
+            proxy.setTextColor(wallInk());
             proxy.setButtonTintList(ColorStateList.valueOf(deep()));
             formRow.addView(proxy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             MaterialButton download = chip(getString(localizeSubscribeMode ? R.string.script_localize_add : R.string.script_register), true);
@@ -712,7 +715,7 @@ public class ScriptManageFragment extends Fragment {
         selectedParams.leftMargin = ResUtil.dp2px(6);
         batch.addView(selected, selectedParams);
         toolbarPanel.addView(scrollRow(batch), topMargin(8));
-        localizeStatus = textView("", 12, muted());
+        localizeStatus = textView("", 12, wallMuted());
         toolbarPanel.addView(localizeStatus, topMargin(4));
     }
 
@@ -805,7 +808,7 @@ public class ScriptManageFragment extends Fragment {
                 any = true;
             }
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_empty), 13, muted()), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_empty), 13, wallMuted()), topMargin(12));
     }
 
     private View cardGrid(View left, View right) {
@@ -1202,7 +1205,7 @@ public class ScriptManageFragment extends Fragment {
             else saved.add(entry);
         }
         if (current.isEmpty() && saved.isEmpty()) {
-            listPanel.addView(textView(getString(R.string.script_interface_empty), 13, muted()), topMargin(12));
+            listPanel.addView(textView(getString(R.string.script_interface_empty), 13, wallMuted()), topMargin(12));
             return;
         }
         if (!current.isEmpty()) {
@@ -1216,7 +1219,7 @@ public class ScriptManageFragment extends Fragment {
     }
 
     private MaterialTextView sectionTitle(String text) {
-        MaterialTextView title = textView(text, 14, muted());
+        MaterialTextView title = textView(text, 14, wallMuted());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         return title;
     }
@@ -1446,7 +1449,7 @@ public class ScriptManageFragment extends Fragment {
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, muted()), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, wallMuted()), topMargin(12));
     }
 
     private void refreshConfigSites() {
@@ -1488,7 +1491,7 @@ public class ScriptManageFragment extends Fragment {
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, muted()), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_site_empty), 13, wallMuted()), topMargin(12));
     }
 
     private void moveConfigSite(String configUrl, Site site, int delta) {
@@ -1702,7 +1705,7 @@ public class ScriptManageFragment extends Fragment {
             listPanel.addView(row, topMargin(6));
             any = true;
         }
-        if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 13, muted()), topMargin(12));
+        if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 13, wallMuted()), topMargin(12));
         // 已本地化包：增量更新 / 体检补全
         List<PySourceSetting.Item> packages = PySourceSetting.localizedItems();
         if (!packages.isEmpty()) {
@@ -2134,11 +2137,11 @@ public class ScriptManageFragment extends Fragment {
         return input;
     }
 
-    /** 主题底表单输入框：onSurface 字、onSurfaceVariant 提示。 */
+    /** 壁纸上表单输入框：白字、白70 提示（同主程序首页壁纸上文字）。 */
     private TextInputEditText inputOnPurple(String hint) {
         TextInputEditText input = input(hint);
-        input.setTextColor(ink());
-        input.setHintTextColor(muted());
+        input.setTextColor(wallInk());
+        input.setHintTextColor(wallMuted());
         return input;
     }
 

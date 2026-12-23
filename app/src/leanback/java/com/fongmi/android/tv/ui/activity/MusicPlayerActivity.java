@@ -536,7 +536,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
         binding.quality.setVisibility(View.VISIBLE);
         // 黑圆播放键三样式一致，白图标。
-        binding.play.setBackgroundResource(R.drawable.shape_music_light_player_play);
+        binding.play.setBackgroundResource(R.drawable.shape_music_play_button);
         binding.play.setElevation(6 * getResources().getDisplayMetrics().density);
         MusicTrack current = MusicPlayer.current();
         applyFavoriteTint(current != null && MusicFavorites.isFavorite(current));

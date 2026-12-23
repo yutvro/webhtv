@@ -62,7 +62,8 @@ public final class MusicEntryCovers {
      * @param hotCovers 热歌封面（按榜单名次序，调用方从 hotTracks/hotPlayable 转出）
      */
     public static MusicEntryCovers fromHome(List<MusicUnified.Item> items, List<Cover> hotCovers) {
-        List<MusicUnified.Item> safeItems = items == null ? new ArrayList<>() : items;
+        // 自带停用过滤：调用方传旧缓存时，停用源的歌单/榜单封面也不上入口。
+        List<MusicUnified.Item> safeItems = MusicUnified.pruneDisabledItems(items);
         List<Cover> safeHot = hotCovers == null ? new ArrayList<>() : hotCovers;
         Set<String> used = new HashSet<>();
         // 语义最明确的先挑：榜单、歌单；每日推荐固定取热歌榜首（点入口播的也是它），
@@ -92,10 +93,10 @@ public final class MusicEntryCovers {
         return null;
     }
 
-    /** 分类页第一张带封面的项（该分类的代表封面）；没有返回空 Cover。 */
+    /** 分类页第一张带封面的已启用项（该分类的代表封面）；没有返回空 Cover。 */
     public static Cover fromCategory(List<MusicUnified.Item> items) {
         if (items != null) {
-            for (MusicUnified.Item item : items) {
+            for (MusicUnified.Item item : MusicUnified.pruneDisabledItems(items)) {
                 if (item != null && !TextUtils.isEmpty(item.cover())) {
                     return new Cover(item.name(), item.cover());
                 }

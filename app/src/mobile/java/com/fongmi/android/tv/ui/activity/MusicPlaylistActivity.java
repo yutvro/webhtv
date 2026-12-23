@@ -13,6 +13,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicPlaylistBinding;
 import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.MusicSourceManager;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
@@ -85,12 +86,31 @@ public class MusicPlaylistActivity extends BaseActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // 洛雪源在别处被全部停用后回来：旧歌单歌曲下屏，不再展示。
+        if (binding != null && adapter != null && !MusicSourceManager.hasEnabledSources()) {
+            showDisabled();
+        }
+    }
+
+    private void showDisabled() {
+        tracks = new ArrayList<>();
+        if (adapter != null) adapter.setItems(new ArrayList<>());
+        setStatus("洛雪音源未启用，请在全部源中启用后重试");
+    }
+
+    @Override
     protected void onDestroy() {
         if (miniBar != null) miniBar.release();
         super.onDestroy();
     }
 
     private void load() {
+        if (!MusicSourceManager.hasEnabledSources()) {
+            showDisabled();
+            return;
+        }
         String platform = getIntent().getStringExtra(EXTRA_PLATFORM);
         String type = getIntent().getStringExtra(EXTRA_TYPE);
         String id = getIntent().getStringExtra(EXTRA_ID);
@@ -103,6 +123,11 @@ public class MusicPlaylistActivity extends BaseActivity {
                 else if (TYPE_ALBUM.equals(type)) result = api.albumTracks(id);
                 else result = api.playlistTracks(id);
                 App.post(() -> {
+                    // 拉取期间洛雪被全部停用：结果不回填上屏。
+                    if (!MusicSourceManager.hasEnabledSources()) {
+                        showDisabled();
+                        return;
+                    }
                     tracks = result;
                     adapter.setItems(result);
                     binding.subtitle.setText(getString(R.string.music_track_count, result.size()));

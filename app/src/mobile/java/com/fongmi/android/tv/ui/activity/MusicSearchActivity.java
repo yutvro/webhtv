@@ -15,7 +15,9 @@ import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityMusicSearchBinding;
+import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.music.MusicPlayer;
+import com.fongmi.android.tv.music.MusicSource;
 import com.fongmi.android.tv.music.MusicSourceManager;
 import com.fongmi.android.tv.music.MusicT4;
 import com.fongmi.android.tv.music.MusicUnified;
@@ -43,6 +45,8 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
     private MusicMiniBar miniBar;
     private MusicUnified.Token searchToken;
     private String lastKeyword = "";
+    /** 上次搜索时的已启用源集合串，回前台发现变了就重搜，旧结果不残留停用源。 */
+    private String sourceSignature = "";
 
     private final ActivityResultLauncher<String[]> lxFileLauncher = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(), uri -> {
@@ -93,7 +97,26 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         if (binding != null) {
             refreshSourcePill();
             refreshLxStatus();
+            // 在别处（首页全部源等）停用/启用过源：旧搜索结果含停用源候选，
+            // 有关键词就重搜一遍（search 先清旧列表），无关键词只更新签名。
+            if (!sourceSignature.equals(currentSourceSignature())) {
+                if (!TextUtils.isEmpty(lastKeyword)) search();
+                else sourceSignature = currentSourceSignature();
+            }
         }
+    }
+
+    /** 已启用源集合串（点播站 key + 洛雪源 id），与音乐首页口径一致。 */
+    private String currentSourceSignature() {
+        StringBuilder builder = new StringBuilder();
+        for (Site site : MusicT4.allMusicSites()) {
+            if (MusicT4.isSiteEnabled(site)) builder.append(site.getKey()).append(',');
+        }
+        builder.append("|lx:");
+        for (MusicSource source : MusicSourceManager.enabledSources()) {
+            builder.append(source.id).append(',');
+        }
+        return builder.toString();
     }
 
     @Override
@@ -141,6 +164,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         String keyword = binding.keyword.getText().toString().trim();
         if (TextUtils.isEmpty(keyword)) return;
         lastKeyword = keyword;
+        sourceSignature = currentSourceSignature();
         hideKeyboard();
         if (searchToken != null) searchToken.cancel();
         // 先清旧结果：停用源后重搜，未启用源的旧结果不能在等待/无源报错时残留。

@@ -87,6 +87,12 @@ abstract class BaseConfig {
         OkHttp.dns().addAll(hosts);
     }
 
+    /** 取消尚未完成的加载：taskId 推进后旧任务的回调/事件不再发出。 */
+    public synchronized void cancelPendingLoad() {
+        taskId.incrementAndGet();
+        if (future != null && !future.isDone()) future.cancel(true);
+    }
+
     public void load(Callback callback) {
         beforeLoad();
         int id = taskId.incrementAndGet();

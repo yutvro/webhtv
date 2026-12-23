@@ -304,7 +304,13 @@ public class MusicFragment extends BaseFragment {
         // 已启用源集合变了（配置导入新站默认启用/别处停用）：旧混排含未启用源内容，清掉重拉；
         // 没变则保留已加载混排/分类。还没加载成功过也（重新）拉统一首页。
         boolean sourcesChanged = !currentAudioSiteKeys().equals(audioSiteKeys);
-        if (sourcesChanged && mode != Mode.BROWSE) homeLoaded = false;
+        // 非浏览态源变了也要清首页缓存：五入口封面/分类/每日推荐热歌在
+        // 收藏/最近/已下载页签上仍可达，只标 homeLoaded=false 会残留停用源内容；
+        // 搜索态旧结果同理，回来直接按原关键词重搜（startSearch 先清旧列表）。
+        if (sourcesChanged && mode != Mode.BROWSE) {
+            clearBrowseCache();
+            if (mode == Mode.SEARCH && !TextUtils.isEmpty(searchKeyword)) startSearch();
+        }
         if (sourcesChanged && mode == Mode.BROWSE) {
             currentCategoryId = "";
             searchKeyword = "";
@@ -371,6 +377,13 @@ public class MusicFragment extends BaseFragment {
 
     /** 源集合变了/无可用源时清旧混排、热歌与分类，未启用源内容不残留。 */
     private void clearBrowseCache() {
+        // 在途分类页/搜索/分类直达播放是旧源集合的结果，一并作废，
+        // 防迟到回调把停用源内容带回网格或直接开播放页播停用源队列。
+        cancelPageAndSearch();
+        cancelToken(playToken);
+        playToken = null;
+        playIntentGeneration++;
+        autoPlayCategory = false;
         browseItems.clear();
         homeItems = new ArrayList<>();
         hotPlayable = new ArrayList<>();
@@ -547,6 +560,20 @@ public class MusicFragment extends BaseFragment {
 
     /** 每日推荐：热歌榜队列直达播放；热歌未到则退到榜单分类直达播放。 */
     private void openDaily() {
+        // 源集合变过（别处停用后从收藏/已下载点每日推荐）不播旧热歌缓存，先清再拉。
+        if (!currentAudioSiteKeys().equals(audioSiteKeys)) {
+            clearBrowseCache();
+            mode = Mode.BROWSE;
+            currentCategoryId = "";
+            searchKeyword = "";
+            updateChrome();
+            binding.recycler.setLayoutManager(browseLayoutManager());
+            binding.recycler.setAdapter(playlistAdapter);
+            loadHome();
+            Notify.show("每日推荐加载中，稍后再试");
+            return;
+        }
+        hotPlayable = MusicUnified.prunePlayableTracks(hotPlayable);
         if (!hotPlayable.isEmpty()) {
             playAndOpen(new ArrayList<>(hotPlayable), 0);
             return;
@@ -557,6 +584,20 @@ public class MusicFragment extends BaseFragment {
     }
 
     private boolean openEntryCategory(String... keywords) {
+        // 分类缓存是旧源集合的（别处停用后从本地页签点入口）：不拿旧分类拉停用源，
+        // 清缓存回首页重拉，分类到齐后再点。返回 true 表示已处理，不再叠加提示。
+        if (!currentAudioSiteKeys().equals(audioSiteKeys)) {
+            clearBrowseCache();
+            mode = Mode.BROWSE;
+            currentCategoryId = "";
+            searchKeyword = "";
+            updateChrome();
+            binding.recycler.setLayoutManager(browseLayoutManager());
+            binding.recycler.setAdapter(playlistAdapter);
+            loadHome();
+            Notify.show("分类加载中，稍后再试");
+            return true;
+        }
         for (String keyword : keywords) {
             for (int i = 0; i < categories.size(); i++) {
                 if (categories.get(i).name != null && categories.get(i).name.contains(keyword)) {
@@ -707,10 +748,16 @@ public class MusicFragment extends BaseFragment {
         return mode == Mode.BROWSE && currentCategoryId.isEmpty();
     }
 
-    /** 恢复缓存/分页追加前剔除来源已被停用的项（新数据逻辑层已过滤，旧页靠这里）。 */
+    /**
+     * 恢复缓存/分页追加前修剪来源已被停用的项与热歌（新数据逻辑层已过滤，旧页靠这里）：
+     * 合并歌手停用来源的徽标/源数重建、主项停用提升启用来源，热歌候选同样修剪。
+     */
     private void pruneDisabledItems() {
-        browseItems.removeIf(item -> !MusicUnified.isItemEnabled(item));
-        homeItems.removeIf(item -> !MusicUnified.isItemEnabled(item));
+        List<MusicUnified.Item> prunedBrowse = MusicUnified.pruneDisabledItems(browseItems);
+        browseItems.clear();
+        browseItems.addAll(prunedBrowse);
+        homeItems = MusicUnified.pruneDisabledItems(homeItems);
+        hotPlayable = MusicUnified.prunePlayableTracks(hotPlayable);
     }
 
     /** 回首页：歌单广场混排 + 热歌榜（分类网格/本地/搜索返回逐级先到这里）。 */
@@ -864,12 +911,11 @@ public class MusicFragment extends BaseFragment {
             @Override
             public void onUpdate(MusicUnified.Home snapshot) {
                 if (binding == null) return;
-                homeItems = snapshot.items == null ? new ArrayList<>() : snapshot.items;
+                homeItems = MusicUnified.pruneDisabledItems(snapshot.items);
                 hotPlayable = new ArrayList<>();
-                if (snapshot.hotTracks != null) {
-                    for (MusicUnified.UnifiedTrack track : snapshot.hotTracks) {
-                        hotPlayable.add(track.toPlayableTrack());
-                    }
+                for (MusicUnified.UnifiedTrack track
+                        : MusicUnified.pruneDisabledTracks(snapshot.hotTracks)) {
+                    hotPlayable.add(track.toPlayableTrack());
                 }
                 homeComplete = snapshot.complete;
                 boolean categoriesChanged = !sameCategoryNames(categories, snapshot.categories);
@@ -1033,10 +1079,11 @@ public class MusicFragment extends BaseFragment {
                         }
                         if (!more) {
                             browseItems.clear();
-                            browseItems.addAll(snapshot.items);
+                            browseItems.addAll(MusicUnified.pruneDisabledItems(snapshot.items));
                         } else if (snapshot.complete) {
                             // 追加只在整页到齐时做一次，避免陆续回调把同一页重复追加。
-                            for (MusicUnified.Item item : snapshot.items) {
+                            for (MusicUnified.Item item
+                                    : MusicUnified.pruneDisabledItems(snapshot.items)) {
                                 boolean exists = false;
                                 for (MusicUnified.Item old : browseItems) {
                                     if (old.siteKey.equals(item.siteKey) && old.id().equals(item.id())) {
@@ -1139,11 +1186,10 @@ public class MusicFragment extends BaseFragment {
             public void onUpdate(MusicUnified.SearchResult snapshot) {
                 if (binding == null || mode != Mode.SEARCH || !keyword.equals(searchKeyword)) return;
                 List<MusicTrack> list = new ArrayList<>();
-                if (snapshot.tracks != null) {
-                    for (MusicUnified.UnifiedTrack track : snapshot.tracks) {
-                        // 多源候选挂在 playable 上，播放解析逐个容灾；行徽标由 adapter 读候选来源。
-                        list.add(track.toPlayableTrack());
-                    }
+                for (MusicUnified.UnifiedTrack track
+                        : MusicUnified.pruneDisabledTracks(snapshot.tracks)) {
+                    // 多源候选挂在 playable 上，播放解析逐个容灾；行徽标由 adapter 读候选来源。
+                    list.add(track.toPlayableTrack());
                 }
                 tracks = list;
                 trackAdapter.setItems(list);
@@ -1289,6 +1335,9 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void refreshPlaylistAdapter() {
+        // 最后一道上屏过滤：网格与热歌区块里停用源项/候选/合并徽标不显示，
+        // 就地修剪 browseItems 使点开歌单的 id 查找与上屏项一致。
+        pruneDisabledItems();
         List<MusicPlaylist> items = new ArrayList<>();
         List<String> labels = new ArrayList<>();
         for (MusicUnified.Item item : browseItems) {

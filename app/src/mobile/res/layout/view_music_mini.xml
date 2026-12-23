@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 底部悬浮播放条（半透明黑玻璃透壁纸 + 白字）：
-     封面 + 歌名/歌手 + 关闭X（暂停左侧）→ 暂停/播放 → 下一首，三键同 48dp white_20 圆圈+白图标。
+     封面 + 歌名/歌手 + 关闭⊗（暂停左侧）→ 暂停/播放 → 下一首：播放/下一首原版无圈白字形，关闭为同尺寸白描边圆圈⊗与之协调。
      外层只留边距透出壁纸，内层圆角，呈悬浮状。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -57,14 +57,14 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 关闭 X 在暂停左侧：与播放/下一首同 48dp 圆圈、同白图标（字形 30dp），停播并收起（MusicPlayer.close） -->
+        <!-- 关闭⊗在暂停左侧：48dp 白描边圆圈（无填充）+ 白 X（字形 22dp），与原版无圈白字形播放键协调，停播并收起（MusicPlayer.close） -->
         <ImageButton
             android:id="@+id/close"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="@drawable/shape_music_mini_close"
             android:contentDescription="关闭播放"
-            android:padding="9dp"
+            android:padding="13dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_action_close"
             app:tint="@color/white" />
@@ -75,16 +75,15 @@
             style="?attr/materialIconButtonStyle"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:backgroundTint="@color/white_20"
+            android:backgroundTint="@android:color/transparent"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             app:icon="@drawable/ic_music_pause"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
             app:cornerRadius="24dp"
-            app:strokeColor="@color/white_30"
-            app:strokeWidth="1dp"
             app:iconSize="30dp"
+            app:strokeWidth="0dp"
             app:iconTint="@color/white" />
 
         <com.google.android.material.button.MaterialButton
@@ -92,16 +91,15 @@
             style="?attr/materialIconButtonStyle"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:backgroundTint="@color/white_20"
+            android:backgroundTint="@android:color/transparent"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             app:icon="@drawable/ic_music_next"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
             app:cornerRadius="24dp"
-            app:strokeColor="@color/white_30"
-            app:strokeWidth="1dp"
             app:iconSize="30dp"
+            app:strokeWidth="0dp"
             app:iconTint="@color/white" />
     </LinearLayout>
 </LinearLayout>

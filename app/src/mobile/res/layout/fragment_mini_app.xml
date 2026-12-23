@@ -2,14 +2,14 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurfaceVariant"
+    android:background="@android:color/transparent"
     android:orientation="vertical">
 
-    <!-- 紫色顶栏：标题 / 历史·收藏·编辑（内容页另有搜索·筛选·更多）+ 白色圆角搜索框 -->
+    <!-- 顶栏透明透主程序壁纸：标题 / 历史·收藏·编辑（内容页另有搜索·筛选·更多）+ 白色圆角搜索框 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="?attr/colorPrimary"
+        android:background="@android:color/transparent"
         android:orientation="vertical"
         android:paddingHorizontal="16dp"
         android:paddingTop="12dp"
@@ -27,9 +27,11 @@
                 android:layout_height="wrap_content"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/mini_back"
-                android:padding="8dp"
+                android:paddingHorizontal="5dp"
+                android:paddingVertical="8dp"
+                android:singleLine="true"
                 android:text="@string/mini_back"
-                android:textColor="?attr/colorOnPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="16sp"
                 android:visibility="gone" />
 
@@ -41,7 +43,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/mini_title"
-                android:textColor="?attr/colorOnPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -53,7 +55,7 @@
                 android:contentDescription="@string/mini_search_rules"
                 android:padding="9dp"
                 android:src="@drawable/ic_action_search"
-                android:tint="?attr/colorOnPrimary" />
+                android:tint="@android:color/white" />
 
             <ImageButton
                 android:id="@+id/action_filter"
@@ -63,16 +65,18 @@
                 android:contentDescription="@string/mini_filter"
                 android:padding="9dp"
                 android:src="@drawable/ic_fab_filter"
-                android:tint="?attr/colorOnPrimary" />
+                android:tint="@android:color/white" />
 
             <TextView
                 android:id="@+id/action_history"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:padding="8dp"
+                android:paddingHorizontal="5dp"
+                android:paddingVertical="8dp"
+                android:singleLine="true"
                 android:text="@string/mini_history_short"
-                android:textColor="?attr/colorOnPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="15sp" />
 
             <TextView
@@ -80,9 +84,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:padding="8dp"
+                android:paddingHorizontal="5dp"
+                android:paddingVertical="8dp"
+                android:singleLine="true"
                 android:text="@string/mini_favorite_short"
-                android:textColor="?attr/colorOnPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="15sp" />
 
             <TextView
@@ -90,9 +96,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:padding="8dp"
+                android:paddingHorizontal="5dp"
+                android:paddingVertical="8dp"
+                android:singleLine="true"
                 android:text="@string/mini_edit"
-                android:textColor="?attr/colorOnPrimary"
+                android:textColor="@android:color/white"
                 android:textSize="15sp" />
 
             <ImageButton
@@ -103,7 +111,7 @@
                 android:contentDescription="@string/mini_more"
                 android:padding="9dp"
                 android:src="@drawable/ic_action_more_vert"
-                android:tint="?attr/colorOnPrimary" />
+                android:tint="@android:color/white" />
         </LinearLayout>
 
         <!-- 规则列表搜索（按标题/作者/分组过滤卡片） -->
@@ -146,6 +154,7 @@
                 android:layout_height="wrap_content"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:padding="10dp"
+                android:singleLine="true"
                 android:text="@string/mini_clear"
                 android:textColor="?attr/colorPrimary"
                 android:textSize="15sp"
@@ -158,15 +167,15 @@
         android:id="@+id/groups_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:clipToPadding="false"
-        android:paddingHorizontal="16dp"
         android:scrollbars="none">
 
         <LinearLayout
             android:id="@+id/groups"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
             android:paddingTop="14dp"
             android:paddingBottom="4dp" />
     </HorizontalScrollView>
@@ -204,7 +213,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="10dp"
+            android:singleLine="true"
             android:text="@string/mini_search"
             android:textColor="?attr/colorPrimary"
             android:textSize="15sp"
@@ -216,8 +227,6 @@
         android:id="@+id/chips_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:clipToPadding="false"
-        android:paddingHorizontal="16dp"
         android:scrollbars="none"
         android:visibility="gone">
 
@@ -225,7 +234,9 @@
             android:id="@+id/chips"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
             android:paddingVertical="8dp" />
     </HorizontalScrollView>
 
@@ -245,7 +256,7 @@
         android:paddingHorizontal="16dp"
         android:paddingTop="8dp"
         android:paddingBottom="2dp"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="#B3FFFFFF"
         android:textSize="14sp" />
 
     <androidx.recyclerview.widget.RecyclerView
@@ -253,7 +264,6 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:clipToPadding="false"
         android:paddingHorizontal="11dp"
         android:paddingBottom="12dp" />
 
@@ -266,6 +276,7 @@
         android:background="@drawable/bg_mini_import"
         android:gravity="center"
         android:paddingVertical="15dp"
+        android:singleLine="true"
         android:text="@string/mini_import_subscribe"
         android:textColor="?attr/colorOnPrimary"
         android:textSize="16sp"
@@ -287,7 +298,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#B3FFFFFF"
             android:textSize="15sp" />
 
         <TextView
@@ -295,9 +308,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="10dp"
+            android:singleLine="true"
             android:text="@string/mini_select_all"
-            android:textColor="?attr/colorPrimary"
+            android:textColor="@android:color/white"
             android:textSize="15sp" />
 
         <TextView
@@ -305,9 +320,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="10dp"
+            android:singleLine="true"
             android:text="@string/mini_export"
-            android:textColor="?attr/colorPrimary"
+            android:textColor="@android:color/white"
             android:textSize="15sp" />
 
         <TextView
@@ -315,7 +332,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="10dp"
+            android:singleLine="true"
             android:text="@string/mini_delete"
             android:textColor="#C62828"
             android:textSize="15sp" />
@@ -325,9 +344,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:padding="10dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="10dp"
+            android:singleLine="true"
             android:text="@string/mini_done"
-            android:textColor="?attr/colorPrimary"
+            android:textColor="@android:color/white"
             android:textSize="15sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -338,9 +359,11 @@
         android:layout_height="wrap_content"
         android:background="?android:attr/selectableItemBackground"
         android:gravity="center"
+        android:ellipsize="end"
+        android:maxLines="1"
         android:padding="12dp"
         android:text="@string/mini_load_more"
-        android:textColor="?attr/colorPrimary"
+        android:textColor="@android:color/white"
         android:textSize="15sp"
         android:textStyle="bold"
         android:visibility="gone" />

@@ -22,10 +22,15 @@ import com.github.catvod.utils.Path;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class WallConfig extends BaseConfig {
 
     private static final String TAG = WallConfig.class.getSimpleName();
+
+    // 壁纸加载代次：手动切内置壁纸时推进，迟到的异步下载结果不得覆盖新选择。
+    private final AtomicInteger loadGeneration = new AtomicInteger(0);
+    private volatile int activeGeneration;
 
     public static WallConfig get() {
         return Loader.INSTANCE;
@@ -40,7 +45,22 @@ public class WallConfig extends BaseConfig {
     }
 
     public static void load(Config config, Callback callback) {
+        // 显式选用某个壁纸地址（设置/远程/管理页）：先把选择切到自定义壁纸，
+        // 否则 load() 完成时的守卫会以为用户已切走内置壁纸而丢弃结果。
+        Setting.putWall(0);
         get().config(config).load(callback);
+    }
+
+    /** 手动切内置壁纸前调用：取消在途的壁纸下载，旧结果不许覆盖新选择。 */
+    public void cancelPendingWallLoad() {
+        loadGeneration.incrementAndGet();
+        cancelPendingLoad();
+    }
+
+    @Override
+    public void load(Callback callback) {
+        activeGeneration = loadGeneration.incrementAndGet();
+        super.load(callback);
     }
 
     public WallConfig init() {
@@ -77,6 +97,7 @@ public class WallConfig extends BaseConfig {
 
     @Override
     protected void load(Config config) throws Throwable {
+        int generation = activeGeneration;
         // 没有壁纸地址时保持当前壁纸（多为内置静态图），不报配置错误。
         if (config == null || TextUtils.isEmpty(config.getUrl())) return;
         File file = FileUtil.getWall(0);
@@ -86,12 +107,17 @@ public class WallConfig extends BaseConfig {
         // 否则 Glide 的 GlideException 会被 BaseConfig 包装成“配置取得失败”弹出。
         boolean snapshot = setSnapshot(file, type);
         // 期间已被更新的切换取消：不落盘旧选择，交给 BaseConfig 静默丢弃。
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        // 三重守卫：中断标志、加载代次、当前选择是否已切到内置壁纸——
+        // 任一命中都说明这次下载的结果已经过期，绝不能把选择打回旧壁纸。
+        if (Thread.currentThread().isInterrupted() || generation != loadGeneration.get() || Setting.getWall() != 0) {
+            SpiderDebug.log("wall", "stale wall load dropped generation=%s current=%s wall=%s", generation, loadGeneration.get(), Setting.getWall());
+            throw new InterruptedException();
+        }
         if (!snapshot && type == 0) {
-            // 静态图本身解不开：回退内置静态图，而不是留一个空白/旧缓存。
-            Setting.putWall(Setting.WALL_DREAM_PURPLE);
-            Setting.putWallType(0);
-            return;
+            // 快照生成失败不等于壁纸不能用：保留用户选的自定义壁纸，
+            // CustomWallView 会直接解码原图显示，实在解不开才垫内置图。
+            // 以前这里直接 putWall(梦幻紫霞)，快照一失败选择就被打回默认。
+            SpiderDebug.log("wall", "snapshot failed, keep custom wall url=%s", config.getUrl());
         }
         // 视频/GIF 即使抽帧失败也照常启用，由 CustomWallView 播放，
         // 播放再失败时它会回退到静态图（见 onPlayerError）。
@@ -160,7 +186,9 @@ public class WallConfig extends BaseConfig {
     }
 
     private Bitmap videoFrame(File file) {
-        try (MediaMetadataRetriever retriever = new MediaMetadataRetriever()) {
+        // minSdk=24：MediaMetadataRetriever.close() 是 API 29+，低版本用 release()。
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
             retriever.setDataSource(file.getAbsolutePath());
             Bitmap frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             if (frame == null) frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST);
@@ -168,6 +196,11 @@ public class WallConfig extends BaseConfig {
         } catch (Exception e) {
             SpiderDebug.log("wall", "video frame failed error=%s", e.toString());
             return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -217,11 +250,17 @@ public class WallConfig extends BaseConfig {
     }
 
     private boolean isVideo(File file) {
-        try (MediaMetadataRetriever retriever = new MediaMetadataRetriever()) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
             retriever.setDataSource(file.getAbsolutePath());
             return "yes".equalsIgnoreCase(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
         } catch (Exception e) {
             return false;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
         }
     }
 

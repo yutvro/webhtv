@@ -217,7 +217,9 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         refreshSourcePill();
         // 配置可能刚导入/切换，或在搜索页改过音源：启用的点播源集合变了就刷新混排首页。
         boolean sitesChanged = !audioSiteKeys.equals(currentAudioSiteKeys());
-        if (sitesChanged && mode != Mode.BROWSE) homeLoaded = false;
+        // 非浏览态（收藏/最近/已下载）源变了也要清首页缓存：五入口封面与分类
+        // 在这些页签上仍可见，只标 homeLoaded=false 会让停用源封面/分类残留。
+        if (sitesChanged && mode != Mode.BROWSE) clearBrowseCache();
         if ((sitesChanged || (!homeLoaded && !loading)) && mode == Mode.BROWSE) {
             categoryBrowsing = false;
             selectedCategory = null;
@@ -272,7 +274,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
             selectedCategory = null;
             loadHome();
         } else {
-            homeLoaded = false;
+            // 同 onResume：非浏览态清首页缓存，停用源的入口封面/分类/热歌不残留。
+            clearBrowseCache();
         }
     }
 
@@ -342,9 +345,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 if (!snapshot.categories.isEmpty() || !snapshot.items.isEmpty()) homeLoaded = true;
                 refreshSourcePill();
                 updateCategories(snapshot.categories);
-                homeItems = new ArrayList<>(snapshot.items);
-                hotTracks = snapshot.hotTracks == null
-                        ? new ArrayList<>() : new ArrayList<>(snapshot.hotTracks);
+                homeItems = MusicUnified.pruneDisabledItems(snapshot.items);
+                hotTracks = MusicUnified.pruneDisabledTracks(snapshot.hotTracks);
                 homeEntryCovers = MusicEntryCovers.fromHome(homeItems, hotEntryCovers());
                 applyEntryCovers();
                 if (mode == Mode.BROWSE && !categoryBrowsing) {
@@ -392,6 +394,8 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     }
 
     private void refreshHot() {
+        // 上屏前修剪：恢复缓存时停用源候选/徽标不进热歌榜。
+        hotTracks = MusicUnified.pruneDisabledTracks(hotTracks);
         hotAdapter.setItems(hotTracks);
         updateChrome();
     }
@@ -409,6 +413,7 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
         // 源集合变过（在其它页停用）时不恢复旧缓存，loadHome 会先清再拉。
         boolean sourcesChanged = !currentAudioSiteKeys().equals(audioSiteKeys);
         if (!sourcesChanged && (!homeItems.isEmpty() || !hotTracks.isEmpty())) {
+            homeItems = MusicUnified.pruneDisabledItems(homeItems);
             browseItems.clear();
             browseItems.addAll(homeItems);
             refreshPlaylistAdapter();
@@ -490,13 +495,13 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
                 if (binding == null || mode != Mode.BROWSE || !isSelected(category)) return;
                 // 陆续到达陆续上屏：本页快照替换本页段，前面页保留，按站+id 去重。
                 // 分页旧页里来源已被停用的项一并下屏，不只过滤新页。
-                List<MusicUnified.Item> merged = new ArrayList<>();
-                for (MusicUnified.Item item : pageBase) {
-                    if (MusicUnified.isItemEnabled(item)) merged.add(item);
-                }
+                // 修剪而非只过滤主项：合并歌手停用来源的徽标/源数一并重建，
+                // 主项停用但其它来源启用时整卡保留并提升启用来源。
+                List<MusicUnified.Item> merged =
+                        new ArrayList<>(MusicUnified.pruneDisabledItems(pageBase));
                 Set<String> seen = new HashSet<>();
                 for (MusicUnified.Item item : merged) seen.add(item.siteKey + "|" + item.id());
-                for (MusicUnified.Item item : snapshot.items) {
+                for (MusicUnified.Item item : MusicUnified.pruneDisabledItems(snapshot.items)) {
                     if (seen.add(item.siteKey + "|" + item.id())) merged.add(item);
                 }
                 browseItems.clear();
@@ -528,6 +533,11 @@ public class MusicFragment extends BaseFragment implements MusicLxSourceSheet.Ho
     }
 
     private void refreshPlaylistAdapter() {
+        // 最后一道上屏过滤：网格里停用源项/合并徽标不显示，
+        // 就地修剪 browseItems 使点开歌单的 id 查找与上屏项一致。
+        List<MusicUnified.Item> pruned = MusicUnified.pruneDisabledItems(browseItems);
+        browseItems.clear();
+        browseItems.addAll(pruned);
         List<MusicPlaylist> items = new ArrayList<>();
         List<String> badges = new ArrayList<>();
         for (MusicUnified.Item item : browseItems) {

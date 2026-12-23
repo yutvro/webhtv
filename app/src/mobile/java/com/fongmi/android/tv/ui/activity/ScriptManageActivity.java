@@ -25,10 +25,7 @@ public class ScriptManageActivity extends BaseActivity {
         return mBinding = ActivityScriptManageBinding.inflate(getLayoutInflater());
     }
 
-    @Override
-    protected boolean customWall() {
-        return false;
-    }
+    // 不覆写 customWall：同主程序首页，BaseActivity 垫 CustomWallView 系统壁纸作背景。
 
     @Override
     protected void initView(Bundle savedInstanceState) {

@@ -161,7 +161,9 @@ public class Setting {
     }
 
     public static void putWall(int wall) {
-        Prefers.put("wall", wall);
+        // 同步落盘：退出会杀进程，apply() 的异步写盘可能还没落盘就被杀，
+        // 重进又回到旧壁纸（梦幻紫霞）。壁纸/主题这类低频设置直接 commit。
+        Prefers.getPrefers().edit().putInt("wall", wall).commit();
     }
 
     public static int getWallType() {
@@ -169,7 +171,7 @@ public class Setting {
     }
 
     public static void putWallType(int type) {
-        Prefers.put("wall_type", type);
+        Prefers.getPrefers().edit().putInt("wall_type", type).commit();
     }
 
     public static int nextDefaultWall() {
@@ -746,7 +748,7 @@ public class Setting {
     }
 
     public static void putThemeColor(int color) {
-        Prefers.put("theme_color", color);
+        Prefers.getPrefers().edit().putInt("theme_color", color).commit();
     }
 
     public static int getWallColor() {
@@ -754,7 +756,7 @@ public class Setting {
     }
 
     public static void putWallColor(int color) {
-        Prefers.put("wall_color", color);
+        Prefers.getPrefers().edit().putInt("wall_color", color).commit();
     }
 
     public static int getDynamicColor() {

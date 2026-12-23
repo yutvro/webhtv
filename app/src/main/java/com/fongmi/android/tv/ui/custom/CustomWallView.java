@@ -56,6 +56,9 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     private final Runnable refreshRunnable = this::refresh;
     private boolean observerAdded;
     private boolean motionEnabled = true;
+    // 上次已显示的壁纸签名（选择+类型+文件时间）：回前台/重挂时比对，
+    // 事件漏收（未注册、已 detach）也能自愈刷新，不会一直停在旧壁纸。
+    private String shownSignature;
 
     public CustomWallView(@NonNull Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
@@ -76,10 +79,12 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
             loadPlaceholder();
             loadedPlaceholder = true;
         }
-        if (!observerAdded) {
-            ((ComponentActivity) getContext()).getLifecycle().addObserver(this);
+        if (!observerAdded && getContext() instanceof ComponentActivity activity) {
+            activity.getLifecycle().addObserver(this);
             observerAdded = true;
         }
+        // 不只靠生命周期 onCreate 注册：挂载即显式注册，保证壁纸切换事件必达。
+        if (!EventBus.getDefault().isRegistered(this)) EventBus.getDefault().register(this);
         removeCallbacks(refreshRunnable);
         if (loadedPlaceholder && isStaticBuiltInWall()) theme();
         else post(refreshRunnable);
@@ -102,6 +107,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         try {
             stop();
             load();
+            shownSignature = signature();
         } catch (Throwable e) {
             // 壁纸是装饰层：加载失败只回退静态图，绝不崩、绝不弹配置错误。
             SpiderDebug.log("startup", "wall load fallback error=%s", e.toString());
@@ -196,8 +202,26 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     private void loadImage() {
         if (!isReady()) return;
         Drawable cache = cache();
+        Drawable original = cache == null ? original() : null;
         if (cache != null) binding.image.setImageDrawable(cache);
+        else if (original != null) binding.image.setImageDrawable(original);
         else loadPlaceholder();
+    }
+
+    /** 自定义静态壁纸原图：快照缓存缺失/生成失败时直接解码原图，不回退默认壁纸。 */
+    private Drawable original() {
+        if (Setting.getWall() != 0) return null;
+        File file = FileUtil.getWall(0);
+        Bitmap bitmap = file.exists() ? decodeWallBitmap(file) : null;
+        return bitmap == null ? null : new BitmapDrawable(getResources(), bitmap);
+    }
+
+    private String signature() {
+        File cache = FileUtil.getWallCache();
+        File wall = FileUtil.getWall(0);
+        return Setting.getWall() + ":" + Setting.getWallType() + ":"
+                + (cache.exists() ? cache.lastModified() : 0) + ":"
+                + (wall.exists() ? wall.lastModified() : 0);
     }
 
     private void loadPlaceholder() {
@@ -205,11 +229,14 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         int wall = Setting.getWall();
         int type = Setting.getWallType();
         Drawable cache = cache();
+        Drawable original = cache == null ? original() : null;
         if (isBuiltInColor(wall, type)) binding.image.setImageDrawable(new ColorDrawable(Setting.getBuiltInWallColor(wall)));
         else if (isBuiltInDesign(wall, type)) loadDesign(wall);
         else if (isGreen(wall, type)) binding.image.setImageResource(R.drawable.wallpaper_1);
         else if (cache != null) binding.image.setImageDrawable(cache);
+        else if (original != null) binding.image.setImageDrawable(original);
         else loadDesign(Setting.WALL_DREAM_PURPLE);
+        shownSignature = signature();
     }
 
     private int getDesignResId(int wall) {
@@ -347,6 +374,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
         if (type == TYPE_RES && Setting.isBuiltInWall(wall)) return Setting.getBuiltInWallColor(wall);
         if (isGreen(wall, type)) return GREEN_WALL_COLOR;
         File file = FileUtil.getWallCache();
+        if (!file.exists() && wall == 0) file = FileUtil.getWall(0);
         return file.exists() ? paletteColor(file) : DEFAULT_WALL_COLOR;
     }
 
@@ -395,6 +423,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
 
     @Override
     public void onResume(@NonNull LifecycleOwner owner) {
+        if (binding != null && !signature().equals(shownSignature)) refresh();
         if (drawable != null) drawable.start();
         if (!hasVideo()) return;
         video.setPlayer(player);
@@ -412,7 +441,7 @@ public class CustomWallView extends FrameLayout implements DefaultLifecycleObser
     @Override
     public void onDestroy(@NonNull LifecycleOwner owner) {
         removeCallbacks(refreshRunnable);
-        EventBus.getDefault().unregister(this);
+        if (EventBus.getDefault().isRegistered(this)) EventBus.getDefault().unregister(this);
         if (drawable != null) drawable.recycle();
         if (video != null) removeView(video);
         if (player != null) player.release();

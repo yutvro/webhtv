@@ -507,7 +507,7 @@
                         android:id="@+id/play"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
-                        android:background="@drawable/shape_music_light_player_play"
+                        android:background="@drawable/shape_music_play_button"
                         android:contentDescription="播放或暂停"
                         android:elevation="6dp"
                         android:focusable="true"

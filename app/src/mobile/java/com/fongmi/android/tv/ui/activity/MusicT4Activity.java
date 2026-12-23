@@ -133,6 +133,48 @@ public class MusicT4Activity extends BaseActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // 本页站点在别处被停用后回来：旧分类/歌单/歌曲下屏，不再展示停用源列表。
+        if (binding != null && site != null && !site.isEmpty()
+                && !MusicT4.isSiteEnabled(site)) {
+            showDisabled();
+        }
+    }
+
+    /** 当前站是否仍启用；停用时清掉本页全部列表并提示，返回 false 阻止继续拉取。 */
+    private boolean siteUsable() {
+        if (site != null && !site.isEmpty() && MusicT4.isSiteEnabled(site)) return true;
+        showDisabled();
+        return false;
+    }
+
+    private void showDisabled() {
+        generation++;
+        loading = false;
+        loadingMore = false;
+        detailMode = false;
+        categories = new ArrayList<>();
+        flags = new ArrayList<>();
+        tracks = new ArrayList<>();
+        vods.clear();
+        if (binding == null) return;
+        binding.categories.removeAllViews();
+        categoryButtons.clear();
+        binding.flags.removeAllViews();
+        flagButtons.clear();
+        binding.detailHeader.setVisibility(View.GONE);
+        binding.flagScroll.setVisibility(View.GONE);
+        binding.categoryScroll.setVisibility(View.VISIBLE);
+        binding.recycler.setLayoutManager(new GridLayoutManager(this, 3));
+        if (playlistAdapter != null) {
+            binding.recycler.setAdapter(playlistAdapter);
+            playlistAdapter.setItems(new ArrayList<>());
+        }
+        setStatus("该音乐源已停用，请在全部源中启用后重试");
+    }
+
+    @Override
     protected void onDestroy() {
         generation++;
         if (miniBar != null) miniBar.release();
@@ -142,6 +184,7 @@ public class MusicT4Activity extends BaseActivity {
     // ---------- 浏览：分类 + 歌单网格 ----------
 
     private void loadHome() {
+        if (!siteUsable()) return;
         int token = ++generation;
         loading = true;
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
@@ -150,6 +193,7 @@ public class MusicT4Activity extends BaseActivity {
                 Result result = SiteApi.homeContent(site);
                 App.post(() -> {
                     if (token != generation || isFinishing()) return;
+                    if (!siteUsable()) return;
                     loading = false;
                     categories = result.getTypes() == null ? new ArrayList<>() : result.getTypes();
                     buildCategories();
@@ -209,6 +253,7 @@ public class MusicT4Activity extends BaseActivity {
     }
 
     private void loadCategory(boolean more) {
+        if (!siteUsable()) return;
         int token = more ? generation : ++generation;
         if (more) loadingMore = true;
         else {
@@ -222,6 +267,7 @@ public class MusicT4Activity extends BaseActivity {
                 Result result = SiteApi.categoryContent(site.getKey(), tid, requestPage, false, new HashMap<>());
                 App.post(() -> {
                     if (token != generation || isFinishing()) return;
+                    if (!siteUsable()) return;
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
@@ -251,6 +297,7 @@ public class MusicT4Activity extends BaseActivity {
     }
 
     private void loadSearch(boolean more) {
+        if (!siteUsable()) return;
         int token = more ? generation : ++generation;
         if (more) loadingMore = true;
         else {
@@ -264,6 +311,7 @@ public class MusicT4Activity extends BaseActivity {
                 Result result = SiteApi.searchContent(site, keyword, false, requestPage);
                 App.post(() -> {
                     if (token != generation || isFinishing()) return;
+                    if (!siteUsable()) return;
                     loading = false;
                     loadingMore = false;
                     pageCount = Math.max(page, result.getPageCount());
@@ -308,6 +356,7 @@ public class MusicT4Activity extends BaseActivity {
     // ---------- 详情：线路 + 歌曲 ----------
 
     private void openDetail(MusicPlaylist item) {
+        if (!siteUsable()) return;
         Vod target = null;
         for (Vod vod : vods) if (vod.getId().equals(item.id)) target = vod;
         if (target == null) return;
@@ -330,6 +379,7 @@ public class MusicT4Activity extends BaseActivity {
                 Result result = SiteApi.detailContent(site.getKey(), id);
                 App.post(() -> {
                     if (token != generation || isFinishing() || !detailMode) return;
+                    if (!siteUsable()) return;
                     detailVod = result.getVod();
                     if (TextUtils.isEmpty(detailVod.getName())) detailVod = fallback;
                     binding.detailTitle.setText(detailVod.getName());
