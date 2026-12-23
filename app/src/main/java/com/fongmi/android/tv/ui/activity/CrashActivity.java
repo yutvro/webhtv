@@ -8,6 +8,7 @@ import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivityCrashBinding;
+import com.fongmi.android.tv.setting.CrashLog;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.github.catvod.utils.Prefers;
 
@@ -32,6 +33,8 @@ public class CrashActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 无论调试开关开没开都落盘，重启后在设置-崩溃日志里可回看/复制。
+        CrashLog.save(this, CustomActivityOnCrash.getAllErrorDetailsFromIntent(this, getIntent()));
         setCrash();
     }
 

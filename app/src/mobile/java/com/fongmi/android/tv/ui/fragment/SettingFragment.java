@@ -24,6 +24,7 @@ import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.impl.LiveListener;
 import com.fongmi.android.tv.impl.SiteListener;
 import com.fongmi.android.tv.setting.Blacklist;
+import com.fongmi.android.tv.setting.CrashLog;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
 import com.fongmi.android.tv.ui.base.BaseFragment;
@@ -31,6 +32,8 @@ import com.fongmi.android.tv.ui.dialog.AboutDialog;
 import com.fongmi.android.tv.ui.dialog.AppearanceDialog;
 import com.fongmi.android.tv.ui.dialog.ChoiceDialog;
 import com.fongmi.android.tv.ui.dialog.ConfigDialog;
+import com.fongmi.android.tv.ui.dialog.CrashLogDialog;
+import com.fongmi.android.tv.ui.dialog.DebugLogDialog;
 import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.LiveDialog;
 import com.fongmi.android.tv.ui.dialog.RestoreDialog;
@@ -110,6 +113,8 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.dohText.setText(getDohList()[getDohIndex()]);
         mBinding.incognitoText.setText(getSwitch(Setting.isIncognito()));
         mBinding.blockAdultText.setText(getSwitch(Setting.isBlockAdult()));
+        mBinding.debugLogText.setText(getSwitch(Setting.isDebugLog()));
+        mBinding.crashLogText.setText(CrashLog.summary(requireContext()));
     }
 
     private void setCacheText() {
@@ -144,6 +149,8 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.incognito.setOnClickListener(this::setIncognito);
         mBinding.blockAdult.setOnClickListener(this::setBlockAdult);
         mBinding.blacklist.setOnClickListener(this::onBlacklist);
+        mBinding.debugLog.setOnClickListener(this::setDebugLog);
+        mBinding.crashLog.setOnClickListener(this::onCrashLog);
         mBinding.vodHistory.setOnClickListener(this::onVodHistory);
         mBinding.liveHistory.setOnClickListener(this::onLiveHistory);
         mBinding.wallDefault.setOnClickListener(this::setWallDefault);
@@ -314,6 +321,19 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.blockAdultText.setText(getSwitch(Setting.isBlockAdult()));
     }
 
+    private void setDebugLog(View view) {
+        Setting.putDebugLog(!Setting.isDebugLog());
+        mBinding.debugLogText.setText(getSwitch(Setting.isDebugLog()));
+        if (Setting.isDebugLog()) DebugLogDialog.show(this);
+        else Notify.show("Debug 已关闭");
+    }
+
+    private void onCrashLog(View view) {
+        CrashLogDialog.show(requireActivity(), () -> {
+            if (mBinding != null) mBinding.crashLogText.setText(CrashLog.summary(requireContext()));
+        });
+    }
+
     private void onBlacklist(View view) {
         showBlacklist();
     }
@@ -428,6 +448,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         if (hidden || mBinding == null || getView() == null) return;
         setCacheText();
         setBlacklistText();
+        setOtherText();
     }
 
     @Override

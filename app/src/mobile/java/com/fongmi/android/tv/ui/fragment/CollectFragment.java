@@ -389,7 +389,7 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
 
     @Override
     public void onHiddenChanged(boolean hidden) {
-        if (hidden) requireActivity().removeMenuProvider(this);
+        if (hidden) { if (getActivity() != null) getActivity().removeMenuProvider(this); }
         else initMenu();
     }
 
@@ -398,6 +398,6 @@ public class CollectFragment extends BaseFragment implements MenuProvider, Colle
         super.onDestroyView();
         mViewModel.stopSearch();
         SiteHealthStore.flush();
-        requireActivity().removeMenuProvider(this);
+        if (getActivity() != null) getActivity().removeMenuProvider(this);
     }
 }

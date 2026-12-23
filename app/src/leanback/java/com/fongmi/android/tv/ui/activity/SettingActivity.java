@@ -24,11 +24,14 @@ import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.impl.LiveListener;
 import com.fongmi.android.tv.impl.SiteListener;
 import com.fongmi.android.tv.setting.Blacklist;
+import com.fongmi.android.tv.setting.CrashLog;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.dialog.AboutDialog;
 import com.fongmi.android.tv.ui.dialog.ConfigDialog;
+import com.fongmi.android.tv.ui.dialog.CrashLogDialog;
+import com.fongmi.android.tv.ui.dialog.DebugLogDialog;
 import com.fongmi.android.tv.ui.dialog.DohDialog;
 import com.fongmi.android.tv.ui.dialog.HistoryDialog;
 import com.fongmi.android.tv.ui.dialog.LiveDialog;
@@ -100,6 +103,8 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.incognitoText.setText(getSwitch(Setting.isIncognito()));
         setBlacklistText();
         mBinding.blockAdultText.setText(getSwitch(Setting.isBlockAdult()));
+        mBinding.debugLogText.setText(getSwitch(Setting.isDebugLog()));
+        mBinding.crashLogText.setText(CrashLog.summary(this));
         mBinding.languageText.setText((language = ResUtil.getStringArray(R.array.select_language))[Setting.getLanguageIndex()]);
         mBinding.sizeText.setText((size = ResUtil.getStringArray(R.array.select_size))[PlayerSetting.getSize()]);
     }
@@ -137,6 +142,8 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.incognito.setOnClickListener(this::setIncognito);
         mBinding.blacklist.setOnClickListener(this::onBlacklist);
         mBinding.blockAdult.setOnClickListener(this::setBlockAdult);
+        mBinding.debugLog.setOnClickListener(this::setDebugLog);
+        mBinding.crashLog.setOnClickListener(this::onCrashLog);
         mBinding.vodHistory.setOnClickListener(this::onVodHistory);
         mBinding.liveHistory.setOnClickListener(this::onLiveHistory);
         mBinding.wallDefault.setOnClickListener(this::setWallDefault);
@@ -303,6 +310,17 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
 
     private void onBlacklist(View view) {
         BlacklistDialog.showManage(this, this::setBlacklistText);
+    }
+
+    private void setDebugLog(View view) {
+        Setting.putDebugLog(!Setting.isDebugLog());
+        mBinding.debugLogText.setText(getSwitch(Setting.isDebugLog()));
+        if (Setting.isDebugLog()) DebugLogDialog.show(this);
+        else Notify.show("Debug 已关闭");
+    }
+
+    private void onCrashLog(View view) {
+        CrashLogDialog.show(this, () -> mBinding.crashLogText.setText(CrashLog.summary(this)));
     }
 
     private void setBlockAdult(View view) {

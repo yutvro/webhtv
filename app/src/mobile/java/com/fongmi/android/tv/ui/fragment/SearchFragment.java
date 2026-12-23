@@ -321,13 +321,13 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
 
     @Override
     public void onHiddenChanged(boolean hidden) {
-        if (hidden) requireActivity().removeMenuProvider(this);
+        if (hidden) { if (getActivity() != null) getActivity().removeMenuProvider(this); }
         else initMenu();
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
-        requireActivity().removeMenuProvider(this);
+        if (getActivity() != null) getActivity().removeMenuProvider(this);
     }
 }
