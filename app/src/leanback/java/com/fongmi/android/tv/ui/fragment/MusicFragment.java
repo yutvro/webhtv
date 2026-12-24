@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.fragment;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -14,11 +15,14 @@ import android.view.inputmethod.EditorInfo;
 import android.view.Gravity;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -47,11 +51,13 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.activity.MusicPlayerActivity;
 import com.fongmi.android.tv.ui.custom.CustomNestedScrollView;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
+import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -61,7 +67,7 @@ import java.util.List;
  * MusicEntryCovers 按歌单/榜单/热歌/歌手/已下载映射，无封面时玻璃占位底+音符），
  * 歌单广场标题行带收藏·最近，歌单网格白卡 6 列，下接热歌榜全宽列表，底部深色播放条。
  * 数据走 main 的 MusicUnified.loadHome（items/categories/hotTracks 混排 + 来源徽标），
- * 点入口分类/歌单/热歌直达播放页；全部源药丸打开源管理（点播音乐源启停多选 + 洛雪状态）。
+ * 点入口分类/歌单/热歌直达播放页；全部源药丸打开源管理（点播音乐源启停多选 + 洛雪导入/启停/删除）。
  * 收藏/最近/已下载保留（已下载点播本地文件、长按多选批量删除），搜索保留统一搜索。
  * 遥控焦点图见 handleFocusKey：行链自上而下、蓝圈焦点环、无死键，返回逐级回首页再退出。
  */
@@ -142,6 +148,35 @@ public class MusicFragment extends BaseFragment {
     private int lastGridPosition = RecyclerView.NO_POSITION;
     private Mode lastGridMode;
     private ViewTreeObserver.OnGlobalFocusChangeListener focusTracker;
+
+    // TV 本地 .js 导入：走内置文件选择器（FileChooser 在 leanback 落 FileActivity），
+    // 选中后异步导入；成功后刷新计数并回首页重拉混排（源集合变化 onResume 也会兜底）。
+    private final ActivityResultLauncher<Intent> lxFileLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != Activity.RESULT_OK
+                        || result.getData() == null || result.getData().getData() == null) return;
+                String path = FileChooser.getPathFromUri(result.getData().getData());
+                if (TextUtils.isEmpty(path)) {
+                    Notify.show("无法读取所选文件");
+                    return;
+                }
+                MusicSourceManager.importFromFileAsync(new File(path), new MusicSourceManager.ImportCallback() {
+                    @Override
+                    public void onImported(MusicSource source) {
+                        Notify.show("洛雪音源已导入：" + source.displayName() + "，已并入全部源");
+                        refreshSource();
+                        if (binding != null && resumed) {
+                            reloadAfterSourceChange();
+                            restoreFocus(binding.source);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        Notify.show("导入失败：" + message);
+                    }
+                });
+            });
 
     public static MusicFragment newInstance() {
         return new MusicFragment();
@@ -228,7 +263,7 @@ public class MusicFragment extends BaseFragment {
         wireRowLeftRight(entryRowViews());
         wireRowLeftRight(searchRowViews());
         wireRowLeftRight(sectionRowViews());
-        // 「全部源 · N」药丸可聚焦，OK 打开源管理对话框（启停多选 + 洛雪状态）。
+        // 「全部源 · N」药丸可聚焦，OK 打开源管理对话框（启停多选 + 洛雪导入/管理）。
         binding.source.setOnClickListener(view -> showSourceDialog());
         binding.entryDaily.setOnClickListener(view -> openDaily());
         binding.entryPlaylists.setOnClickListener(view -> openEntryCategory("歌单"));
@@ -411,8 +446,9 @@ public class MusicFragment extends BaseFragment {
 
     /**
      * 源管理对话框：全部点播音乐源启用/停用多选（点行切换，立即生效），
-     * 洛雪只显示状态（已启用/未导入，TV 无导入入口，导入在手机端）。
-     * 有改动时关框后回首页重新拉取混排与热歌榜；焦点回全部源药丸。
+     * 洛雪音源在电视端直接导入/管理（已导入源启停、长按删除，推荐源一键导入、
+     * 自定义链接、本地 .js 文件），不再要求去手机端导入——手机导入的源电视用不了，
+     * 两端数据不互通。有改动时关框后回首页重新拉取混排与热歌榜；焦点回全部源药丸。
      */
     private void showSourceDialog() {
         invalidatePlayIntent();
@@ -423,42 +459,19 @@ public class MusicFragment extends BaseFragment {
         int pad = (int) (20 * density);
         container.setPadding(pad, (int) (8 * density), pad, (int) (8 * density));
         boolean[] changed = {false};
-        List<Site> sites = MusicT4.allMusicSites();
-        if (sites.isEmpty()) {
-            container.addView(sourceRowText(context, "暂无点播音乐源，请先导入订阅配置", false));
-        }
-        for (Site site : sites) {
-            container.addView(siteToggleRow(context, site, density, changed));
-        }
-        // 洛雪状态行：不可启停（导入/管理在手机端），可聚焦以便遥控落点阅读。
-        // 显示启用个数：网易/QQ/酷我/酷狗歌单来自已启用洛雪源，与全部源计数对得上。
-        int lxEnabledCount = MusicSourceManager.enabledSources().size();
-        LinearLayout lxRow = new LinearLayout(context);
-        lxRow.setOrientation(LinearLayout.HORIZONTAL);
-        lxRow.setGravity(Gravity.CENTER_VERTICAL);
-        lxRow.setFocusable(true);
-        lxRow.setClickable(true);
-        lxRow.setForeground(androidx.core.content.ContextCompat.getDrawable(
-                context, R.drawable.selector_music_light_focus_row));
-        lxRow.setBackgroundResource(R.drawable.shape_music_light_row);
-        LinearLayout.LayoutParams lxParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lxParams.topMargin = (int) (10 * density);
-        lxRow.setLayoutParams(lxParams);
-        lxRow.setPadding((int) (16 * density), (int) (14 * density),
-                (int) (16 * density), (int) (14 * density));
-        TextView lxName = sourceRowText(context, "洛雪音源", true);
-        lxName.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        lxRow.addView(lxName);
-        lxRow.addView(sourceRowText(context,
-                (lxEnabledCount > 0 ? "已启用 " + lxEnabledCount + " 个" : "未启用")
-                        + " · 导入在手机端", false));
-        lxRow.setOnClickListener(view -> Notify.show("洛雪音源导入在手机端，电视只显示状态"));
-        container.addView(lxRow);
+        boolean[] importing = {false};
+        android.app.Dialog[] dialogHolder = {null};
+        // 导入/删除后原地重建列表（不关框），焦点按 container 的 tag 落回对应行，
+        // 不跳回顶部。rebuild 自引用经数组持有，lambda 内不重声明外层局部变量。
+        Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            fillSourceContainer(container, density, changed, importing, rebuild[0], dialogHolder);
+            container.post(() -> focusSourceDialog(container));
+        };
+        fillSourceContainer(container, density, changed, importing, rebuild[0], dialogHolder);
 
         // 与手机全部源面板同类：NestedScrollView 承载全量源行，焦点上下移动时
-        // 滚动跟随双向到头；容器本身不抢遥控焦点（焦点只落在源行/洛雪行/完成钮），
+        // 滚动跟随双向到头；容器本身不抢遥控焦点（焦点只落在源行/导入行/完成钮），
         // 免得滚到下面后上键落到容器上像滑不回去。不设 maxHeight：
         // AlertDialog 已给自定义区限高，CustomNestedScrollView 的限高会覆盖更小的
         // 传入规格、把标题/完成钮挤出对话框。
@@ -471,29 +484,313 @@ public class MusicFragment extends BaseFragment {
                 .setView(scroll)
                 .setPositiveButton("完成", null)
                 .create();
+        dialogHolder[0] = dialog;
         dialog.setOnDismissListener(d -> {
             if (binding == null) return;
             refreshSource();
-            if (changed[0]) {
-                // 启停改了混排构成：回首页清分类与旧网格，重新拉全部源。
-                mode = Mode.BROWSE;
-                currentCategoryId = "";
-                searchKeyword = "";
-                // 分类也清：否则无可用源报错时旧分类入口还能拉已停用源。
-                clearBrowseCache();
-                updateChrome();
-                binding.recycler.setLayoutManager(browseLayoutManager());
-                binding.recycler.setAdapter(playlistAdapter);
-                refreshPlaylistAdapter();
-                loadHome();
-            }
+            if (changed[0]) reloadAfterSourceChange();
             restoreFocus(binding.source);
         });
         dialog.show();
-        // 遥控初始落点：第一行（无源时落洛雪行），方向键由对话框框架移焦。
-        container.post(() -> {
-            if (container.getChildCount() > 0) container.getChildAt(0).requestFocus();
+        // 遥控初始落点：第一行可聚焦行，方向键由对话框框架移焦。
+        container.post(() -> focusSourceDialog(container));
+    }
+
+    /** 源集合改动后回首页清旧混排重新拉取（关源管理框 / 本地文件导入成功共用）。 */
+    private void reloadAfterSourceChange() {
+        if (binding == null) return;
+        mode = Mode.BROWSE;
+        currentCategoryId = "";
+        searchKeyword = "";
+        // 分类也清：否则无可用源报错时旧分类入口还能拉已停用源。
+        clearBrowseCache();
+        updateChrome();
+        binding.recycler.setLayoutManager(browseLayoutManager());
+        binding.recycler.setAdapter(playlistAdapter);
+        refreshPlaylistAdapter();
+        loadHome();
+    }
+
+    /** 焦点落点：container tag 指定的行优先，其次首个洛雪源行，再次首个可聚焦行。 */
+    private void focusSourceDialog(LinearLayout container) {
+        Object tag = container.getTag();
+        View fallback = null;
+        View lxFirst = null;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (!child.isFocusable()) continue;
+            if (fallback == null) fallback = child;
+            if ("lx-first".equals(child.getTag()) && lxFirst == null) lxFirst = child;
+            if (tag != null && tag.equals(child.getTag())) {
+                child.requestFocus();
+                return;
+            }
+        }
+        if (lxFirst != null) lxFirst.requestFocus();
+        else if (fallback != null) fallback.requestFocus();
+    }
+
+    /** 源管理框内容：点播源启停行 + 洛雪已导入行 + 导入入口行（推荐/链接/本地文件）。 */
+    private void fillSourceContainer(LinearLayout container, float density, boolean[] changed,
+                                     boolean[] importing, Runnable rebuild,
+                                     android.app.Dialog[] dialogHolder) {
+        Context context = container.getContext();
+        container.removeAllViews();
+        List<Site> sites = MusicT4.allMusicSites();
+        if (sites.isEmpty()) {
+            container.addView(sourceRowText(context, "暂无点播音乐源，请先导入订阅配置", false));
+        }
+        for (Site site : sites) {
+            container.addView(siteToggleRow(context, site, density, changed));
+        }
+
+        List<MusicSource> sources = MusicSourceManager.getSources();
+        int lxEnabledCount = MusicSourceManager.enabledSources().size();
+        TextView lxTitle = sourceRowText(context, "洛雪音源（已导入 " + sources.size()
+                + " 个 · 启用 " + lxEnabledCount + "）", true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleParams.topMargin = (int) (18 * density);
+        lxTitle.setLayoutParams(titleParams);
+        container.addView(lxTitle);
+        if (sources.isEmpty()) {
+            container.addView(sourceRowText(context,
+                    "还没有导入洛雪音源，点下方推荐源一键导入，或用链接 / 本地文件导入，导入后网易·QQ·酷我·酷狗·咪咕一起搜索",
+                    false));
+        }
+        for (int i = 0; i < sources.size(); i++) {
+            View row = lxSourceRow(context, sources.get(i), density, changed, rebuild, container);
+            if (i == 0) row.setTag("lx-first");
+            container.addView(row);
+        }
+
+        // 推荐源一键导入：遥控点一下即导，不用在电视上敲长链接。
+        // 链接失效时可用下方自定义链接换新源（与发给用户的三条一致）。
+        container.addView(lxImportRow(context, density, "＋ 一键导入：1010 音源（手机版）",
+                "gcore.jsdelivr.net · 五平台", importing[0],
+                view -> {
+                    container.setTag("lx-rec-1010");
+                    importLxFromUrl("https://gcore.jsdelivr.net/gh/Lingeng27/lx-music-1010-source@main/1010-mobile.js",
+                            changed, importing, rebuild);
+                }, "lx-rec-1010"));
+        container.addView(lxImportRow(context, density, "＋ 一键导入：聚合源",
+                "gcore.jsdelivr.net · 四源合一五平台", importing[0],
+                view -> {
+                    container.setTag("lx-rec-juhe");
+                    importLxFromUrl("https://gcore.jsdelivr.net/gh/liuyunss/LX-source@master/juhe.js",
+                            changed, importing, rebuild);
+                }, "lx-rec-juhe"));
+        container.addView(lxImportRow(context, density, "＋ 一键导入：Fish 源",
+                "gcore.jsdelivr.net · 五平台", importing[0],
+                view -> {
+                    container.setTag("lx-rec-fish");
+                    importLxFromUrl("https://gcore.jsdelivr.net/gh/liuyunss/LX-source@master/fish-music.js",
+                            changed, importing, rebuild);
+                }, "lx-rec-fish"));
+        container.addView(lxImportRow(context, density, "＋ 导入洛雪源（自定义链接）",
+                "粘贴 https://…js 链接导入", importing[0],
+                view -> showLxUrlDialog(container, changed, importing, rebuild), "lx-custom"));
+        container.addView(lxImportRow(context, density, "＋ 导入洛雪源（本地 .js 文件）",
+                "从电视存储 / U 盘选 .js 文件", false,
+                view -> {
+                    // 先关源管理框再开文件选择器，回来焦点与刷新走导入回调 / onResume。
+                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                    FileChooser.from(lxFileLauncher).show();
+                }, "lx-file"));
+    }
+
+    /** 已导入洛雪源一行：勾选框 + 名/状态 + 已启用/停用，点行切换启停，长按 OK 删除。 */
+    private View lxSourceRow(Context context, MusicSource source, float density,
+                             boolean[] changed, Runnable rebuild, LinearLayout container) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setLongClickable(true);
+        row.setForeground(androidx.core.content.ContextCompat.getDrawable(
+                context, R.drawable.selector_music_light_focus_row));
+        row.setBackgroundResource(R.drawable.shape_music_light_row);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = (int) (10 * density);
+        row.setLayoutParams(params);
+        row.setPadding((int) (16 * density), (int) (12 * density),
+                (int) (16 * density), (int) (12 * density));
+
+        CheckBox check = new CheckBox(context);
+        check.setFocusable(false);
+        check.setClickable(false);
+        check.setChecked(source.isEnabled());
+        check.setButtonTintList(ColorStateList.valueOf(
+                themeColor(androidx.appcompat.R.attr.colorPrimary)));
+        row.addView(check);
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.setMarginStart((int) (10 * density));
+        texts.setLayoutParams(textParams);
+        texts.addView(sourceRowText(context, source.displayName(), true));
+        StringBuilder sub = new StringBuilder(source.isEnabled() ? "已启用 · 参与搜索容灾" : "已停用");
+        if (!TextUtils.isEmpty(source.version)) sub.append(" · v").append(source.version);
+        if (!TextUtils.isEmpty(source.author)) sub.append(" · ").append(source.author);
+        sub.append(" · 长按删除");
+        TextView subView = sourceRowText(context, sub.toString(), false);
+        subView.setTextSize(13);
+        texts.addView(subView);
+        row.addView(texts);
+
+        TextView state = sourceRowText(context, source.isEnabled() ? "已启用" : "停用", true);
+        state.setTextColor(themeColor(source.isEnabled()
+                ? androidx.appcompat.R.attr.colorPrimary
+                : com.google.android.material.R.attr.colorOnSurfaceVariant));
+        row.addView(state);
+
+        row.setOnClickListener(view -> {
+            boolean enabled = !source.isEnabled();
+            MusicSourceManager.setEnabled(source.id, enabled);
+            source.enabled = enabled;
+            check.setChecked(enabled);
+            state.setText(enabled ? "已启用" : "停用");
+            state.setTextColor(themeColor(enabled
+                    ? androidx.appcompat.R.attr.colorPrimary
+                    : com.google.android.material.R.attr.colorOnSurfaceVariant));
+            changed[0] = true;
+            refreshSource();
         });
+        row.setOnLongClickListener(view -> {
+            new MaterialAlertDialogBuilder(context)
+                    .setTitle("删除音源")
+                    .setMessage("删除「" + source.displayName() + "」？删除后不再参与搜索，可重新导入。")
+                    .setPositiveButton("删除", (dialog, which) -> {
+                        MusicSourceManager.delete(source);
+                        Notify.show("已删除音源：" + source.displayName());
+                        changed[0] = true;
+                        refreshSource();
+                        container.setTag("lx-first");
+                        rebuild.run();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return true;
+        });
+        return row;
+    }
+
+    /** 洛雪导入入口行：标题/说明 + 导入（导入中…），整行可聚焦点击。 */
+    private View lxImportRow(Context context, float density, String title, String sub,
+                             boolean importing, View.OnClickListener click, String tag) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setTag(tag);
+        row.setForeground(androidx.core.content.ContextCompat.getDrawable(
+                context, R.drawable.selector_music_light_focus_row));
+        row.setBackgroundResource(R.drawable.shape_music_light_row);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = (int) (10 * density);
+        row.setLayoutParams(params);
+        row.setPadding((int) (16 * density), (int) (12 * density),
+                (int) (16 * density), (int) (12 * density));
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        texts.addView(sourceRowText(context, title, true));
+        TextView subView = sourceRowText(context, sub, false);
+        subView.setTextSize(13);
+        texts.addView(subView);
+        row.addView(texts);
+
+        TextView state = sourceRowText(context, importing ? "导入中…" : "导入", true);
+        state.setTextColor(themeColor(androidx.appcompat.R.attr.colorPrimary));
+        row.addView(state);
+        row.setOnClickListener(click);
+        return row;
+    }
+
+    /** 链接导入洛雪源（推荐源 / 自定义链接共用）：防重复点，成功后原地重建列表。 */
+    private void importLxFromUrl(String url, boolean[] changed, boolean[] importing, Runnable rebuild) {
+        if (importing[0]) {
+            Notify.show("正在导入洛雪音源，请稍候");
+            return;
+        }
+        importing[0] = true;
+        rebuild.run();
+        MusicSourceManager.importFromUrlAsync(url, new MusicSourceManager.ImportCallback() {
+            @Override
+            public void onImported(MusicSource source) {
+                importing[0] = false;
+                changed[0] = true;
+                refreshSource();
+                Notify.show("洛雪音源已导入：" + source.displayName() + "，已并入全部源");
+                rebuild.run();
+            }
+
+            @Override
+            public void onError(String message) {
+                importing[0] = false;
+                Notify.show("导入失败：" + message);
+                rebuild.run();
+            }
+        });
+    }
+
+    /** 自定义链接导入框：输入框 + 导入/取消，空链接不关框，软键盘自动弹出。 */
+    private void showLxUrlDialog(LinearLayout container, boolean[] changed,
+                                 boolean[] importing, Runnable rebuild) {
+        Context context = container.getContext();
+        float density = getResources().getDisplayMetrics().density;
+        EditText input = new EditText(context);
+        input.setHint("粘贴洛雪音源链接（https://…js）");
+        input.setSingleLine(true);
+        input.setTextSize(16);
+        input.setTextColor(themeColor(com.google.android.material.R.attr.colorOnSurface));
+        input.setHintTextColor(themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        int pad = (int) (20 * density);
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, (int) (8 * density), pad, 0);
+        box.addView(input);
+        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(context)
+                .setTitle("导入洛雪音源")
+                .setMessage("粘贴音源链接，导入后并入全部源一起搜索")
+                .setView(box)
+                .setPositiveButton("导入", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String url = input.getText().toString().trim();
+                if (TextUtils.isEmpty(url)) {
+                    Notify.show("请先粘贴洛雪音源链接");
+                    input.requestFocus();
+                    return;
+                }
+                dialog.dismiss();
+                container.setTag("lx-custom");
+                importLxFromUrl(url, changed, importing, rebuild);
+            });
+            input.requestFocus();
+            InputMethodManager imm = (InputMethodManager) context
+                    .getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        });
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                android.widget.Button positive = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE);
+                if (positive != null) positive.performClick();
+                return true;
+            }
+            return false;
+        });
+        dialog.show();
     }
 
     /** 源管理一行：勾选框 + 站名/类型 + 已启用/停用，整行可聚焦点击切换。 */
