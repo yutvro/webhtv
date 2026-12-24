@@ -47,41 +47,38 @@ import java.util.Locale;
  */
 public final class MusicSheets {
 
-    // 面板/卡片/文字全部随主程序主题取色（Material 主题属性），不写死浅色。
+    // 播放页专用浅色流光配色（TV 端仅播放页调用本类）：奶白面板/暖卡片/深墨字/灰字/蓝强调，
+    // 不随 TV 深色主题变色；手机端同名类与共用主题不受影响。
     static int bg(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorSurfaceContainerHigh);
+        return 0xFFFFFBF6;
     }
 
     static int card(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorSurfaceContainer);
+        return 0xFFF6EBDF;
     }
 
     static int text(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorOnSurface);
+        return 0xFF14161A;
     }
 
     static int sub(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant);
+        return 0xFF686C78;
     }
 
     static int accent(android.content.Context context) {
-        return themeColor(context, androidx.appcompat.R.attr.colorPrimary);
+        return 0xFF0A84FF;
     }
 
     static int accentBg(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorPrimaryContainer);
+        return 0xFFDCEEFF;
     }
 
     static int onAccent(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorOnPrimary);
+        return 0xFFFFFFFF;
     }
 
     static int outline(android.content.Context context) {
-        return themeColor(context, com.google.android.material.R.attr.colorOutlineVariant);
-    }
-
-    static int themeColor(android.content.Context context, int attr) {
-        return com.google.android.material.color.MaterialColors.getColor(context, attr, 0xFF888888);
+        return 0xFFE7D5C8;
     }
 
     private MusicSheets() {
@@ -316,11 +313,10 @@ public final class MusicSheets {
     }
 
     /** TV：让程序化创建的项/按钮可聚焦，焦点框作 foreground 叠加，不改原背景。 */
-    /** 面板滑杆随主题：primary 进度/滑块，surfaceVariant 轨道。 */
+    /** 面板滑杆：蓝进度/滑块，暖灰轨道（浅色版固定色）。 */
     static void tintSeekBar(SeekBar bar) {
         bar.setProgressTintList(ColorStateList.valueOf(accent(bar.getContext())));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(
-                themeColor(bar.getContext(), com.google.android.material.R.attr.colorSurfaceVariant)));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFFE8DCD2));
         bar.setThumbTintList(ColorStateList.valueOf(accent(bar.getContext())));
     }
 
@@ -641,7 +637,7 @@ public final class MusicSheets {
                 bar.setMax(1000);
                 bar.setProgressTintList(ColorStateList.valueOf(accent(activity)));
                 bar.setProgressBackgroundTintList(ColorStateList.valueOf(
-                        themeColor(activity, com.google.android.material.R.attr.colorSurfaceVariant)));
+                        0xFFE8DCD2));
                 bar.setProgress((int) Math.min(1000, timerRemainMs() * 1000 / timerTotalMs));
                 LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 6));
                 barParams.topMargin = dp(activity, 10);
@@ -695,7 +691,7 @@ public final class MusicSheets {
             if (i < labels.length - 1) root.addView(divider(activity));
         }
 
-        TextView cancel = text(activity, "× 取消定时", themeColor(activity, androidx.appcompat.R.attr.colorError), 16, true);
+        TextView cancel = text(activity, "× 取消定时", 0xFFC62828, 16, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0, dp(activity, 18), 0, dp(activity, 6));
         makeFocusable(cancel);
@@ -1087,6 +1083,10 @@ public final class MusicSheets {
         name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row.addView(name);
         Switch toggle = new Switch(activity);
+        toggle.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        toggle.setTrackTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{accent(activity), 0xFFC9C2BA}));
         makeFocusable(toggle);
         toggle.setChecked(checked);
         toggle.setOnCheckedChangeListener((button, isChecked) -> callback.run(isChecked));

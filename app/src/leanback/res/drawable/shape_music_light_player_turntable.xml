@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 唱机底座：主题 surfaceContainerHigh -->
+<!-- 唱机台面：奶白底，黑盘在其上。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:radius="24dp" />
-    <solid android:color="?attr/colorSurfaceContainerHigh" />
-    <stroke android:width="1dp" android:color="?attr/colorOutlineVariant" />
+    <solid android:color="#FFF6EC" />
+    <stroke android:width="1dp" android:color="#E3CDBD" />
 </shape>

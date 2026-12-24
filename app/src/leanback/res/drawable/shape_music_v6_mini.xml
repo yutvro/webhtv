@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v6 底部播放条白底圆角条 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="20dp" />
+    <solid android:color="#F5FFFFFF" />
+    <stroke android:width="1dp" android:color="#261A1D26" />
+</shape>

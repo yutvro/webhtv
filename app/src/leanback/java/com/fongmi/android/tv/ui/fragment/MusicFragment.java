@@ -62,14 +62,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 音乐首页（效果图 music-ui-final 的 TV 适配）：主紫顶栏（♪音乐 + 全部源·N 可聚焦药丸
- * + 白色搜索胶囊），浅紫底五入口白卡（每日推荐/歌单/排行榜/歌手/已下载，图为真实封面非图标，
- * MusicEntryCovers 按歌单/榜单/热歌/歌手/已下载映射，无封面时玻璃占位底+音符），
- * 歌单广场标题行带收藏·最近，歌单网格白卡 6 列，下接热歌榜全宽列表，底部深色播放条。
+ * 音乐首页（效果图 tv-music-v6-glass 的 TV 适配）：顶栏一行（♪音乐 + 白色搜索胶囊
+ * + 搜索按钮 + 全部源·N 可聚焦药丸），左列五入口竖排白行（每日推荐/歌单/排行榜/歌手/已下载，
+ * 图为真实封面非图标，MusicEntryCovers 按歌单/榜单/热歌/歌手/已下载映射，
+ * 无封面时玻璃占位底+音符）+ 底部收藏·最近深条；右列歌单广场标题/说明 + 分类药丸，
+ * 歌单网格 3 列大卡，下接热歌榜全宽列表，底部白色播放条。
  * 数据走 main 的 MusicUnified.loadHome（items/categories/hotTracks 混排 + 来源徽标），
  * 点入口分类/歌单/热歌直达播放页；全部源药丸打开源管理（点播音乐源启停多选 + 洛雪导入/启停/删除）。
  * 收藏/最近/已下载保留（已下载点播本地文件、长按多选批量删除），搜索保留统一搜索。
- * 遥控焦点图见 handleFocusKey：行链自上而下、蓝圈焦点环、无死键，返回逐级回首页再退出。
+ * 遥控焦点图见 handleFocusKey：顶栏→左列→右网格、蓝圈焦点环、无死键，返回逐级回首页再退出。
  */
 public class MusicFragment extends BaseFragment {
 
@@ -122,6 +123,11 @@ public class MusicFragment extends BaseFragment {
     private Runnable loadingMoreTimeout;
     private boolean resumed;
     private static final long LOADING_MORE_TIMEOUT_MS = 30_000L;
+    // v6 浅色玻璃配色（代码设色处写死，不走主题 colorOnSurface，免浅底白字）：
+    // 深墨为白行/白药丸常态字，入口选中蓝，分类药丸选中深藏青底。
+    private static final int COLOR_INK = 0xFF14161A;
+    private static final int COLOR_ENTRY_ACTIVE = 0xFF0A84FF;
+    private static final int COLOR_CHIP_SELECTED = 0xFF1E2233;
     private boolean homeLoaded;
     /** 上次拉首页时的已启用源集合串（点播 key + 洛雪 id），变化则清旧缓存重拉。 */
     private String audioSiteKeys = "";
@@ -260,9 +266,10 @@ public class MusicFragment extends BaseFragment {
 
     @Override
     protected void initEvent() {
-        wireRowLeftRight(entryRowViews());
-        wireRowLeftRight(searchRowViews());
-        wireRowLeftRight(sectionRowViews());
+        // 顶栏行左右链保持；左列五入口竖排 + 收藏·最近深条走 wireLeftColumnFocus
+        // （右键进右网格，不能再 wireRowLeftRight 把右键锁到下一入口/自锁）。
+        wireRowLeftRight(topRowViews());
+        wireLeftColumnFocus();
         // 「全部源 · N」药丸可聚焦，OK 打开源管理对话框（启停多选 + 洛雪导入/管理）。
         binding.source.setOnClickListener(view -> showSourceDialog());
         binding.entryDaily.setOnClickListener(view -> openDaily());
@@ -321,7 +328,8 @@ public class MusicFragment extends BaseFragment {
                 if (dy <= 0 || mode != Mode.BROWSE || loading || loadingMore || !hasMore) return;
                 RecyclerView.LayoutManager manager = recyclerView.getLayoutManager();
                 if (!(manager instanceof GridLayoutManager grid)) return;
-                if (grid.findLastVisibleItemPosition() >= browseItems.size() - 6) loadMore();
+                // 3 列网格：滚到最后一行（剩 3 项）即预加载下一页。
+                if (grid.findLastVisibleItemPosition() >= browseItems.size() - 3) loadMore();
             }
         });
     }
@@ -916,10 +924,13 @@ public class MusicFragment extends BaseFragment {
         return false;
     }
 
-    /** 本地模式返回浏览时焦点落回的入口（收藏/最近在标题行，浏览态才可见，故落五入口首项）。 */
+    /** 本地模式返回浏览时焦点落回的入口（收藏/最近已在左列深条内，浏览态可见，直接落回对应项）。 */
     private View entryForMode(Mode target) {
         if (binding == null) return null;
-        return target == Mode.DOWNLOADED ? binding.entryDownloaded : null;
+        if (target == Mode.DOWNLOADED) return binding.entryDownloaded;
+        if (target == Mode.FAVORITES) return binding.favEntry;
+        if (target == Mode.RECENT) return binding.recentEntry;
+        return null;
     }
 
     private static void cancelToken(MusicUnified.Token token) {
@@ -1046,13 +1057,13 @@ public class MusicFragment extends BaseFragment {
 
     // ---------- 浏览：歌单广场网格 + 热歌榜 / 分类网格 ----------
 
-    /** 首页网格布局：歌单 6 列白卡，热歌标题/行整行 span。 */
+    /** 首页网格布局：右列歌单 3 列大卡（3x2），热歌标题/行整行 span=3。 */
     private GridLayoutManager browseLayoutManager() {
-        GridLayoutManager manager = new GridLayoutManager(requireContext(), 6);
+        GridLayoutManager manager = new GridLayoutManager(requireContext(), 3);
         manager.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
             @Override
             public int getSpanSize(int position) {
-                return playlistAdapter != null && playlistAdapter.isFullSpan(position) ? 6 : 1;
+                return playlistAdapter != null && playlistAdapter.isFullSpan(position) ? 3 : 1;
             }
         });
         return manager;
@@ -1145,11 +1156,11 @@ public class MusicFragment extends BaseFragment {
         }
     }
 
-    /** 五入口选中态：当前入口标签用主题主色，其余用主题前景色。 */
+    /** 五入口选中态：白行上选中标题蓝、常态深墨（不走主题色，免浅底白字）；副标题灰色由布局定，不动。 */
     private void updateEntryStyles() {
         if (binding == null) return;
-        int active = themeColor(androidx.appcompat.R.attr.colorPrimary);
-        int normal = themeColor(com.google.android.material.R.attr.colorOnSurface);
+        int active = COLOR_ENTRY_ACTIVE;
+        int normal = COLOR_INK;
         int index = categoryIndex(currentCategoryId);
         String categoryName = index >= 0 && categories.get(index).name != null
                 ? categories.get(index).name : "";
@@ -1164,9 +1175,16 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void styleEntryLabel(View entry, boolean selected, int active, int normal) {
-        if (entry instanceof LinearLayout layout && layout.getChildCount() > 1
-                && layout.getChildAt(1) instanceof TextView label) {
+        // v6 入口行：child0 封面 FrameLayout + child1 LinearLayout(标题+副标题) + child2 ›，
+        // 标题是 child1 内第一个 TextView；只给标题设色，副标题/› 不动。
+        if (entry instanceof ViewGroup group && group.getChildCount() > 1
+                && group.getChildAt(1) instanceof ViewGroup texts && texts.getChildCount() > 0
+                && texts.getChildAt(0) instanceof TextView label) {
             label.setTextColor(selected ? active : normal);
+        } else if (entry instanceof ViewGroup oldGroup && oldGroup.getChildCount() > 1
+                && oldGroup.getChildAt(1) instanceof TextView oldLabel) {
+            // 旧行结构兜底（child1 直接是标题），布局切换前后都不丢选中色。
+            oldLabel.setTextColor(selected ? active : normal);
         }
     }
 
@@ -1181,7 +1199,8 @@ public class MusicFragment extends BaseFragment {
         if (binding == null) return;
         boolean browse = mode == Mode.BROWSE;
         boolean detail = mode == Mode.DETAIL;
-        binding.searchRow.setVisibility(browse || mode == Mode.SEARCH ? View.VISIBLE : View.GONE);
+        // 顶栏已合并一行：搜索胶囊隐藏用 INVISIBLE 占位，全部源药丸仍靠右、行高不变。
+        binding.searchRow.setVisibility(browse || mode == Mode.SEARCH ? View.VISIBLE : View.INVISIBLE);
         binding.entriesRow.setVisibility(detail ? View.GONE : View.VISIBLE);
         binding.sectionHeader.setVisibility(browse ? View.VISIBLE : View.GONE);
         binding.categoryScroll.setVisibility(browse && !extraCategories.isEmpty()
@@ -1751,25 +1770,31 @@ public class MusicFragment extends BaseFragment {
 
     // ---------- TV 遥控焦点图（MusicActivity.dispatchKeyEvent 转发，只处理按下） ----------
     //
-    // 行结构（自上而下，只含当前可见行）：
-    //   顶栏行   全部源·N 药丸（OK 打开源管理）
-    //   搜索行   搜索框 + 搜索按钮（收藏/最近/已下载/详情隐藏）
-    //   入口行   每日推荐/歌单/排行榜/歌手/已下载五入口
-    //   药丸行   五入口外分类（新碟等，无则整行隐藏）
-    //   标题行   收藏 · 最近（仅浏览态）
-    //   中间行   详情头（返回/播放全部）→ 多选栏（全选/删除/取消）
-    //            → 清空最近 → 重试文案
-    //   网格     首页歌单 6 列白卡 + 热歌榜全宽列表（标题行不可聚焦）；
-    //            分类网格 6 列；搜索/收藏/最近/已下载双列
+    // 结构（只含当前可见区；左列在详情隐藏，其余模式可见）：
+    //   顶栏行   搜索框 + 搜索按钮 + 全部源·N 药丸合并一行（OK 打开源管理；
+    //            收藏/最近/已下载/详情搜索胶囊 INVISIBLE，只剩全部源）
+    //   左列     每日推荐/歌单/排行榜/歌手/已下载五入口竖排白行
+    //            + 底部收藏·最近深条（收藏左半 ↔ 最近右半）
+    //   右列     歌单广场标题/说明（不可聚焦）→ 分类药丸行（五入口外分类，无则隐藏）
+    //            → 中间行（详情头/多选栏/清空最近/重试文案）→ 网格
+    //   网格     首页/分类歌单 3 列大卡 + 热歌榜全宽列表（标题行不可聚焦）；
+    //            搜索/收藏/最近/已下载双列
     //   播放条   整条（OK 进播放页）↔ 关闭 X ↔ 暂停 ↔ 下一首（没歌时隐藏）
     //
-    // 上下：相邻行间按横坐标就近落焦；顶行上→播放条（隐藏自锁）；
-    //   末行下→网格首行就近列（网格空→播放条/自锁）；
-    //   网格行间上下同列（末行不满落最后一项）；歌单末行下→热歌第一首，
-    //   热歌逐首上下、首首上回歌单末项、末首下→播放条；
-    //   分类还有下一页/加载中时末行下先加载更多自锁，不掉进播放条；
-    //   播放条上/返回/菜单→回原位置，下自锁。
-    // 左右：每行内逐个移动、两端自锁；网格行内移动不换行，热歌行左右自锁；
+    // 上下：顶栏上→播放条（隐藏自锁），下→左列首入口（左列隐藏的详情态
+    //   →右列上方行/网格首行）；五入口上下顺序移动，首入口上→顶栏就近，
+    //   末入口下→收藏，收藏/最近上→末入口、下→播放条（隐藏自锁）；
+    //   药丸上→顶栏就近，下→中间行/网格首行就近列；中间行上下在
+    //   药丸↔中间行↔网格间逐行走；网格首行上→右列上方行（中间行末行/
+    //   药丸，无则顶栏就近）；网格行间上下同列（末行不满落最后一项）；
+    //   歌单末行下→热歌第一首，热歌逐首上下、首首上回歌单末项（无歌单
+    //   时同网格首行上）、末首下→播放条；分类还有下一页/加载中时末行
+    //   下先加载更多自锁，不掉进播放条；播放条上/返回/菜单→回原位置，下自锁。
+    // 左右：顶栏/药丸/中间行/播放条行内逐个移动、两端自锁；五入口左自锁、
+    //   右→网格首行首列（网格空→中间行/药丸/播放条/自锁，保重试与分类可达）；
+    //   收藏左自锁、右→最近，最近左→收藏、右→网格首行首列（空同上）；
+    //   网格行内移动不换行，第一列/热歌行左→左列按纵坐标就近
+    //   （入口/收藏/最近，左列隐藏时自锁），行尾右自锁；
     //   搜索框左右在搜索框↔搜索按钮链内（不移光标，遥控以移焦为先）。
     // 菜单：任意位置跳播放条暂停键并存原位置，条内再按菜单回原位置；条隐藏不拦截。
     // 返回：播放条内回原位置；搜索态退搜索；搜索框有未提交文字先清空；
@@ -1846,33 +1871,47 @@ public class MusicFragment extends BaseFragment {
         restoreFocus(binding.searchInput);
     }
 
-    // ----- 行定义（自上而下：全部源药丸 → 搜索 → 五入口 → 额外分类药丸 →
-    //       收藏·最近标题行 → 中间行 → 网格/热歌列表 → 播放条） -----
+    // ----- 区域定义（顶栏行 / 左列五入口+收藏·最近 / 右列药丸+中间行 /
+    //       网格/热歌列表 / 播放条） -----
 
-    private List<View> headerRowViews() {
+    /** 顶栏合并行，左右序与视觉一致：搜索框 → 搜索按钮 → 全部源药丸；搜索隐藏时只剩全部源。 */
+    private List<View> topRowViews() {
         List<View> row = new ArrayList<>();
-        if (binding != null && binding.source.isShown()) row.add(binding.source);
-        return row;
-    }
-
-    private List<View> searchRowViews() {
-        List<View> row = new ArrayList<>();
-        if (binding != null && binding.searchRow.isShown()) {
+        if (binding == null) return row;
+        if (binding.searchRow.isShown()) {
             row.add(binding.searchInput);
             row.add(binding.searchGo);
         }
+        if (binding.source.isShown()) row.add(binding.source);
         return row;
     }
 
-    private List<View> entryRowViews() {
+    /** 左列五入口，自上而下与视觉一致；左列隐藏（详情态）时为空。 */
+    private List<View> entryColumnViews() {
+        List<View> column = new ArrayList<>();
+        if (binding == null || !binding.entriesRow.isShown()) return column;
+        column.add(binding.entryDaily);
+        column.add(binding.entryPlaylists);
+        column.add(binding.entryCharts);
+        column.add(binding.entryArtists);
+        column.add(binding.entryDownloaded);
+        return column;
+    }
+
+    /** 左列底部收藏·最近深条，左右序与视觉一致；随左列显隐（详情隐藏，其余模式可见）。 */
+    private List<View> favRecentViews() {
         List<View> row = new ArrayList<>();
         if (binding == null || !binding.entriesRow.isShown()) return row;
-        row.add(binding.entryDaily);
-        row.add(binding.entryPlaylists);
-        row.add(binding.entryCharts);
-        row.add(binding.entryArtists);
-        row.add(binding.entryDownloaded);
+        if (binding.favEntry.isShown()) row.add(binding.favEntry);
+        if (binding.recentEntry.isShown()) row.add(binding.recentEntry);
         return row;
+    }
+
+    /** 左列全部可聚焦项（五入口 + 收藏/最近），网格第一列左键按纵坐标就近落焦用。 */
+    private List<View> leftColumnViews() {
+        List<View> column = entryColumnViews();
+        column.addAll(favRecentViews());
+        return column;
     }
 
     private List<View> chipRowViews() {
@@ -1882,23 +1921,10 @@ public class MusicFragment extends BaseFragment {
         return row;
     }
 
-    private List<View> sectionRowViews() {
-        List<View> row = new ArrayList<>();
-        if (binding != null && binding.sectionHeader.isShown()) {
-            row.add(binding.favEntry);
-            row.add(binding.recentEntry);
-        }
-        return row;
-    }
-
-    /** 网格上方的全部可见行，按布局顺序；上下移动在相邻行间就近落焦。 */
-    private List<List<View>> rowsAboveGrid() {
+    /** 右列网格上方的全部可见行（分类药丸 → 中间行），按布局顺序；标题/说明不可聚焦不在内。 */
+    private List<List<View>> rightRowsAboveGrid() {
         List<List<View>> rows = new ArrayList<>();
-        if (!headerRowViews().isEmpty()) rows.add(headerRowViews());
-        if (!searchRowViews().isEmpty()) rows.add(searchRowViews());
-        if (!entryRowViews().isEmpty()) rows.add(entryRowViews());
         if (!chipRowViews().isEmpty()) rows.add(chipRowViews());
-        if (!sectionRowViews().isEmpty()) rows.add(sectionRowViews());
         rows.addAll(middleRows());
         return rows;
     }
@@ -1955,6 +1981,40 @@ public class MusicFragment extends BaseFragment {
         }
     }
 
+    /**
+     * 左列 nextFocus 兜底链（按键拦截的显式移焦为主）：五入口上下顺序链、
+     * 左自锁、右指网格（ViewGroup 落焦进首个可聚焦子项）；首入口上指搜索框
+     * （搜索隐藏的模式靠显式移焦落全部源），末入口下指收藏；
+     * 收藏左自锁/右指最近，最近左指收藏/右指网格，两者上指末入口、下自锁
+     * （下进播放条由显式移焦处理，播放条子项无稳定 id 不在此接）。
+     */
+    private void wireLeftColumnFocus() {
+        if (binding == null) return;
+        List<View> entries = new ArrayList<>();
+        entries.add(binding.entryDaily);
+        entries.add(binding.entryPlaylists);
+        entries.add(binding.entryCharts);
+        entries.add(binding.entryArtists);
+        entries.add(binding.entryDownloaded);
+        for (int i = 0; i < entries.size(); i++) {
+            View entry = entries.get(i);
+            entry.setNextFocusLeftId(entry.getId());
+            entry.setNextFocusRightId(binding.recycler.getId());
+            entry.setNextFocusUpId(i > 0 ? entries.get(i - 1).getId()
+                    : binding.searchInput.getId());
+            entry.setNextFocusDownId(i + 1 < entries.size() ? entries.get(i + 1).getId()
+                    : binding.favEntry.getId());
+        }
+        binding.favEntry.setNextFocusLeftId(binding.favEntry.getId());
+        binding.favEntry.setNextFocusRightId(binding.recentEntry.getId());
+        binding.favEntry.setNextFocusUpId(binding.entryDownloaded.getId());
+        binding.favEntry.setNextFocusDownId(binding.favEntry.getId());
+        binding.recentEntry.setNextFocusLeftId(binding.favEntry.getId());
+        binding.recentEntry.setNextFocusRightId(binding.recycler.getId());
+        binding.recentEntry.setNextFocusUpId(binding.entryDownloaded.getId());
+        binding.recentEntry.setNextFocusDownId(binding.recentEntry.getId());
+    }
+
     // ----- 上下移动 -----
 
     private boolean moveVertical(View focus, boolean down) {
@@ -1962,13 +2022,57 @@ public class MusicFragment extends BaseFragment {
             if (!down) restoreFocusBeforeMini();
             return true;
         }
-        List<List<View>> rows = rowsAboveGrid();
+        if (focus.getParent() == binding.recycler) {
+            moveGridVertical(focus, down);
+            return true;
+        }
+        // 顶栏：上跳播放条（隐藏自锁）；下进左列首入口，左列隐藏（详情）
+        // 则进右列上方首行/网格首行，不丢焦。
+        if (topRowViews().contains(focus)) {
+            if (!down) {
+                if (miniBar.isBarVisible()) jumpToMiniBar(focus);
+            } else if (!entryColumnViews().isEmpty()) {
+                binding.entryDaily.requestFocus();
+            } else {
+                focusRightFirstRowOrGrid(focus);
+            }
+            return true;
+        }
+        // 左列五入口：上下顺序移动；首入口上回顶栏就近，末入口下进收藏
+        // （收藏不可见时退到网格首行/播放条/自锁）。
+        List<View> entries = entryColumnViews();
+        int entryIndex = entries.indexOf(focus);
+        if (entryIndex >= 0) {
+            if (!down) {
+                if (entryIndex > 0) entries.get(entryIndex - 1).requestFocus();
+                else focusNearest(topRowViews(), focus);
+            } else if (entryIndex + 1 < entries.size()) {
+                entries.get(entryIndex + 1).requestFocus();
+            } else if (binding.favEntry.isShown()) {
+                binding.favEntry.requestFocus();
+            } else {
+                focusGridFirstRowOrMini(focus);
+            }
+            return true;
+        }
+        // 收藏·最近深条：上回末入口，下进播放条（隐藏自锁）。
+        if (favRecentViews().contains(focus)) {
+            if (!down) {
+                if (!entries.isEmpty()) entries.get(entries.size() - 1).requestFocus();
+                else focusNearest(topRowViews(), focus);
+            } else if (miniBar.isBarVisible()) {
+                jumpToMiniBar(focus);
+            }
+            return true;
+        }
+        // 右列上方行（药丸 → 中间行）：上下逐行走，上出顶栏就近，
+        // 下出网格首行就近列（网格空进播放条/自锁）。
+        List<List<View>> rows = rightRowsAboveGrid();
         for (int i = 0; i < rows.size(); i++) {
             if (!rows.get(i).contains(focus)) continue;
             if (!down) {
-                // 顶行上跳播放条（隐藏则自锁），其余行上到上一行就近落焦。
                 if (i > 0) focusNearest(rows.get(i - 1), focus);
-                else if (miniBar.isBarVisible()) jumpToMiniBar(focus);
+                else focusNearest(topRowViews(), focus);
             } else if (i + 1 < rows.size()) {
                 focusNearest(rows.get(i + 1), focus);
             } else {
@@ -1976,11 +2080,26 @@ public class MusicFragment extends BaseFragment {
             }
             return true;
         }
-        if (focus.getParent() == binding.recycler) {
-            moveGridVertical(focus, down);
-            return true;
-        }
         return false;
+    }
+
+    /** 进右列：上方首行就近落焦，无上方行则网格首行/播放条/自锁。 */
+    private void focusRightFirstRowOrGrid(View from) {
+        List<List<View>> rows = rightRowsAboveGrid();
+        if (!rows.isEmpty()) focusNearest(rows.get(0), from);
+        else focusGridFirstRowOrMini(from);
+    }
+
+    /** 网格首行/首首热歌上键：右列上方末行就近，无则顶栏就近，再无则左列首入口，不丢焦。 */
+    private void focusAboveGrid(View from) {
+        List<List<View>> rows = rightRowsAboveGrid();
+        if (!rows.isEmpty()) {
+            focusNearest(rows.get(rows.size() - 1), from);
+        } else if (!topRowViews().isEmpty()) {
+            focusNearest(topRowViews(), from);
+        } else if (!entryColumnViews().isEmpty()) {
+            binding.entryDaily.requestFocus();
+        }
     }
 
     private void moveGridVertical(View focus, boolean down) {
@@ -1998,8 +2117,8 @@ public class MusicFragment extends BaseFragment {
                 else if (playlistAdapter.playlistCount() > 0) {
                     focusGridPosition(playlistAdapter.playlistCount() - 1);
                 } else {
-                    List<List<View>> rows = rowsAboveGrid();
-                    if (!rows.isEmpty()) focusNearest(rows.get(rows.size() - 1), focus);
+                    // 无歌单只有热歌：首首上同网格首行上，回右列上方行/顶栏。
+                    focusAboveGrid(focus);
                 }
             } else if (position + 1 < count) {
                 focusGridPosition(position + 1);
@@ -2012,8 +2131,8 @@ public class MusicFragment extends BaseFragment {
             if (position >= span) {
                 focusGridPosition(position - span);
             } else {
-                List<List<View>> rows = rowsAboveGrid();
-                if (!rows.isEmpty()) focusNearest(rows.get(rows.size() - 1), focus);
+                // 网格首行上：右列上方行（中间行/药丸），无可聚焦行回顶栏就近。
+                focusAboveGrid(focus);
             }
             return;
         }
@@ -2036,7 +2155,10 @@ public class MusicFragment extends BaseFragment {
         // 无播放条时末行下自锁，焦点留在原项。
     }
 
-    /** 向下进网格首行就近列；网格为空（空收藏/加载失败等）则去迷你条或自锁。 */
+    /**
+     * 进网格首行就近列（出发点在左列时横坐标在网格左侧，列号钳到首列）；
+     * 网格为空（空收藏/加载失败等）则去迷你条或自锁。
+     */
     private void focusGridFirstRowOrMini(View from) {
         int count = binding.recycler.getAdapter() == null ? 0 : binding.recycler.getAdapter().getItemCount();
         if (count <= 0) {
@@ -2058,6 +2180,34 @@ public class MusicFragment extends BaseFragment {
         focusGridPosition(target);
     }
 
+    /**
+     * 左列（五入口/最近）右键进右列：网格非空落首行首列；网格为空先落右列
+     * 上方行——中间行（重试文案等）优先、其次分类药丸，保空态下重试/换分类
+     * 可达；上方行也没有才去迷你条或自锁。
+     */
+    private void focusGridFromLeft(View from) {
+        int count = binding.recycler.getAdapter() == null ? 0 : binding.recycler.getAdapter().getItemCount();
+        if (count > 0) {
+            focusGridFirstRowOrMini(from);
+            return;
+        }
+        List<List<View>> middle = middleRows();
+        if (!middle.isEmpty()) {
+            focusNearest(middle.get(middle.size() - 1), from);
+        } else if (!chipRowViews().isEmpty()) {
+            focusNearest(chipRowViews(), from);
+        } else if (miniBar.isBarVisible()) {
+            jumpToMiniBar(from);
+        }
+        // 右列无可聚焦项且无播放条时自锁，焦点留在左列原项。
+    }
+
+    /** 网格第一列/热歌行左键回左列：按纵坐标就近选入口/收藏/最近，无则首入口；左列隐藏自锁。 */
+    private void focusLeftColumnNearest(View from) {
+        List<View> column = leftColumnViews();
+        if (!column.isEmpty()) focusNearestByY(column, from);
+    }
+
     // ----- 左右移动 -----
 
     private boolean moveHorizontal(View focus, boolean right) {
@@ -2068,17 +2218,45 @@ public class MusicFragment extends BaseFragment {
                 ensureVisibleFocusNow();
                 return true;
             }
-            // 热歌全宽行左右自锁，不按网格列算。
-            if (mode == Mode.BROWSE && playlistAdapter.isHotTrack(position)) return true;
+            // 热歌全宽行：左回左列就近（左列隐藏自锁），右自锁，不按网格列算。
+            if (mode == Mode.BROWSE && playlistAdapter.isHotTrack(position)) {
+                if (!right) focusLeftColumnNearest(focus);
+                return true;
+            }
             int span = gridSpan();
             int column = position % span;
             int limit = mode == Mode.BROWSE ? playlistAdapter.playlistCount() : count;
-            if (right && column < span - 1 && position + 1 < limit) focusGridPosition(position + 1);
-            else if (!right && column > 0) focusGridPosition(position - 1);
-            // 行首左/行尾右自锁，不换行不丢焦。
+            if (right && column < span - 1 && position + 1 < limit) {
+                focusGridPosition(position + 1);
+            } else if (!right && column > 0) {
+                focusGridPosition(position - 1);
+            } else if (!right && column == 0) {
+                // 第一列左回左列按纵坐标就近（左列隐藏的详情态自锁），不换行。
+                focusLeftColumnNearest(focus);
+            }
+            // 行尾右自锁，不换行不丢焦。
             return true;
         }
-        List<List<View>> rows = rowsAboveGrid();
+        // 左列五入口：左自锁，右进网格首行首列（空见 focusGridFromLeft）。
+        if (entryColumnViews().contains(focus)) {
+            if (right) focusGridFromLeft(focus);
+            return true;
+        }
+        // 收藏·最近深条：收藏左自锁/右到最近，最近左回收藏/右进网格。
+        if (focus == binding.favEntry && binding.entriesRow.isShown()) {
+            if (right && binding.recentEntry.isShown()) binding.recentEntry.requestFocus();
+            else if (right) focusGridFromLeft(focus);
+            return true;
+        }
+        if (focus == binding.recentEntry && binding.entriesRow.isShown()) {
+            if (!right && binding.favEntry.isShown()) binding.favEntry.requestFocus();
+            else if (right) focusGridFromLeft(focus);
+            return true;
+        }
+        // 顶栏/分类药丸/中间行/播放条：行内逐个移动、两端自锁（禁用项跳过）。
+        List<List<View>> rows = new ArrayList<>();
+        if (!topRowViews().isEmpty()) rows.add(topRowViews());
+        rows.addAll(rightRowsAboveGrid());
         if (miniBar.isBarVisible()) rows.add(miniRowViews());
         for (List<View> row : rows) {
             int index = row.indexOf(focus);
@@ -2121,6 +2299,32 @@ public class MusicFragment extends BaseFragment {
             }
         }
         if (best != null) best.requestFocus();
+    }
+
+    private static int centerY(View view) {
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        return location[1] + view.getHeight() / 2;
+    }
+
+    /**
+     * 落到一列中纵坐标离出发控件最近的控件；收藏/最近同高并列时取后者
+     * （最近靠网格侧），故等距也更新。列内无可聚焦项时退到首入口 entryDaily。
+     */
+    private void focusNearestByY(List<View> column, View from) {
+        View best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        int fromY = centerY(from);
+        for (View view : column) {
+            if (!view.isShown() || !view.isFocusable() || !view.isEnabled()) continue;
+            int distance = Math.abs(centerY(view) - fromY);
+            if (distance <= bestDistance) {
+                bestDistance = distance;
+                best = view;
+            }
+        }
+        if (best != null) best.requestFocus();
+        else if (binding.entryDaily.isShown()) binding.entryDaily.requestFocus();
     }
 
     /** 焦点落到网格指定位置：已布局直接落焦，未布局先滚动再落焦，失败救回可见控件。 */
@@ -2218,13 +2422,13 @@ public class MusicFragment extends BaseFragment {
         button.setAllCaps(false);
         button.setMinHeight(0);
         button.setMinWidth(0);
-        button.setTextSize(16);
+        button.setTextSize(14);
         button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        button.setCornerRadius((int) (22 * density));
-        button.setPadding((int) (18 * density), 0, (int) (18 * density), 0);
+        button.setCornerRadius((int) (17 * density));
+        button.setPadding((int) (14 * density), 0, (int) (14 * density), 0);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (44 * density));
-        params.setMarginEnd((int) (10 * density));
+                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (34 * density));
+        params.setMarginEnd((int) (8 * density));
         button.setLayoutParams(params);
         button.setFocusable(true);
         if (button.getId() == View.NO_ID) button.setId(View.generateViewId());
@@ -2235,12 +2439,11 @@ public class MusicFragment extends BaseFragment {
     }
 
     private void styleChip(com.google.android.material.button.MaterialButton button, boolean selected) {
-        // 选中态走主题主色/其上文字色，未选透明底 + 主题前景色；焦点环仍蓝圈。
+        // v6 浅色药丸：未选白底深墨字，选中深藏青底白字（不走主题色，免浅底白字）；
+        // 焦点环仍是 chip() 挂的蓝圈 foreground，不在此改。
         button.setBackgroundTintList(ColorStateList.valueOf(selected
-                ? themeColor(androidx.appcompat.R.attr.colorPrimary) : 0x00000000));
-        button.setTextColor(selected
-                ? themeColor(com.google.android.material.R.attr.colorOnPrimary)
-                : themeColor(com.google.android.material.R.attr.colorOnSurface));
+                ? COLOR_CHIP_SELECTED : 0xFFFFFFFF));
+        button.setTextColor(selected ? 0xFFFFFFFF : COLOR_INK);
         button.setStrokeColor(ColorStateList.valueOf(0x00000000));
         button.setStrokeWidth(0);
     }

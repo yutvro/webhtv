@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 播放页背景：主程序主题 surface，随主题走 -->
+<!-- TV 播放页专用浅色流光底（Lin 选定 tv-music-v3-light）：粉桃渐变，不随深色主题变色。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="?attr/colorSurface" />
+    <gradient android:angle="315" android:startColor="#F4BFA9" android:centerColor="#FBE3D3" android:endColor="#F2C4AC" android:type="linear" />
 </shape>

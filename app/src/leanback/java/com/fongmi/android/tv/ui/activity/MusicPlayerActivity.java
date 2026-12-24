@@ -79,23 +79,25 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private static final int STYLE_COVER = 2;
     private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
     private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
-    // 浅色流光配色：深字/灰字/蓝焦点与选中/收藏红。
-    // 文字/强调色随主程序主题取色，不写死。
+    // 浅色流光配色（播放页专用固定色，不随 TV 深色主题变色；Lin 选定浅色版）：
+    // 深墨字/灰字/蓝焦点与选中/收藏红。手机端与共用主题不受影响。
+    private static final int INK = 0xFF14161A;
+    private static final int SUB = 0xFF686C78;
+    private static final int ACCENT = 0xFF0A84FF;
+    private static final int PILL_STROKE = 0xFFE7D5C8;
+
     private int ink() {
-        return themeColor(com.google.android.material.R.attr.colorOnSurface);
+        return INK;
     }
 
     private int sub() {
-        return themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant);
+        return SUB;
     }
 
     private int accent() {
-        return themeColor(androidx.appcompat.R.attr.colorPrimary);
+        return ACCENT;
     }
 
-    private int themeColor(int attr) {
-        return com.google.android.material.color.MaterialColors.getColor(this, attr, 0xFF888888);
-    }
     private static final int FAVORITE_RED = Color.parseColor("#E5484D");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -531,6 +533,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.previous.setColorFilter(ink());
         binding.next.setColorFilter(ink());
         binding.queue.setColorFilter(ink());
+        // 封面模式更多键图标原图为白色，白圆底上须染深墨才可见。
+        binding.moreCover.setColorFilter(ink());
         // 封面模式隐藏 6 功能胶囊，显示歌名行收藏/更多（功能经更多菜单）。
         binding.coverActions.setVisibility(cover ? View.VISIBLE : View.GONE);
         binding.functionRow.setVisibility(cover ? View.GONE : View.VISIBLE);
@@ -561,11 +565,12 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.bottomPanel.setBackgroundResource(cover ? R.drawable.shape_music_light_player_panel : 0);
         binding.bottomPanel.setPadding(cover ? panelPad : 0, cover ? panelPad / 2 : 0,
                 cover ? panelPad : 0, cover ? panelPad / 2 : 0);
-        // 进度条已播深色、未播半透明白，thumb 白心深圈，三样式一致。
+        // 进度条已播深墨、未播白色，thumb 白心深圈，三样式一致。
         binding.seek.setProgressDrawable(getDrawable(R.drawable.shape_music_light_player_seek_progress));
         binding.seek.setThumb(getDrawable(R.drawable.shape_music_light_player_seek_thumb));
         // 音质白胶囊深字。
         binding.quality.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        binding.quality.setStrokeColor(android.content.res.ColorStateList.valueOf(PILL_STROKE));
         binding.quality.setTextColor(ink());
         refreshQuality();
         updateLyricsPanel();
@@ -1035,8 +1040,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             option.setText(names[i]);
             option.setGravity(Gravity.CENTER);
             option.setTextSize(16);
-            option.setTextColor(selected
-                        ? themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer) : ink());
+            option.setMaxLines(1);
+            option.setEllipsize(TextUtils.TruncateAt.END);
+            option.setPadding(ResUtil.dp2px(12), 0, ResUtil.dp2px(12), 0);
+            // 选中蓝底白字，未选白底深字（固定浅色版配色，不取主题色）。
+            option.setTextColor(selected ? Color.WHITE : ink());
             option.setBackgroundResource(selected ? R.drawable.shape_music_light_player_quality_option_selected : R.drawable.shape_music_light_player_quality_option);
             // TV：音质项可聚焦，foreground 焦点框叠在描边背景上，OK 选择、返回关闭。
             option.setFocusable(true);
@@ -1086,11 +1094,20 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         dialog.show();
     }
 
-    /** 音质 sheet 布局为共用文件不能改：运行时把标题等文字翻深色配浅色底（HQ 徽标保留）。 */
+    /** 音质 sheet 标题等文字固定深色配奶白底；HQ 徽标固定蓝底白字（不取主题色）。 */
     private void recolorSheetText(View view) {
         if (view instanceof TextView) {
             TextView text = (TextView) view;
-            if (!"HQ".contentEquals(text.getText())) text.setTextColor(ink());
+            if ("HQ".contentEquals(text.getText())) {
+                text.setTextColor(Color.WHITE);
+                android.graphics.drawable.GradientDrawable badge =
+                        new android.graphics.drawable.GradientDrawable();
+                badge.setColor(accent());
+                badge.setCornerRadius(6 * getResources().getDisplayMetrics().density);
+                text.setBackground(badge);
+            } else {
+                text.setTextColor(ink());
+            }
         } else if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) recolorSheetText(group.getChildAt(i));

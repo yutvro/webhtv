@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 首页热歌榜区块标题（全宽行，不可聚焦） -->
+<!-- 首页热歌榜区块标题（全宽行，不可聚焦）：v6 深墨大字 -->
 <com.google.android.material.textview.MaterialTextView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:ellipsize="end"
     android:focusable="false"
-    android:paddingStart="8dp"
-    android:paddingTop="20dp"
-    android:paddingEnd="8dp"
-    android:paddingBottom="8dp"
+    android:maxLines="1"
+    android:paddingStart="6dp"
+    android:paddingTop="16dp"
+    android:paddingEnd="6dp"
+    android:paddingBottom="6dp"
     android:text="热歌榜 · 正在热播"
-    android:textColor="@color/white"
+    android:textColor="#1A1D26"
     android:textSize="20sp"
     android:textStyle="bold" />

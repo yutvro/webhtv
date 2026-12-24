@@ -1,23 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v6 歌单卡：无卡底无内边距，大圆角封面 110dp + 封面下深墨粗体标题单行省略；
+     来源徽标右下黑底白字、count 徽标左上黑底白字，均可读；蓝圈焦点保留。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="6dp"
-    android:background="@drawable/shape_music_white_card"
     android:orientation="vertical"
-    android:padding="10dp"
     android:clickable="true"
     android:descendantFocusability="blocksDescendants"
     android:focusable="true"
     android:focusableInTouchMode="true"
     android:foreground="@drawable/selector_music_light_focus">
 
-    <!-- 大圆角封面卡：clipToOutline 按卡底 drawable 的 20dp 圆角裁封面 -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="104dp"
-        android:background="@drawable/shape_music_light_cover"
+        android:layout_height="110dp"
+        android:background="@drawable/shape_music_v6_cover"
         android:clipToOutline="true">
 
         <com.google.android.material.imageview.ShapeableImageView
@@ -33,12 +32,14 @@
             android:layout_height="wrap_content"
             android:layout_gravity="top|start"
             android:layout_margin="8dp"
-            android:background="@drawable/shape_music_light_count"
+            android:background="@drawable/shape_music_v6_badge"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:paddingStart="8dp"
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:textColor="@color/white_70"
+            android:textColor="@color/white"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -64,22 +65,21 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                android:background="@drawable/shape_music_source_badge"
+                android:background="@drawable/shape_music_v6_badge"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:maxWidth="96dp"
-                android:paddingStart="6dp"
+                android:paddingStart="7dp"
                 android:paddingTop="2dp"
-                android:paddingEnd="6dp"
+                android:paddingEnd="7dp"
                 android:paddingBottom="2dp"
                 android:textColor="@color/white"
-                android:textSize="10sp"
+                android:textSize="11sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 
-    <!-- 标题在卡下，白粗体 -->
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/title"
         android:layout_width="match_parent"
@@ -88,9 +88,8 @@
         android:layout_marginTop="8dp"
         android:layout_marginEnd="2dp"
         android:ellipsize="end"
-        android:maxLines="2"
-        android:minHeight="40dp"
-        android:textColor="@color/white"
+        android:maxLines="1"
+        android:textColor="#1A1D26"
         android:textSize="15sp"
         android:textStyle="bold" />
 </LinearLayout>

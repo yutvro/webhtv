@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v6 根背景：浅紫（左上）→ 浅粉（右下）对角渐变，angle 315 = 起点西北、终点东南 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:centerColor="#F0E1EE"
+        android:endColor="#F8D9E6"
+        android:startColor="#E6E9F7"
+        android:type="linear" />
+</shape>

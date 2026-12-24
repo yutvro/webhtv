@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 全屏封面渐隐：透明（封面本身承载画面，不叠写死色） -->
+<!-- 全屏封面浅色罩：奶白半透明洗一层，封面仍可见，深字/白胶囊在其上可读。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@android:color/transparent" />
+    <gradient android:angle="270" android:startColor="#73FFF8F0" android:centerColor="#4DFFF8F0" android:endColor="#80FFF3E8" android:type="linear" />
 </shape>

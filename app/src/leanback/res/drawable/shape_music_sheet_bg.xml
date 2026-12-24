@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 音乐弹层背景：主题 surfaceContainerHigh -->
+<!-- TV 播放页弹层背景：奶白底（浅色流光版，不随深色主题变色）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:topLeftRadius="24dp" android:topRightRadius="24dp" />
-    <solid android:color="?attr/colorSurfaceContainerHigh" />
-    <stroke android:width="1dp" android:color="?attr/colorOutlineVariant" />
+    <solid android:color="#FFFBF6" />
+    <stroke android:width="1dp" android:color="#E7D5C8" />
 </shape>

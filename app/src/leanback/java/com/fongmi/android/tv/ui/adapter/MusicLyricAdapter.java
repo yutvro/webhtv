@@ -24,8 +24,8 @@ import java.util.List;
 /**
  * 浅色流光播放页右侧大字歌词：当前行放大加粗深黑，已唱部分深黑、未唱部分灰
  * （按行内进度扫光变色）+ 蓝色下划线；其他行灰字、离当前行越远越淡。
- * 字号/加粗/对齐/行距仍跟歌词样式设置；颜色仅当用户没改过旧默认色时映射到浅色版配色，
- * 用户在歌词样式里选过的颜色保留。
+ * 字号/加粗/对齐/行距仍跟歌词样式设置；旧默认色与白色/近白存量色在浅底上映射为
+ * 深墨/灰（否则看不见），用户选的粉色等可读色保留。
  */
 public class MusicLyricAdapter extends RecyclerView.Adapter<MusicLyricAdapter.Holder> {
 
@@ -96,8 +96,10 @@ public class MusicLyricAdapter extends RecyclerView.Adapter<MusicLyricAdapter.Ho
         holder.binding.text.setTextSize(active ? style.highlightSize + 8 : style.normalSize + 4);
         boolean bold = active || distance == 1 || (active ? style.highlightBold : style.normalBold);
         holder.binding.text.setTypeface(Typeface.DEFAULT, bold ? Typeface.BOLD : Typeface.NORMAL);
-        int highlight = style.highlightColor == OLD_DEFAULT_HIGHLIGHT ? INK : style.highlightColor;
-        int normal = style.normalColor == OLD_DEFAULT_NORMAL ? GRAY : style.normalColor;
+        int highlight = readableOnLight(
+                style.highlightColor == OLD_DEFAULT_HIGHLIGHT ? INK : style.highlightColor, INK);
+        int normal = readableOnLight(
+                style.normalColor == OLD_DEFAULT_NORMAL ? GRAY : style.normalColor, GRAY);
         if (active && text.length() > 1) {
             // 扫光：已唱部分深黑，未唱部分灰。
             int sung = Math.max(0, Math.min(text.length(), Math.round(text.length() * sweep)));
@@ -136,6 +138,19 @@ public class MusicLyricAdapter extends RecyclerView.Adapter<MusicLyricAdapter.Ho
         } else {
             underline.setVisibility(View.GONE);
         }
+    }
+
+    /**
+     * 白色/近白（各通道都亮且接近无彩，如存量的纯白、浅灰 #B8BCC9）在粉桃浅底上
+     * 不可读，映射为 fallback；粉色等有彩可读色（通道差大）原样保留。
+     */
+    private static int readableOnLight(int color, int fallback) {
+        int red = Color.red(color);
+        int green = Color.green(color);
+        int blue = Color.blue(color);
+        int max = Math.max(red, Math.max(green, blue));
+        int min = Math.min(red, Math.min(green, blue));
+        return min >= 0xB0 && max - min <= 0x30 ? fallback : color;
     }
 
     @Override

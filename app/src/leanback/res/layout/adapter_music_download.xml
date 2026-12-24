@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v6 浅色行：白玻璃卡底 + 深墨标题 + 灰副字，蓝圈焦点保留，id 不变。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -7,7 +8,7 @@
     android:layout_marginTop="5dp"
     android:layout_marginEnd="6dp"
     android:layout_marginBottom="5dp"
-    android:background="@drawable/shape_music_light_row"
+    android:background="@drawable/shape_music_v6_row"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingStart="14dp"
@@ -20,13 +21,14 @@
     android:focusableInTouchMode="true"
     android:foreground="@drawable/selector_music_light_focus_row">
 
+    <!-- 勾选圈底/✓色由 MusicDownloadAdapter 按主题运行时设置，此处文字色仅为未绑定前占位（深墨） -->
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/check"
         android:layout_width="30dp"
         android:layout_height="30dp"
         android:layout_marginEnd="10dp"
         android:gravity="center"
-        android:textColor="#FFFFFF"
+        android:textColor="#1A1D26"
         android:textSize="15sp"
         android:textStyle="bold"
         android:visibility="gone" />
@@ -34,7 +36,7 @@
     <FrameLayout
         android:layout_width="56dp"
         android:layout_height="56dp"
-        android:background="@drawable/shape_music_light_cover_small"
+        android:background="@drawable/shape_music_v6_cover_small"
         android:clipToOutline="true">
 
         <com.google.android.material.imageview.ShapeableImageView
@@ -58,8 +60,8 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/white"
-            android:textSize="16sp" />
+            android:textColor="#1A1D26"
+            android:textSize="16sp" android:textStyle="bold" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/subtitle"
@@ -68,7 +70,7 @@
             android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/white_70"
+            android:textColor="#7A8093"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -77,6 +79,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="12dp"
-        android:textColor="@color/white_70"
+        android:maxLines="1"
+        android:textColor="#7A8093"
         android:textSize="13sp" />
 </LinearLayout>

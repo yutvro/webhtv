@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 底部播放条：半透明黑玻璃圆角条透壁纸，关闭 X 在暂停左侧：X → 暂停 → 下一首，三键均为原版无圈白字形，X 线宽与暂停竖条相同（焦点圈保留） -->
+<!-- v6 底部播放条：白底圆角条 + 深墨歌名/灰歌手，关闭 X 无圆圈在暂停左侧、线宽同暂停
+     （ic_music_close 白描边粗 X，用 tint 染深墨），play/next iconTint 深墨，
+     进度条红色已播/浅灰未播；焦点蓝圈保留。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/shape_music_light_mini"
+    android:background="@drawable/shape_music_v6_mini"
     android:clickable="true"
     android:focusable="true"
     android:focusableInTouchMode="true"
@@ -14,23 +16,23 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="68dp"
+        android:layout_height="54dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="12dp">
+        android:paddingStart="14dp"
+        android:paddingEnd="10dp">
 
         <com.google.android.material.imageview.ShapeableImageView
             android:id="@+id/cover"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:scaleType="centerCrop"
             app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -40,31 +42,34 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="@color/white"
-                android:textSize="16sp"
+                android:textColor="#1A1D26"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/artist"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="@color/white_70"
+                android:textColor="#7A8093"
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 关闭 X 在暂停左侧：无圆圈，字形 32dp 与暂停 iconSize 相同、线宽与暂停竖条相同，停播并收起（MusicPlayer.close） -->
+        <!-- 关闭 X 在暂停左侧：无圆圈，白描边矢量 tint 染深墨，线宽与暂停竖条相同 -->
         <ImageButton
             android:id="@+id/close"
             android:contentDescription="关闭播放"
             android:focusable="true"
             android:foreground="@drawable/selector_music_light_focus_pill"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="@android:color/transparent"
-            android:padding="10dp"
-            android:src="@drawable/ic_music_close" />
+            android:padding="9dp"
+            android:src="@drawable/ic_music_close"
+            android:tint="#1A1D26"
+            app:tint="#1A1D26" />
 
         <!-- 图标用矢量图不用 ▶/⏸ 字符：⏸ 会被系统渲染成橙色 emoji 方块 -->
         <com.google.android.material.button.MaterialButton
@@ -72,27 +77,27 @@
             style="?attr/materialIconButtonStyle"
             android:focusable="true"
             android:foreground="@drawable/selector_music_light_focus_pill"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
             android:backgroundTint="@android:color/transparent"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             app:icon="@drawable/ic_music_play"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
-            app:cornerRadius="26dp"
-            app:iconSize="32dp"
+            app:cornerRadius="24dp"
+            app:iconSize="30dp"
             app:strokeWidth="0dp"
-            app:iconTint="@color/white" />
+            app:iconTint="#1A1D26" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/next"
             style="?attr/materialIconButtonStyle"
             android:focusable="true"
             android:foreground="@drawable/selector_music_light_focus_pill"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="2dp"
             android:backgroundTint="@android:color/transparent"
             android:insetTop="0dp"
@@ -100,10 +105,10 @@
             app:icon="@drawable/ic_music_next"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
-            app:cornerRadius="26dp"
-            app:iconSize="32dp"
+            app:cornerRadius="24dp"
+            app:iconSize="30dp"
             app:strokeWidth="0dp"
-            app:iconTint="@color/white" />
+            app:iconTint="#1A1D26" />
     </LinearLayout>
 
     <ProgressBar
@@ -111,11 +116,11 @@
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
         android:layout_height="3dp"
-        android:layout_marginStart="22dp"
-        android:layout_marginEnd="22dp"
-        android:layout_marginBottom="10dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginEnd="20dp"
+        android:layout_marginBottom="6dp"
         android:max="1000"
         android:progress="0"
-        android:progressBackgroundTint="@color/white_30"
-        android:progressTint="@color/white" />
+        android:progressBackgroundTint="#331A1D26"
+        android:progressTint="#E93D4E" />
 </LinearLayout>
