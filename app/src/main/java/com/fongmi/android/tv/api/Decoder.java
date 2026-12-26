@@ -3,7 +3,6 @@ package com.fongmi.android.tv.api;
 import android.util.Base64;
 
 import com.fongmi.android.tv.utils.UrlUtil;
-import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Json;
 import com.github.catvod.utils.Util;
@@ -28,7 +27,7 @@ public class Decoder {
         try (Response res = OkHttp.newCall(url, tag).execute()) {
             // TV：HTTP 错误页（502/404 的 HTML）此前被当配置正文解析，报错还看不出是状态码问题；
             // 明确抛错后 VodConfig 才能重试/回退缓存。手机保持原行为。
-            if (Util.isLeanback() && !res.isSuccessful()) throw new IOException("HTTP " + res.code() + " " + res.request().url().host());
+            if (com.fongmi.android.tv.utils.Util.isLeanback() && !res.isSuccessful()) throw new IOException("HTTP " + res.code() + " " + res.request().url().host());
             HttpUrl httpUrl = res.request().url();
             int size = HttpUrl.parse(url).querySize();
             if (httpUrl.querySize() == size) url = httpUrl.toString();
