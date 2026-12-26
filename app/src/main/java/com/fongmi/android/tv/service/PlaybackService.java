@@ -37,6 +37,7 @@ import com.fongmi.android.tv.player.lyrics.LyricsLine;
 import com.fongmi.android.tv.player.lyrics.LyricsResult;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.utils.Task;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
@@ -146,6 +147,11 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // TV quick re-entry can revive a service that shutdown() already
+        // marked not running but onDestroy has not run yet: startService
+        // cancels the pending destroy and only onStartCommand fires, so
+        // restore the flag or isPlayerAvailable() stays false all session.
+        if (Util.isLeanback() && !running && player != null && !player.isReleased()) running = true;
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service startCommand action=%s flags=%d startId=%d %s", intent == null ? null : intent.getAction(), flags, startId, serviceState());
         if (intent != null) handleAction(intent.getAction());
         return super.onStartCommand(intent, flags, startId);

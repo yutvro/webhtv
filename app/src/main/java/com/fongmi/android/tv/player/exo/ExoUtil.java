@@ -332,6 +332,13 @@ public class ExoUtil {
                 || ExoAdPlaylistDataSource.isKnownLive(spec.getUri());
         if (!knownLive) return;
         boolean lowLatency = hint == ExoLiveSignal.Kind.LOW_LATENCY_LIVE;
+        // TV HLS/DASH live: keep Media3's playlist-derived default on
+        // every entry, like the first entry before KNOWN_LIVE was
+        // remembered. The guessed 15s target offset only applied from
+        // the second entry on and could clamp the start position to
+        // the oldest edge of a short IPTV window, looping rebuffer.
+        // RTSP/RTMP and low-latency keep their explicit configuration.
+        if (com.fongmi.android.tv.utils.Util.isLeanback() && !schemeLive && !lowLatency) return;
         // TV live: no speed chase (1.0/1.0, like a plain player) and a
         // deeper target offset, so catch-up never eats the thin live
         // buffer. Mobile keeps the previous offsets/speeds.

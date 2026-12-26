@@ -11,6 +11,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.exoplayer.source.preload.PreCacheHelper;
 
@@ -123,6 +124,17 @@ public class PreCache implements Player.Listener {
                     + " mime=" + eligibility.mimeType());
         }
         if (!enabled || !eligibility.eligible()) return;
+        // TV known-live: never create the helper at all. On re-entry the
+        // same URL is already remembered live, yet the helper used to be
+        // created unconditionally and only released once a later callback
+        // noticed the live timeline, refreshing the live playlist in
+        // competition with foreground playback meanwhile.
+        if (Util.isLeanback() && isKnownLiveItem(mediaItem)) {
+            if (BuildConfig.DEBUG) Log.i(TAG, "start skipped reason=known-live");
+            PlaybackTrace.log("exo-preload", this.playbackTraceId,
+                    "event=skipped reason=known-live");
+            return;
+        }
         boolean automaticPreload = PlaybackPerformanceSetting.isAuto(
                 PlayerSetting.EXO,
                 PlaybackPerformanceCatalog.PRELOAD);
@@ -276,6 +288,16 @@ public class PreCache implements Player.Listener {
         } else if (isStopped(state)) {
             cancel();
         }
+    }
+
+    @Override
+    public void onTimelineChanged(@NonNull Timeline timeline, int reason) {
+        // TV live: the timeline turning live is itself the release
+        // trigger. Without it the helper waited for first frame / READY /
+        // a 5s tick, and a tick queued before BUFFERING is invalidated
+        // by the generation bump, so a rebuffer loop could keep the
+        // helper alive refreshing the live playlist indefinitely.
+        if (Util.isLeanback() && helper != null) check();
     }
 
     @Override
@@ -732,6 +754,15 @@ public class PreCache implements Player.Listener {
             current = current.getCause();
         }
         return details.toString();
+    }
+
+    private boolean isKnownLiveItem(MediaItem mediaItem) {
+        if (mediaItem == null || mediaItem.localConfiguration == null) return false;
+        String scheme = mediaItem.localConfiguration.uri.getScheme();
+        if ("rtsp".equalsIgnoreCase(scheme) || "rtmp".equalsIgnoreCase(scheme)
+                || "rtsps".equalsIgnoreCase(scheme) || "rtmps".equalsIgnoreCase(scheme)) return true;
+        return ExoLiveSignal.isLive(ExoLiveSignal.current())
+                || ExoAdPlaylistDataSource.isKnownLive(mediaItem.localConfiguration.uri);
     }
 
     private PreCacheEligibility eligibility(MediaItem mediaItem) {

@@ -42,10 +42,15 @@ jobs:
         run: |
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 
-      - name: Build debug APKs (arm64 only)
+      # TV-only batch (2026-12-26): build only the leanback APK, do not
+      # build mobile. To restore mobile builds, add
+      # :app:assembleMobileArm64_v8aDebug back to the gradle line below
+      # and re-add the "Upload mobile debug APK" step (name
+      # tv-mobile-debug-apk, path dist/*mobile*.apk).
+      - name: Build debug APKs (leanback only)
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleMobileArm64_v8aDebug :app:assembleLeanbackArmeabi_v7aDebug --no-daemon
+          ./gradlew :app:assembleLeanbackArmeabi_v7aDebug --no-daemon
 
       - name: Collect artifacts
         run: |
@@ -54,13 +59,6 @@ jobs:
           find app/build/outputs/apk -name "*.apk" -path "*debug*" | tee /tmp/apks.txt
           cp $(cat /tmp/apks.txt) dist/
           ls -lh dist/
-
-      - name: Upload mobile debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: tv-mobile-debug-apk
-          path: dist/*mobile*.apk
-          if-no-files-found: error
 
       - name: Upload leanback debug APK
         uses: actions/upload-artifact@v4
