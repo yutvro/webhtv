@@ -345,6 +345,16 @@ public class PreCache implements Player.Listener {
         }
         int state = player.getPlaybackState();
         if (isStopped(state)) return false;
+        // TV live: release the preload helper as soon as the timeline says
+        // live, before the 20s safe-buffer gate below. Live buffer rarely
+        // reaches that gate, so the helper used to stay alive all session
+        // re-fetching the live playlist in competition with foreground
+        // playback (OK影视 has no such layer). Mobile keeps its old order.
+        if (Util.isLeanback() && player.isCurrentMediaItemLive()) {
+            transition(PreloadLifecycleTracker.State.SKIPPED, "live", "generation=%d", generation);
+            stop("live");
+            return false;
+        }
         if (seekPreloadSuppressed) {
             SafeBufferStatus status = getSafeBufferStatus();
             if (!shouldReleaseSeekPreloadSuppression(state, player.isPlaying(), status.loading(), status.safe())) {

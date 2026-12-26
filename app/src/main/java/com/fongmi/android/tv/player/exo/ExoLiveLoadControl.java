@@ -9,6 +9,8 @@ import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
 
+import com.fongmi.android.tv.utils.Util;
+
 /**
  * Live-only start/rebuffer thresholds wrapped around the configured
  * (VOD-tuned, possibly high-buffer / learning) load control.
@@ -41,7 +43,14 @@ final class ExoLiveLoadControl implements LoadControl {
                 && parameters.targetLiveOffsetUs != C.TIME_UNSET;
     }
 
+    // TV live aligns with plain Media3/OK影视 defaults (2.5s start, 5s
+    // after rebuffer): resuming at 1s/2s on a weak TV network drains in
+    // half a second and loops stall-play-stall. Mobile keeps 1s/2s.
+    static final int TV_LIVE_START_BUFFER_MS = 2_500;
+    static final int TV_LIVE_REBUFFER_MS = 5_000;
+
     static int liveThresholdMs(boolean rebuffering) {
+        if (Util.isLeanback()) return rebuffering ? TV_LIVE_REBUFFER_MS : TV_LIVE_START_BUFFER_MS;
         return rebuffering ? LIVE_REBUFFER_MS : LIVE_START_BUFFER_MS;
     }
 

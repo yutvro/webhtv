@@ -240,7 +240,10 @@ public class ExoUtil {
                     ? buildAutomaticBandwidthMeter(App.get())
                     : buildEnhancedBandwidthMeter(App.get()));
         }
-        if (schedulingSettings.dynamicSchedulingEnabled()) {
+        // TV: Media3 default scheduling; dynamic scheduling is an
+        // experiment weak TV SoCs pay for in dropped frames.
+        if (schedulingSettings.dynamicSchedulingEnabled()
+                && !com.fongmi.android.tv.utils.Util.isLeanback()) {
             builder.experimentalSetDynamicSchedulingEnabled(true);
         }
         ExoPlayer player = builder.build();
@@ -263,7 +266,11 @@ public class ExoUtil {
                 player.addAnalyticsListener(new LegacyAdaptiveVideoProfileController(trackSelector, profile, profiles));
             }
         }
-        if (BuildConfig.DEBUG) player.addAnalyticsListener(new EventLogger());
+        // TV debug builds: EventLogger only with the Debug switch on, so
+        // live playback carries no full event logging by default.
+        if (BuildConfig.DEBUG && (!com.fongmi.android.tv.utils.Util.isLeanback()
+                || com.github.catvod.crawler.SpiderDebug.isEnabled()))
+            player.addAnalyticsListener(new EventLogger());
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
         player.setPlayWhenReady(true);
@@ -325,12 +332,16 @@ public class ExoUtil {
                 || ExoAdPlaylistDataSource.isKnownLive(spec.getUri());
         if (!knownLive) return;
         boolean lowLatency = hint == ExoLiveSignal.Kind.LOW_LATENCY_LIVE;
+        // TV live: no speed chase (1.0/1.0, like a plain player) and a
+        // deeper target offset, so catch-up never eats the thin live
+        // buffer. Mobile keeps the previous offsets/speeds.
+        boolean tv = com.fongmi.android.tv.utils.Util.isLeanback() && !lowLatency;
         builder.setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(lowLatency ? 3_000 : 12_000)
-                .setMinOffsetMs(lowLatency ? 2_000 : 8_000)
-                .setMaxOffsetMs(lowLatency ? 6_000 : 30_000)
-                .setMinPlaybackSpeed(lowLatency ? 0.95f : 0.97f)
-                .setMaxPlaybackSpeed(lowLatency ? 1.05f : 1.03f)
+                .setTargetOffsetMs(lowLatency ? 3_000 : tv ? 15_000 : 12_000)
+                .setMinOffsetMs(lowLatency ? 2_000 : tv ? 12_000 : 8_000)
+                .setMaxOffsetMs(lowLatency ? 6_000 : tv ? 45_000 : 30_000)
+                .setMinPlaybackSpeed(lowLatency ? 0.95f : tv ? 1.0f : 0.97f)
+                .setMaxPlaybackSpeed(lowLatency ? 1.05f : tv ? 1.0f : 1.03f)
                 .build());
     }
 
@@ -427,8 +438,11 @@ public class ExoUtil {
         builder.setMaxVideoBitrate(limit.maxVideoBitrate());
         builder.setMaxVideoFrameRate(limit.frameRate());
         builder.setExceedVideoConstraintsIfNecessary(true);
-        builder.setAllowVideoNonSeamlessAdaptiveness(true);
-        builder.setAllowVideoMixedMimeTypeAdaptiveness(true);
+        // TV: no non-seamless/mixed-codec ABR switches (each flushes the
+        // TV MediaCodec); plain seamless adaptation like OK影视.
+        boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();
+        builder.setAllowVideoNonSeamlessAdaptiveness(!tv);
+        builder.setAllowVideoMixedMimeTypeAdaptiveness(!tv);
         builder.setForceHighestSupportedBitrate(false);
     }
 
@@ -574,7 +588,13 @@ public class ExoUtil {
     private static int getSupportedTrackBitrate(android.media.MediaCodecInfo.VideoCapabilities caps, int fallback) {
         try {
             Range<Integer> range = caps.getBitrateRange();
-            return range == null ? fallback : Math.max(1_000_000, range.getUpper());
+            if (range == null) return fallback;
+            // TV: the tier bitrate is a real cap, not the decoder's
+            // advertised maximum (often 40Mbps+), so ABR cannot pick a
+            // live variant the TV network/decoder cannot sustain.
+            if (com.fongmi.android.tv.utils.Util.isLeanback())
+                return Math.max(1_000_000, Math.min(fallback, range.getUpper()));
+            return Math.max(1_000_000, range.getUpper());
         } catch (Exception e) {
             return fallback;
         }
@@ -842,7 +862,11 @@ public class ExoUtil {
         }
         ExoFrameSchedulingRendererSettings.from(frameSchedulingDecision)
                 .apply(factory);
-        if (PlaybackPerformanceSetting.isLateDropInputEnabled()) factory.experimentalSetLateThresholdToDropDecoderInputUs(ENHANCED_LATE_THRESHOLD_TO_DROP_INPUT_US);
+        // TV: no 5ms late-input dropping; decoder queue jitter on TV
+        // would otherwise drop frames in bursts.
+        if (PlaybackPerformanceSetting.isLateDropInputEnabled()
+                && !com.fongmi.android.tv.utils.Util.isLeanback())
+            factory.experimentalSetLateThresholdToDropDecoderInputUs(ENHANCED_LATE_THRESHOLD_TO_DROP_INPUT_US);
         return factory.setEnableDecoderFallback(PlaybackPerformanceSetting.isDecoderFallbackEnabled()).setExtensionRendererMode(Math.max(audioRenderMode, videoRenderMode));
     }
 

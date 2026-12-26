@@ -157,6 +157,13 @@ public final class ExoCompressedAudioDirectPolicy
     public AudioOffloadSupport getAudioOffloadSupport(
             Format format, AudioAttributes audioAttributes) {
         if (!audioPassthroughEnabled) return AudioOffloadSupport.DEFAULT_UNSUPPORTED;
+        // TV: no standard offload for AAC/MP3 either (see
+        // supportsEncodedFrames); PCM decode keeps the audio clock even.
+        if (com.fongmi.android.tv.utils.Util.isLeanback()) {
+            OutputKey key = OutputKey.from(format);
+            if (key != null && isAacOrMp3(key.encoding()))
+                return AudioOffloadSupport.DEFAULT_UNSUPPORTED;
+        }
         AudioOffloadSupport standard = standardProvider.getAudioOffloadSupport(
                 format, audioAttributes);
         if (standard.isFormatSupported) {
@@ -503,7 +510,24 @@ public final class ExoCompressedAudioDirectPolicy
                 "test");
     }
 
+    private static boolean isAacOrMp3(int encoding) {
+        return switch (encoding) {
+            case C.ENCODING_MP3,
+                    C.ENCODING_AAC_LC,
+                    C.ENCODING_AAC_HE_V1,
+                    C.ENCODING_AAC_HE_V2,
+                    C.ENCODING_AAC_XHE,
+                    C.ENCODING_AAC_ELD -> true;
+            default -> false;
+        };
+    }
+
     static boolean supportsEncodedFrames(int encoding) {
+        // TV: AAC/MP3 decode to PCM like OK影视. Vendor-direct/offload on
+        // TV HALs advances the audio clock unevenly and drags video sync
+        // into a stall-play loop. AC3/DTS passthrough is unaffected (not
+        // handled here). Mobile unchanged.
+        if (com.fongmi.android.tv.utils.Util.isLeanback()) return false;
         return switch (encoding) {
             case C.ENCODING_MP3,
                     C.ENCODING_AAC_LC,
