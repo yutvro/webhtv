@@ -50,7 +50,23 @@ jobs:
       - name: Build debug APKs (leanback only)
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleLeanbackArmeabi_v7aDebug --no-daemon
+          set -o pipefail
+          ./gradlew :app:assembleLeanbackArmeabi_v7aDebug --no-daemon 2>&1 | tee build.log
+
+      # Surface compile errors as public annotations so they can be read
+      # without a GitHub login (full logs require auth).
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|FAILED|What went wrong" -A 2 build.log | tail -n 60 > /tmp/errors.txt || true
+            if [ ! -s /tmp/errors.txt ]; then tail -n 40 build.log > /tmp/errors.txt; fi
+            while IFS= read -r line; do
+              esc=${line//%/%25}
+              esc=${esc//$'\r'/%0D}
+              echo "::error title=Build error::$esc"
+            done < /tmp/errors.txt
+          fi
 
       - name: Collect artifacts
         run: |
