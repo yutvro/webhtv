@@ -8,6 +8,7 @@ import androidx.startup.Initializer;
 import com.fongmi.android.tv.event.EventIndex;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.player.mpv.PlaybackRecoveryMonitor;
+import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.ui.activity.CrashActivity;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.net.OkHttp;
@@ -32,6 +33,8 @@ public class Startup implements Initializer<Void> {
         Logger.addLogAdapter(new AndroidLogAdapter(PrettyFormatStrategy.newBuilder().methodCount(0).showThreadInfo(false).tag("TV").build()));
         EventBus.builder().addIndex(new EventIndex()).installDefaultEventBus();
         OkHttp.dns().setDoh(() -> Doh.objectFrom(Setting.getDoh()));
+        // TV：DoH 一时失败回退系统 DNS，避免冷启动配置域名解不出直接空源；手机保持原行为。
+        if (Util.isLeanback()) OkHttp.dns().setSystemFallback(true);
         return null;
     }
 

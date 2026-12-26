@@ -19,8 +19,10 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.setting.CustomCspSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
 import com.fongmi.android.tv.utils.UrlUtil;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.bean.Header;
 import com.github.catvod.bean.Proxy;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
 import com.google.gson.JsonObject;
 
@@ -196,7 +198,16 @@ public class LiveConfig extends BaseConfig {
 
     private void initLive(Config config, JsonObject object) {
         String spider = Json.safeString(object, "spider");
-        BaseLoader.get().parseJar(spider, false);
+        if (Util.isLeanback()) {
+            // TV：同 VodConfig，jar 失败不拖垮直播列表，真正用 spider 时再试加载。
+            try {
+                BaseLoader.get().parseJar(spider, false);
+            } catch (Throwable e) {
+                SpiderDebug.log("live-config", "spider jar load failed, keep lives error=%s", e.toString());
+            }
+        } else {
+            BaseLoader.get().parseJar(spider, false);
+        }
         setLives(Json.safeListElement(object, "lives").stream().map(e -> Live.objectFrom(e, spider)).distinct().collect(Collectors.toCollection(ArrayList::new)));
         finishLive(config, spider);
     }

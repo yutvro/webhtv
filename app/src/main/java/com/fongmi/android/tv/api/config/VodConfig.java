@@ -17,13 +17,19 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.setting.CustomCspSetting;
 import com.fongmi.android.tv.setting.PySourceSetting;
 import com.fongmi.android.tv.utils.UrlUtil;
+import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.bean.Header;
 import com.github.catvod.bean.Proxy;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
+import com.github.catvod.utils.Path;
 import com.google.gson.JsonObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -125,8 +131,95 @@ public class VodConfig extends BaseConfig {
 
     @Override
     protected void load(Config config) throws Throwable {
-        String json = Decoder.getJson(UrlUtil.convert(config.getUrl()), TAG);
-        checkJson(config, Json.parse(json).getAsJsonObject());
+        String url = config.getUrl();
+        // 手机保持原路径；TV 冷启动每次都联网取配置，DNS/网络一时失败就空源，
+        // 故 TV 走「快速失败重试一次 -> 回退上次可用缓存」，见 loadLeanback。
+        if (!Util.isLeanback() || url == null || !url.startsWith("http")) {
+            String json = Decoder.getJson(UrlUtil.convert(url), TAG);
+            checkJson(config, Json.parse(json).getAsJsonObject());
+            return;
+        }
+        loadLeanback(config, url);
+    }
+
+    private void loadLeanback(Config config, String url) throws Throwable {
+        Throwable last = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long start = System.currentTimeMillis();
+            try {
+                String json = Decoder.getJson(UrlUtil.convert(url), TAG);
+                JsonObject object = Json.parse(json).getAsJsonObject();
+                if (!isUsableConfig(object)) throw new Exception("Config json has no sites/urls/lives");
+                checkJson(config, object);
+                // 解析成功后才落缓存：坏内容/半截内容永远进不了缓存。
+                writeCache(url, json);
+                return;
+            } catch (Throwable e) {
+                last = e;
+                if (isCanceled(e) || Thread.currentThread().isInterrupted()) throw e;
+                SpiderDebug.log("vod-config", "load attempt=%s failed cost=%sms error=%s", attempt, System.currentTimeMillis() - start, e.toString());
+                // 只对快速失败（DNS 失败/连接被拒等）重试；已耗满超时的不再叠加一次长等。
+                if (attempt == 0 && System.currentTimeMillis() - start < 15000) Thread.sleep(800);
+                else break;
+            }
+        }
+        String cached = readCache(url);
+        if (cached != null) {
+            SpiderDebug.log("vod-config", "network load failed, fallback to last usable cache error=%s", String.valueOf(last));
+            checkJson(config, Json.parse(cached).getAsJsonObject());
+            return;
+        }
+        throw last;
+    }
+
+    private boolean isUsableConfig(JsonObject object) {
+        if (object == null || object.has("msg")) return false;
+        return hasEntries(object, "sites") || hasEntries(object, "urls") || hasEntries(object, "lives");
+    }
+
+    private boolean hasEntries(JsonObject object, String key) {
+        if (!object.has(key)) return false;
+        if (object.get(key).isJsonArray()) return !object.getAsJsonArray(key).isEmpty();
+        return object.get(key).isJsonPrimitive() && !object.get(key).getAsString().trim().isEmpty();
+    }
+
+    private File cacheFile(String url) {
+        File dir = new File(Path.files(), "config-cache");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, "vod-" + com.github.catvod.utils.Util.md5(url) + ".json");
+    }
+
+    /** 原子写：先写同目录临时文件并刷盘，再 rename 替换，杀进程最多留临时文件，旧缓存不写坏。 */
+    private void writeCache(String url, String json) {
+        File target = cacheFile(url);
+        File temp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream os = new FileOutputStream(temp)) {
+            os.write(json.getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            os.getFD().sync();
+        } catch (Throwable e) {
+            SpiderDebug.log("vod-config", "cache write failed error=%s", e.toString());
+            temp.delete();
+            return;
+        }
+        if (!temp.renameTo(target)) {
+            SpiderDebug.log("vod-config", "cache rename failed, keep old cache");
+            temp.delete();
+        }
+    }
+
+    private String readCache(String url) {
+        try {
+            File file = cacheFile(url);
+            if (!Path.exists(file) || file.length() > 16 * 1024 * 1024) return null;
+            String json = Path.read(file);
+            if (json == null || json.isEmpty()) return null;
+            JsonObject object = Json.parse(json).getAsJsonObject();
+            return isUsableConfig(object) ? json : null;
+        } catch (Throwable e) {
+            SpiderDebug.log("vod-config", "cache read failed error=%s", e.toString());
+            return null;
+        }
     }
 
     @Override
@@ -204,7 +297,17 @@ public class VodConfig extends BaseConfig {
 
     private void initSite(Config config, JsonObject object) {
         String spider = resolveRelative(config.getUrl(), Json.safeString(object, "spider"));
-        BaseLoader.get().parseJar(spider, true);
+        if (Util.isLeanback()) {
+            // TV：jar 下载/校验失败不许拖垮整份配置（此前在此抛错，站点列表根本没机会赋值，
+            // 表现为配置取得失败+空源）。站点先照常列出，真正用 spider 时 getSpider 会再试加载。
+            try {
+                BaseLoader.get().parseJar(spider, true);
+            } catch (Throwable e) {
+                SpiderDebug.log("vod-config", "spider jar load failed, keep sites error=%s", e.toString());
+            }
+        } else {
+            BaseLoader.get().parseJar(spider, true);
+        }
         setSites(Json.safeListElement(object, "sites").stream().map(e -> Site.objectFrom(e, spider)).distinct().collect(Collectors.toCollection(ArrayList::new)));
         getSites().forEach(site -> {
             site.setJar(resolveRelative(config.getUrl(), site.getJar()));

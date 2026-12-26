@@ -15,6 +15,8 @@ import com.github.catvod.utils.Util;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -172,12 +174,55 @@ public class JarLoader {
             if (!md5.isEmpty() && Util.equals(jar, md5)) {
                 load(key, Path.jar(jar));
             } else if (jar.startsWith("http")) {
-                File target = Path.jar(jar);
-                if (target.exists()) { target.setWritable(true); target.delete(); }
-                load(key, Download.create(jar, target).get());
+                if (com.fongmi.android.tv.utils.Util.isLeanback()) {
+                    loadHttpAtomic(key, jar, md5);
+                } else {
+                    File target = Path.jar(jar);
+                    if (target.exists()) { target.setWritable(true); target.delete(); }
+                    load(key, Download.create(jar, target).get());
+                }
             } else if (jar.startsWith("file")) {
                 load(key, Path.local(jar));
             }
+        }
+    }
+
+    /**
+     * TV 专用：先下到同目录临时文件，校验通过才原子替换旧 jar。
+     * 此前是先删旧 jar 再直写目标文件，下载失败/中途杀进程就把上次可用的 jar 一起毁掉，
+     * 且 Download 失败抛错冒泡成整份配置失败。失败时保留并加载旧 jar（旧版 spider 好过空源）。
+     */
+    private void loadHttpAtomic(String key, String jar, String md5) {
+        File target = Path.jar(jar);
+        File temp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try {
+            if (temp.exists()) { temp.setWritable(true); temp.delete(); }
+            Download.create(jar, temp).get();
+            if (!isValidJar(temp, md5)) throw new IOException("Downloaded jar invalid (size/md5/magic)");
+            if (target.exists()) target.setWritable(true);
+            if (!temp.renameTo(target)) {
+                // rename 失败才走删除后改名；此时新 jar 已校验完整，窗口只剩改名本身。
+                if (target.exists()) target.delete();
+                if (!temp.renameTo(target)) throw new IOException("Jar rename failed");
+            }
+            load(key, target);
+        } catch (Throwable e) {
+            SpiderDebug.log("jar-loader", "atomic download failed key=%s keepOld=%s error=%s", key, Path.exists(target), e.toString());
+            if (temp.exists()) { temp.setWritable(true); temp.delete(); }
+            if (Path.exists(target)) load(key, target);
+            else if (e instanceof RuntimeException runtime) throw runtime;
+            else throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    private boolean isValidJar(File file, String md5) {
+        if (!Path.exists(file)) return false;
+        if (md5 != null && !md5.isEmpty() && !Util.md5(file).equalsIgnoreCase(md5)) return false;
+        // jar 本质是 zip，伪装成 .jpg 的 spider 也是 PK 头；挡住 HTML 错误页/半截文件冒充 jar。
+        try (FileInputStream is = new FileInputStream(file)) {
+            return is.read() == 'P' && is.read() == 'K';
+        } catch (IOException e) {
+            return false;
         }
     }
 

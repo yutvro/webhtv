@@ -24,6 +24,7 @@ public class OkDns implements Dns {
     private final ConcurrentHashMap<String, String> map;
     private volatile Supplier<Doh> supplier;
     private volatile DnsOverHttps doh;
+    private volatile boolean systemFallback;
 
     public OkDns() {
         this.map = new ConcurrentHashMap<>();
@@ -37,6 +38,11 @@ public class OkDns implements Dns {
 
     public synchronized void setDoh(Supplier<Doh> supplier) {
         this.supplier = supplier;
+    }
+
+    /** DoH 解析失败时是否回退系统 DNS。默认关（手机不变），TV 启动时打开。 */
+    public void setSystemFallback(boolean systemFallback) {
+        this.systemFallback = systemFallback;
     }
 
     public void clear() {
@@ -59,7 +65,16 @@ public class OkDns implements Dns {
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
         Supplier<Doh> supplier = this.supplier;
         if (supplier != null) initDoh(supplier);
-        return (doh != null ? doh : Dns.SYSTEM).lookup(get(hostname));
+        String target = get(hostname);
+        if (doh == null) return Dns.SYSTEM.lookup(target);
+        try {
+            List<InetAddress> result = doh.lookup(target);
+            if (!result.isEmpty() || !systemFallback) return result;
+        } catch (UnknownHostException e) {
+            // 此前 DoH 一失败就直接 UnknownHost（错误提示只剩域名），系统 DNS 明明能解也不试。
+            if (!systemFallback) throw e;
+        }
+        return Dns.SYSTEM.lookup(target);
     }
 
     private synchronized void initDoh(Supplier<Doh> supplier) {

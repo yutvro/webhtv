@@ -25,6 +25,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
+import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
@@ -246,6 +247,25 @@ public class ExoUtil {
                 && !com.fongmi.android.tv.utils.Util.isLeanback()) {
             builder.experimentalSetDynamicSchedulingEnabled(true);
         }
+        // TV live: no speed chase. Media3's fallback live speed control
+        // plays at up to 1.03x whenever the position drifts behind the
+        // target live offset; that 3% overrun drains a few seconds of
+        // forward buffer over a few minutes, stalls, recovers at the
+        // rebuffer threshold and repeats on the same channel. Pinning
+        // only the fallback speeds to 1.0 leaves the playlist-derived
+        // target offset untouched (no guessed offset to clamp a short
+        // IPTV window) and covers a first entry whose live-ness is not
+        // known before playback, which no MediaItem live configuration
+        // can reach. An explicit live configuration (RTSP/RTMP already
+        // 1.0/1.0, low-latency 0.95/1.05) still wins over the fallback.
+        // VOD never consults the live speed control; mobile is unchanged.
+        if (com.fongmi.android.tv.utils.Util.isLeanback()) {
+            builder.setLivePlaybackSpeedControl(
+                    new DefaultLivePlaybackSpeedControl.Builder()
+                            .setFallbackMinPlaybackSpeed(1.0f)
+                            .setFallbackMaxPlaybackSpeed(1.0f)
+                            .build());
+        }
         ExoPlayer player = builder.build();
         diagnostics.attach(player);
         PlaybackAnalyticsListener.reset();
@@ -332,12 +352,15 @@ public class ExoUtil {
                 || ExoAdPlaylistDataSource.isKnownLive(spec.getUri());
         if (!knownLive) return;
         boolean lowLatency = hint == ExoLiveSignal.Kind.LOW_LATENCY_LIVE;
-        // TV HLS/DASH live: keep Media3's playlist-derived default on
-        // every entry, like the first entry before KNOWN_LIVE was
-        // remembered. The guessed 15s target offset only applied from
-        // the second entry on and could clamp the start position to
-        // the oldest edge of a short IPTV window, looping rebuffer.
-        // RTSP/RTMP and low-latency keep their explicit configuration.
+        // TV HLS/DASH live: keep Media3's playlist-derived default
+        // offset on every entry, like the first entry before KNOWN_LIVE
+        // was remembered. The guessed 15s target offset only applied
+        // from the second entry on and could clamp the start position
+        // to the oldest edge of a short IPTV window, looping rebuffer.
+        // No speed chase is enforced separately by the player builder's
+        // fallback live speed control (1.0/1.0), so returning here no
+        // longer re-enables Media3's 0.97-1.03 catch-up. RTSP/RTMP and
+        // low-latency keep their explicit configuration below.
         if (com.fongmi.android.tv.utils.Util.isLeanback() && !schemeLive && !lowLatency) return;
         // TV live: no speed chase (1.0/1.0, like a plain player) and a
         // deeper target offset, so catch-up never eats the thin live
