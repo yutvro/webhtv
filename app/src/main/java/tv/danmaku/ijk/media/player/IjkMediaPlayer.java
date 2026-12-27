@@ -20,7 +20,6 @@ import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
 import java.security.InvalidParameterException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -881,21 +880,32 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
     }
 
     public void setDataSource(String str, Map<String, String> map) {
-        for (String str2 : Arrays.asList("User-Agent", "User-Agent".toLowerCase())) {
-            if (map.containsKey(str2)) {
-                setOption(1, "user_agent", map.get(str2));
-                map.remove(str2);
+        // Copy first: never mutate the caller's map (the same headers may
+        // already be held by the HLS proxy session). UA matching is
+        // case-insensitive: sources send "USER-AGENT"/"User-agent" too,
+        // and only the exact two spellings used to reach user_agent, the
+        // rest leaking into the raw headers block.
+        Map<String, String> headers = map == null
+                ? new java.util.HashMap<>() : new java.util.HashMap<>(map);
+        for (String key : new java.util.ArrayList<>(headers.keySet())) {
+            if (key != null && "User-Agent".equalsIgnoreCase(key)) {
+                String ua = headers.remove(key);
+                if (!TextUtils.isEmpty(ua)) {
+                    setOption(1, "user_agent", ua);
+                }
             }
         }
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, String> entry : map.entrySet()) {
-            String value = entry.getValue();
-            sb.append(entry.getKey());
-            sb.append(":");
-            if (!TextUtils.isEmpty(value)) {
-                sb.append(value);
+        if (!headers.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String value = entry.getValue();
+                sb.append(entry.getKey());
+                sb.append(":");
+                if (!TextUtils.isEmpty(value)) {
+                    sb.append(value);
+                }
+                sb.append("\r\n");
             }
-            sb.append("\r\n");
             setOption(1, "headers", sb.toString());
         }
         setDataSource(str);

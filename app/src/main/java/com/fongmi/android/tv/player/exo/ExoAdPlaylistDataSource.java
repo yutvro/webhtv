@@ -289,7 +289,14 @@ final class ExoAdPlaylistDataSource implements DataSource {
     static void markKnownLive(@Nullable Uri uri) {
         if (uri == null) return;
         long now = System.currentTimeMillis();
+        boolean newlyKnown = !KNOWN_LIVE.containsKey(uri.toString());
         KNOWN_LIVE.put(uri.toString(), now);
+        // A live playlist must never be served from the disk cache on a
+        // later refresh: the preload helper may have written the
+        // first-entry copy before live-ness was known, and that stale
+        // span pins playback to an old live window. Evict once, when the
+        // URI is first learned live; reads bypass the cache from then on.
+        if (newlyKnown) MediaSourceFactory.evictCachedPlaylist(uri);
         if (KNOWN_LIVE.size() > KNOWN_LIVE_MAX) {
             String oldest = null;
             long oldestAt = Long.MAX_VALUE;

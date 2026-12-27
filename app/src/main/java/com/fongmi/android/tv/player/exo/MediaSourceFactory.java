@@ -11,8 +11,10 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PriorityTaskManager;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
@@ -43,10 +45,14 @@ import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
 
 public class MediaSourceFactory implements MediaSource.Factory {
 
@@ -60,8 +66,40 @@ public class MediaSourceFactory implements MediaSource.Factory {
     private static final PriorityTaskManager PLAYBACK_PRIORITY_MANAGER = new PriorityTaskManager();
     private static final CacheCapacityState CACHE_CAPACITY_STATE = new CacheCapacityState();
 
+    // The shared player client allows 30s connect/read timeouts. For live
+    // that delays error detection past the live window: a hung playlist
+    // refresh or segment holds the loader for 30s before the load-error
+    // retry can run, while a plain Media3 player (8s defaults) recovers
+    // inside the window. EXO playback therefore uses a derivative client
+    // (same pool, dispatcher, proxy, DNS and interceptors) with tighter
+    // timeouts. Read timeout is inactivity between bytes, not a total
+    // transfer budget, so slow-but-moving VOD transfers are unaffected;
+    // an endpoint that takes over 15s to first byte now fails into the
+    // retry policy instead of succeeding on the first attempt.
+    private static final long CONNECT_TIMEOUT_MS = 10_000L;
+    private static final long READ_TIMEOUT_MS = 15_000L;
+    private static volatile OkHttpClient playbackHttpClient;
+
     private static StandaloneDatabaseProvider databaseProvider;
     private static Cache cache;
+
+    private static OkHttpClient playbackHttpClient() {
+        OkHttpClient client = playbackHttpClient;
+        if (client == null) {
+            synchronized (MediaSourceFactory.class) {
+                client = playbackHttpClient;
+                if (client == null) {
+                    client = OkHttp.player().newBuilder()
+                            .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .writeTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .build();
+                    playbackHttpClient = client;
+                }
+            }
+        }
+        return client;
+    }
 
     /** 缓存重建时通知：下载管理器持有 CacheDataSource.Factory，须跟进最新缓存实例。 */
     public interface CacheListener {
@@ -111,11 +149,11 @@ public class MediaSourceFactory implements MediaSource.Factory {
             @Nullable ExoAssSession assSession) {
         this.dolbyVisionPlaybackState = dolbyVisionPlaybackState;
         this.assSession = assSession;
-        defaultMediaSourceFactory = new DefaultMediaSourceFactory(getDataSourceFactory(), getExtractorsFactory()).setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled());
+        defaultMediaSourceFactory = new DefaultMediaSourceFactory(getDataSourceFactory(), getExtractorsFactory()).setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled()).setLoadErrorHandlingPolicy(new ExoLoadErrorHandlingPolicy());
     }
 
     static DataSource.Factory createUpstreamDataSourceFactory(Map<String, String> headers) {
-        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(OkHttp.player());
+        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(playbackHttpClient());
         applyHeaders(factory, headers);
         DataSource.Factory upstream = new DefaultDataSource.Factory(App.get(), factory);
         DataSource.Factory recovered = new HttpEofRecoveryDataSource.Factory(upstream);
@@ -276,6 +314,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
         if (mediaItem.localConfiguration != null && OFFLINE_TAG.equals(mediaItem.localConfiguration.tag)) {
             return new DefaultMediaSourceFactory(getOfflineDataSourceFactory(), Media3DiagnosticBridge.extractors(getExtractorsFactory(), mediaItem))
                     .setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled())
+                    .setLoadErrorHandlingPolicy(new ExoLoadErrorHandlingPolicy())
                     .createMediaSource(mediaItem);
         }
         String url = mediaItem.requestMetadata.mediaUri != null ? mediaItem.requestMetadata.mediaUri.toString() : "";
@@ -286,6 +325,7 @@ public class MediaSourceFactory implements MediaSource.Factory {
             // Container ASS needs its attachments even when no external subtitle was configured.
             return new DefaultMediaSourceFactory(getDataSourceFactory(), Media3DiagnosticBridge.extractors(buildExtractorsFactory(fonts), mediaItem))
                     .setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled())
+                    .setLoadErrorHandlingPolicy(new ExoLoadErrorHandlingPolicy())
                     .createMediaSource(mediaItem);
         }
         else return defaultMediaSourceFactory.createMediaSource(mediaItem);
@@ -295,7 +335,8 @@ public class MediaSourceFactory implements MediaSource.Factory {
         ConcatenatingMediaSource2.Builder builder = new ConcatenatingMediaSource2.Builder();
         DefaultMediaSourceFactory sourceFactory = new DefaultMediaSourceFactory(getDataSourceFactory(),
                 Media3DiagnosticBridge.extractors(getExtractorsFactory(), mediaItem))
-                .setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled());
+                .setLoadOnlySelectedTracks(PlaybackPerformanceSetting.isLoadOnlySelectedTracksEnabled())
+                .setLoadErrorHandlingPolicy(new ExoLoadErrorHandlingPolicy());
         for (String split : url.split(CONCAT_SOURCE_SEPARATOR_REGEX)) {
             String[] info = split.split(CONCAT_DURATION_SEPARATOR_REGEX);
             if (info.length >= 2) builder.add(sourceFactory.createMediaSource(mediaItem.buildUpon().setUri(UrlUtil.uri(info[0])).build()), Long.parseLong(info[1]));
@@ -339,7 +380,10 @@ public class MediaSourceFactory implements MediaSource.Factory {
 
     private DataSource.Factory getDataSourceFactory() {
         if (dataSourceFactory == null) {
-            DataSource.Factory cacheDataSource = getCacheDataSource(new DefaultDataSource.Factory(App.get(), getHttpDataSourceFactory()));
+            DataSource.Factory upstreamFactory = new DefaultDataSource.Factory(App.get(), getHttpDataSourceFactory());
+            DataSource.Factory cacheDataSource = new LiveCacheBypassDataSource.Factory(
+                    getCacheDataSource(upstreamFactory),
+                    new HttpEofRecoveryDataSource.Factory(upstreamFactory));
             DataSource.Factory trackedDataSource = new PlaybackBytePositionDataSource.Factory(cacheDataSource);
             DataSource.Factory prioritized = new PriorityTaskDataSource.Factory(trackedDataSource, PLAYBACK_PRIORITY_MANAGER, C.PRIORITY_PLAYBACK, false);
             // Outermost so cached playlists stay original; filtering reapplies per read.
@@ -365,8 +409,114 @@ public class MediaSourceFactory implements MediaSource.Factory {
                 .setCacheWriteDataSinkFactory(null);
     }
 
+    /**
+     * Drop any cached copy of a playlist that turned out to be live. The
+     * preload helper writes the first-entry playlist into the disk cache
+     * before live-ness is known; without eviction a later refresh could
+     * be served that stale span. No-op when the cache was never created.
+     */
+    static synchronized void evictCachedPlaylist(@Nullable Uri uri) {
+        if (uri == null || cache == null) return;
+        try {
+            cache.removeResource(uri.toString());
+        } catch (RuntimeException ignored) {
+            // Cache eviction is best-effort; the bypass below still keeps
+            // known-live playlist reads off the cache.
+        }
+    }
+
+    /**
+     * Whether a request must bypass the disk cache. Manifests and live
+     * playlists change under a stable URI (token {@code .m3u} endpoints,
+     * {@code live.php} redirects), so a cached span is stale by
+     * definition: serving it on refresh pins playback to an old live
+     * window and stalls at its edge. Segments and progressive media keep
+     * the cache exactly as before.
+     */
+    static boolean bypassCache(@Nullable Uri uri) {
+        if (uri == null) return false;
+        if (ExoAdPlaylistDataSource.isKnownLive(uri)) return true;
+        String path = uri.getPath();
+        if (path == null) return false;
+        String lower = path.toLowerCase(java.util.Locale.US);
+        return lower.endsWith(".m3u8") || lower.endsWith(".m3u")
+                || lower.endsWith(".mpd");
+    }
+
+    /**
+     * Routes each open either through the disk cache or straight to the
+     * network upstream, per {@link #bypassCache(Uri)}. The decision is
+     * made at open time because known-live state is learned while
+     * playing, after the factory chain is already built.
+     */
+    private static final class LiveCacheBypassDataSource implements DataSource {
+
+        private final DataSource cached;
+        private final DataSource direct;
+        private DataSource active;
+
+        LiveCacheBypassDataSource(DataSource cached, DataSource direct) {
+            this.cached = cached;
+            this.direct = direct;
+        }
+
+        @Override
+        public void addTransferListener(TransferListener transferListener) {
+            cached.addTransferListener(transferListener);
+            direct.addTransferListener(transferListener);
+        }
+
+        @Override
+        public long open(DataSpec dataSpec) throws IOException {
+            active = bypassCache(dataSpec == null ? null : dataSpec.uri)
+                    ? direct : cached;
+            return active.open(dataSpec);
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            return active.read(buffer, offset, length);
+        }
+
+        @Nullable
+        @Override
+        public Uri getUri() {
+            return active == null ? null : active.getUri();
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return active == null ? Map.of() : active.getResponseHeaders();
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (active != null) active.close();
+            active = null;
+        }
+
+        static final class Factory implements DataSource.Factory {
+
+            private final DataSource.Factory cachedFactory;
+            private final DataSource.Factory directFactory;
+
+            Factory(DataSource.Factory cachedFactory,
+                    DataSource.Factory directFactory) {
+                this.cachedFactory = cachedFactory;
+                this.directFactory = directFactory;
+            }
+
+            @Override
+            public DataSource createDataSource() {
+                return new LiveCacheBypassDataSource(
+                        cachedFactory.createDataSource(),
+                        directFactory.createDataSource());
+            }
+        }
+    }
+
     private OkHttpDataSource.Factory getHttpDataSourceFactory() {
-        if (httpDataSourceFactory == null) httpDataSourceFactory = new OkHttpDataSource.Factory(OkHttp.player());
+        if (httpDataSourceFactory == null) httpDataSourceFactory = new OkHttpDataSource.Factory(playbackHttpClient());
         return httpDataSourceFactory;
     }
 

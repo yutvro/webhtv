@@ -324,7 +324,7 @@ public class ExoUtil {
         builder.setRequestMetadata(buildRequestMetadata(spec));
         builder.setMediaMetadata(spec.getMetadata());
         builder.setAdblock(Setting.isAdblock());
-        builder.setMimeType(spec.getFormat());
+        builder.setMimeType(resolveMimeType(spec));
         builder.setImageDurationMs(15000);
         builder.setMediaId(spec.getKey());
         builder.setDecode(decode);
@@ -332,6 +332,38 @@ public class ExoUtil {
         if (spec.isOffline()) builder.setTag(MediaSourceFactory.OFFLINE_TAG);
         else applyLiveConfiguration(builder, spec);
         return builder.build();
+    }
+
+    /**
+     * Mime type for the media item. An explicit format from the source
+     * always wins. Without one, Media3 only infers HLS from a {@code .m3u8}
+     * path, so token live endpoints ending in {@code .m3u} and opaque
+     * redirect endpoints (e.g. {@code live.php?id=...}) first went to the
+     * progressive extractor, failed to sniff the playlist text, and only
+     * played after the error retry rebuilt the item as HLS — an extra
+     * failed load (and a preload helper built on the wrong source type)
+     * on every entry. A {@code .m3u} path is unambiguously a playlist, and
+     * a URI already read as a live playlist or a live session hint is
+     * HLS/DASH manifest traffic, so name HLS up front for those. A bare
+     * {@code .php} first entry stays unforced: it can also redirect to a
+     * progressive VOD file, and the existing format retry covers it once,
+     * after which the known-live memory takes over.
+     */
+    private static String resolveMimeType(PlaySpec spec) {
+        String format = spec.getFormat();
+        if (format != null && !format.isBlank()) return format;
+        String path = spec.getUri() == null ? null : spec.getUri().getPath();
+        if (path != null && path.toLowerCase(java.util.Locale.US).endsWith(".m3u")) {
+            return MimeTypes.APPLICATION_M3U8;
+        }
+        if (path != null && path.toLowerCase(java.util.Locale.US).endsWith(".mpd")) {
+            return format;
+        }
+        if (ExoLiveSignal.isLive(ExoLiveSignal.current())
+                || ExoAdPlaylistDataSource.isKnownLive(spec.getUri())) {
+            return MimeTypes.APPLICATION_M3U8;
+        }
+        return format;
     }
 
     /**

@@ -124,12 +124,14 @@ public class PreCache implements Player.Listener {
                     + " mime=" + eligibility.mimeType());
         }
         if (!enabled || !eligibility.eligible()) return;
-        // TV known-live: never create the helper at all. On re-entry the
-        // same URL is already remembered live, yet the helper used to be
-        // created unconditionally and only released once a later callback
-        // noticed the live timeline, refreshing the live playlist in
-        // competition with foreground playback meanwhile.
-        if (Util.isLeanback() && isKnownLiveItem(mediaItem)) {
+        // Known-live (TV and mobile): never create the helper at all. On
+        // re-entry the same URL is already remembered live, yet the helper
+        // used to be created unconditionally and only released once a
+        // later callback noticed the live timeline, refreshing the live
+        // playlist (and writing it into the disk cache) in competition
+        // with foreground playback meanwhile. Preloading a live window
+        // ahead of the edge is impossible, so this loses nothing.
+        if (isKnownLiveItem(mediaItem)) {
             if (BuildConfig.DEBUG) Log.i(TAG, "start skipped reason=known-live");
             PlaybackTrace.log("exo-preload", this.playbackTraceId,
                     "event=skipped reason=known-live");
@@ -292,12 +294,12 @@ public class PreCache implements Player.Listener {
 
     @Override
     public void onTimelineChanged(@NonNull Timeline timeline, int reason) {
-        // TV live: the timeline turning live is itself the release
-        // trigger. Without it the helper waited for first frame / READY /
-        // a 5s tick, and a tick queued before BUFFERING is invalidated
-        // by the generation bump, so a rebuffer loop could keep the
-        // helper alive refreshing the live playlist indefinitely.
-        if (Util.isLeanback() && helper != null) check();
+        // Live (TV and mobile): the timeline turning live is itself the
+        // release trigger. Without it the helper waited for first frame /
+        // READY / a 5s tick, and a tick queued before BUFFERING is
+        // invalidated by the generation bump, so a rebuffer loop could
+        // keep the helper alive refreshing the live playlist indefinitely.
+        if (helper != null) check();
     }
 
     @Override
@@ -367,12 +369,12 @@ public class PreCache implements Player.Listener {
         }
         int state = player.getPlaybackState();
         if (isStopped(state)) return false;
-        // TV live: release the preload helper as soon as the timeline says
-        // live, before the 20s safe-buffer gate below. Live buffer rarely
-        // reaches that gate, so the helper used to stay alive all session
-        // re-fetching the live playlist in competition with foreground
-        // playback (OK影视 has no such layer). Mobile keeps its old order.
-        if (Util.isLeanback() && player.isCurrentMediaItemLive()) {
+        // Live (TV and mobile): release the preload helper as soon as the
+        // timeline says live, before the safe-buffer gate below. Live
+        // buffer rarely reaches that gate, so the helper used to stay
+        // alive all session re-fetching the live playlist in competition
+        // with foreground playback (OK影视 has no such layer).
+        if (player.isCurrentMediaItemLive()) {
             transition(PreloadLifecycleTracker.State.SKIPPED, "live", "generation=%d", generation);
             stop("live");
             return false;

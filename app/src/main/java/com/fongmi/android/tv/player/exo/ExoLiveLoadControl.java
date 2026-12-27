@@ -29,19 +29,22 @@ import java.util.concurrent.ConcurrentHashMap;
  * is deliberately not consulted for live: in the automatic profile that call
  * locks/raises learned thresholds, which must not happen for live.
  *
- * <p>TV (leanback) live additionally takes its <em>loading</em> decision
- * from a plain {@link DefaultLoadControl} (Media3 defaults: load until
- * 50s buffered, no retained back buffer) instead of the VOD delegate.
- * The delegate's automatic profile loads only to a 30s minimum / learned
- * target-bytes tier and can pause loading outright under its
+ * <p>Live on both TV and mobile additionally takes its <em>loading</em>
+ * decision from a plain {@link DefaultLoadControl} (Media3 defaults: load
+ * until 50s buffered, no retained back buffer) instead of the VOD
+ * delegate. The delegate's automatic profile loads only to a 30s minimum
+ * / learned target-bytes tier and can pause loading outright under its
  * memory-pressure gate, and a configured back buffer keeps already-played
  * live data in the allocator; on a weak TV that combination lets the
  * forward buffer sit shallower than a plain player and can stop loading
- * minutes into a channel, drain, recover and repeat. Mobile live and all
- * VOD keep the delegate exactly as before. The plain control's own
+ * minutes into a channel, drain, recover and repeat. The same delegate
+ * gates exist on mobile, so the plain loading decision is shared; only
+ * the start/rebuffer thresholds differ (TV 2.5s/5s, mobile 1s/2s). All
+ * VOD keeps the delegate exactly as before. The plain control's own
  * allocator is never used for allocation ({@link #getAllocator} still
  * returns the delegate's), so its byte target never binds and only its
- * time thresholds decide.
+ * time thresholds decide. Live loading is bounded by the live window, so
+ * the 50s plain target does not grow memory beyond what the window holds.
  */
 final class ExoLiveLoadControl implements LoadControl {
 
@@ -49,12 +52,12 @@ final class ExoLiveLoadControl implements LoadControl {
     static final int LIVE_REBUFFER_MS = 2_000;
 
     private final LoadControl delegate;
-    private final DefaultLoadControl tvLiveLoadControl;
+    private final DefaultLoadControl plainLiveLoadControl;
     private final Map<PlayerId, Boolean> liveByPlayer = new ConcurrentHashMap<>();
 
     ExoLiveLoadControl(LoadControl delegate) {
         this.delegate = delegate;
-        this.tvLiveLoadControl = new DefaultLoadControl.Builder().build();
+        this.plainLiveLoadControl = new DefaultLoadControl.Builder().build();
     }
 
     static boolean isLive(Parameters parameters) {
@@ -74,8 +77,8 @@ final class ExoLiveLoadControl implements LoadControl {
         return rebuffering ? LIVE_REBUFFER_MS : LIVE_START_BUFFER_MS;
     }
 
-    static boolean usePlainTvLiveLoading(boolean leanback, Parameters parameters) {
-        return leanback && isLive(parameters);
+    static boolean usePlainLiveLoading(Parameters parameters) {
+        return isLive(parameters);
     }
 
     private boolean rememberLive(Parameters parameters) {
@@ -87,9 +90,8 @@ final class ExoLiveLoadControl implements LoadControl {
         return live;
     }
 
-    private boolean isTvLivePlayer(PlayerId playerId) {
-        return Util.isLeanback()
-                && playerId != null
+    private boolean isLivePlayer(PlayerId playerId) {
+        return playerId != null
                 && Boolean.TRUE.equals(liveByPlayer.get(playerId));
     }
 
@@ -97,7 +99,7 @@ final class ExoLiveLoadControl implements LoadControl {
     public void onPrepared(PlayerId playerId) {
         if (playerId != null) liveByPlayer.remove(playerId);
         delegate.onPrepared(playerId);
-        tvLiveLoadControl.onPrepared(playerId);
+        plainLiveLoadControl.onPrepared(playerId);
     }
 
     @Override
@@ -105,21 +107,21 @@ final class ExoLiveLoadControl implements LoadControl {
             ExoTrackSelection[] trackSelections) {
         rememberLive(parameters);
         delegate.onTracksSelected(parameters, trackGroups, trackSelections);
-        tvLiveLoadControl.onTracksSelected(parameters, trackGroups, trackSelections);
+        plainLiveLoadControl.onTracksSelected(parameters, trackGroups, trackSelections);
     }
 
     @Override
     public void onStopped(PlayerId playerId) {
         if (playerId != null) liveByPlayer.remove(playerId);
         delegate.onStopped(playerId);
-        tvLiveLoadControl.onStopped(playerId);
+        plainLiveLoadControl.onStopped(playerId);
     }
 
     @Override
     public void onReleased(PlayerId playerId) {
         if (playerId != null) liveByPlayer.remove(playerId);
         delegate.onReleased(playerId);
-        tvLiveLoadControl.onReleased(playerId);
+        plainLiveLoadControl.onReleased(playerId);
     }
 
     @Override
@@ -129,23 +131,23 @@ final class ExoLiveLoadControl implements LoadControl {
 
     @Override
     public long getBackBufferDurationUs(PlayerId playerId) {
-        // TV live retains no already-played data (plain-player default);
+        // Live retains no already-played data (plain-player default);
         // it only competes with the forward buffer in the allocator.
-        if (isTvLivePlayer(playerId)) return 0;
+        if (isLivePlayer(playerId)) return 0;
         return delegate.getBackBufferDurationUs(playerId);
     }
 
     @Override
     public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
-        if (isTvLivePlayer(playerId)) return false;
+        if (isLivePlayer(playerId)) return false;
         return delegate.retainBackBufferFromKeyframe(playerId);
     }
 
     @Override
     public boolean shouldContinueLoading(Parameters parameters) {
         rememberLive(parameters);
-        if (usePlainTvLiveLoading(Util.isLeanback(), parameters)) {
-            return tvLiveLoadControl.shouldContinueLoading(parameters);
+        if (usePlainLiveLoading(parameters)) {
+            return plainLiveLoadControl.shouldContinueLoading(parameters);
         }
         return delegate.shouldContinueLoading(parameters);
     }

@@ -153,6 +153,32 @@ public class MpvPlayerEngine implements PlayerEngine {
         return decode == HARD;
     }
 
+    /**
+     * hwdec=mediacodec only renders through vo=mediacodec_embed (TV surface
+     * direct). On the GPU path (phone, TV GPU mode) listing it first makes
+     * mpv attempt a decoder/VO pairing that cannot present, then fall back
+     * to mediacodec-copy; with hwdec-software-fallback=no a failed attempt
+     * can leave the first frame frozen. GPU output therefore uses
+     * mediacodec-copy directly. FEL keeps the configured chain untouched:
+     * its native upload path is not proven against copy decoding.
+     */
+    static String resolveHwdecOption(boolean surfaceDirect, int decode,
+                                     boolean felRequested, String configured) {
+        if (decode != HARD) return "no";
+        if (surfaceDirect) return "mediacodec";
+        if (felRequested) return configured == null || configured.isBlank()
+                ? "mediacodec,mediacodec-copy" : configured;
+        if (configured == null || configured.isBlank()) return "mediacodec-copy";
+        StringBuilder kept = new StringBuilder();
+        for (String entry : configured.split(",")) {
+            String value = entry.trim();
+            if (value.isEmpty() || value.equals("mediacodec")) continue;
+            if (kept.length() > 0) kept.append(',');
+            kept.append(value);
+        }
+        return kept.length() == 0 ? "mediacodec-copy" : kept.toString();
+    }
+
     static String hardwareDecodeSoftwareFallbackOption(int decode) {
         // mpv also consults this option when hwdec=no. Explicit software mode
         // must be allowed to open its decoder; hardware mode keeps its policy.
@@ -987,7 +1013,18 @@ public class MpvPlayerEngine implements PlayerEngine {
         SpiderDebug.log("player-engine", "mpv output mode=%s direct=%s render requested=%s nativeVulkan=%s deviceVulkan=%s decode=%s actual=%s/%s fel=%s", MpvPerformanceSetting.getOutputModeText(), surfaceDirect, requestVulkan ? "vulkan" : "opengl", nativeVulkan, deviceVulkan, decode == HARD ? "hard" : "soft", surfaceDirect ? "surface" : useVulkan ? "vulkan" : "opengl", surfaceDirect ? "mediacodec_embed" : useGpuNext ? "gpu-next" : "gpu", dv7FelOutput);
         MpvPlayerConfig.Builder builder = MpvPlayerConfig.builder(App.get())
                 .configDir(MpvConfigStore.configDir())
-                .hwdec(surfaceDirect ? "mediacodec" : decode == HARD ? MpvPerformanceSetting.getHwdecOption() : "no")
+                .hwdec(resolveHwdecOption(surfaceDirect, decode, isDv7FelRequested(),
+                        MpvPerformanceSetting.getHwdecOption()))
+                // Match the EXO/proxy OkHttp stack (trust-all TLS, see
+                // catvod OkHttp): direct ffmpeg fetches otherwise reject
+                // the self-signed live hosts EXO plays. mpv.conf can still
+                // re-enable verification during init.
+                .tlsVerify(false)
+                // PlaySpec.checkUa normally supplies the UA header; this
+                // fallback covers paths that reach MPV without it, so the
+                // demuxer never sends an empty user-agent to UA-gated live
+                // endpoints (live.php style).
+                .userAgent(PlayerHelper.getUa())
                 .option(HWDEC_SOFTWARE_FALLBACK_OPTION,
                         hardwareDecodeSoftwareFallbackOption(decode))
                 .audioSpdif(resolveAudioSpdifCodecs())

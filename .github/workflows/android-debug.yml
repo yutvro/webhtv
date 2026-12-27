@@ -42,16 +42,14 @@ jobs:
         run: |
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 
-      # TV-only batch (2026-12-26): build only the leanback APK, do not
-      # build mobile. To restore mobile builds, add
-      # :app:assembleMobileArm64_v8aDebug back to the gradle line below
-      # and re-add the "Upload mobile debug APK" step (name
-      # tv-mobile-debug-apk, path dist/*mobile*.apk).
-      - name: Build debug APKs (leanback only)
+      # Both variants (2026-12-27 live three-engine batch includes mobile).
+      # For a TV-only batch, drop :app:assembleMobileArm64_v8aDebug from
+      # the gradle line and remove the "Upload mobile debug APK" step.
+      - name: Build debug APKs (leanback + mobile)
         run: |
           chmod +x ./gradlew
           set -o pipefail
-          ./gradlew :app:assembleLeanbackArmeabi_v7aDebug --no-daemon 2>&1 | tee build.log
+          ./gradlew :app:assembleLeanbackArmeabi_v7aDebug :app:assembleMobileArm64_v8aDebug --no-daemon 2>&1 | tee build.log
 
       # Surface compile errors as public annotations so they can be read
       # without a GitHub login (full logs require auth).
@@ -81,4 +79,11 @@ jobs:
         with:
           name: tv-leanback-debug-apk
           path: dist/*leanback*.apk
+          if-no-files-found: error
+
+      - name: Upload mobile debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-mobile-debug-apk
+          path: dist/*mobile*.apk
           if-no-files-found: error

@@ -69,6 +69,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     private static final long FIRST_FRAME_WATCHDOG_MS = 4000;
     private static final long FIRST_FRAME_BUFFERING_DEFER_MS = 2000;
     private static final int FIRST_FRAME_MAX_BUFFERING_DEFERS = 2;
+    // Prepare watchdog (live candidates only): the first-frame watchdog
+    // arms after onPrepared, so a prepare that never completes (redirect
+    // stall, dead token endpoint) previously hung forever with no error
+    // for the owner to retry/fall back on.
+    private static final long PREPARE_WATCHDOG_MS = 20_000;
 
     private static final Commands COMMANDS = new Commands.Builder()
             .add(COMMAND_PLAY_PAUSE)
@@ -96,6 +101,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     private MediaItem mediaItem;
     private SurfaceHolder surfaceHolder;
     private Surface surface;
+    private Surface boundSurface;
+    private int openGeneration;
+    private int prepareTimedOutGeneration = -1;
+    private Runnable prepareWatchdogRunnable;
     private Object videoOutput;
     private PlaybackParameters playbackParameters;
     private PlaybackException playerError;
@@ -599,6 +608,8 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     @Override
     public void onPrepared(IMediaPlayer mp) {
+        if (prepareTimedOutGeneration == openGeneration) return;
+        cancelPrepareWatchdog();
         diagnosticEvent("prepared; not physical output", 0, 0, false);
         prepared = true;
         advanceOpenStage(IjkPlayerEngine.OpenStage.PREPARED);
@@ -618,6 +629,8 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     @Override
     public void onCompletion(IMediaPlayer mp) {
+        if (prepareTimedOutGeneration == openGeneration) return;
+        cancelPrepareWatchdog();
         cancelFirstFrameWatchdog();
         diagnostics.end("completion");
         setPendingSeek(C.TIME_UNSET);
@@ -629,6 +642,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     @Override
     public boolean onError(IMediaPlayer mp, int what, int extra) {
+        cancelPrepareWatchdog();
         cancelFirstFrameWatchdog();
         diagnosticEvent(openStage.label(), what, extra, true);
         lastErrorSnapshot = new IjkPlayerEngine.ErrorSnapshot(
@@ -793,6 +807,8 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             cancelFirstFrameWatchdog();
             lastErrorSnapshot = IjkPlayerEngine.ErrorSnapshot.none();
             resetOpenDiagnostics();
+            cancelPrepareWatchdog();
+            int generation = ++openGeneration;
             ijk.reset();
             hlsProxy.clear();
             invalidateResourceObservation();
@@ -836,14 +852,27 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                     headers.size());
             currentPlayableUrl = playableUrl;
             configureOptions(sourceUri, dash);
+            // ijk.reset() may drop the native surface; force the rebind
+            // that surfaceChanged dedupe would otherwise skip.
+            boundSurface = null;
             bindVideoOutput();
-            ijk.setDataSource(App.get(), Uri.parse(playableUrl), headers);
+            // When proxied, the proxy already holds a sanitized copy of
+            // the headers for upstream fetches; sending the original
+            // UA/Referer/Cookie to the localhost proxy as well only risks
+            // them being merged/forwarded twice.
+            boolean proxied = !playableUrl.equals(sourceUri.toString());
+            ijk.setDataSource(App.get(), Uri.parse(playableUrl),
+                    proxied ? Map.of() : headers);
             advanceOpenStage(IjkPlayerEngine.OpenStage.SOURCE_SET);
             ijk.setAudioStreamType(AudioManager.STREAM_MUSIC);
             ijk.setScreenOnWhilePlaying(true);
             ijk.setLooping(repeatOne);
             ijk.setSpeed(playbackParameters.speed);
             ijk.prepareAsync();
+            if (dash || IjkHlsRoutePolicy.isLiveCandidate(
+                    sourceUri.toString())) {
+                armPrepareWatchdog(generation);
+            }
             invalidateState();
             startStateRefresh();
         } catch (Throwable e) {
@@ -928,6 +957,31 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         App.removeCallbacks(firstFrameWatchdogRunnable);
     }
 
+    private void armPrepareWatchdog(int generation) {
+        cancelPrepareWatchdog();
+        prepareWatchdogRunnable =
+                () -> onPrepareWatchdogTimeout(generation);
+        App.post(prepareWatchdogRunnable, PREPARE_WATCHDOG_MS);
+    }
+
+    private void cancelPrepareWatchdog() {
+        if (prepareWatchdogRunnable != null) {
+            App.removeCallbacks(prepareWatchdogRunnable);
+            prepareWatchdogRunnable = null;
+        }
+    }
+
+    private void onPrepareWatchdogTimeout(int generation) {
+        prepareWatchdogRunnable = null;
+        if (generation != openGeneration || prepared || mediaItem == null
+                || playerError != null) return;
+        prepareTimedOutGeneration = generation;
+        SpiderDebug.log("ijk-first-frame",
+                "action=prepare-timeout timeoutMs=%d stage=%s decode=%d",
+                PREPARE_WATCHDOG_MS, openStage.label(), decode);
+        onError(ijk, IMediaPlayer.MEDIA_ERROR_TIMED_OUT, 0);
+    }
+
     private void onFirstFrameWatchdogTimeout() {
         if (watchdogArmedGeneration != watchdogGeneration) return;
         watchdogArmed = false;
@@ -986,6 +1040,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             ijk.setSurface(null);
         } catch (Throwable ignored) {
         }
+        boundSurface = null;
         bindVideoOutput();
     }
 
@@ -1006,6 +1061,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private void stopInternal(boolean resetState) {
+        cancelPrepareWatchdog();
         cancelFirstFrameWatchdog();
         try {
             if (playbackState != Player.STATE_IDLE) ijk.stop();
@@ -1114,14 +1170,23 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         try {
             if (surfaceHolder != null) {
                 surface = surfaceHolder.getSurface();
-                if (surface != null && surface.isValid()) {
-                    SpiderDebug.log("ijk", "bind display holder=%s surface=%s", surfaceHolder, surface);
-                    ijk.setDisplay(surfaceHolder);
-                }
-            } else if (surface != null && surface.isValid()) {
+            }
+            // surfaceChanged fires for size/format changes on the same
+            // Surface (TV resolution/aspect switches); re-setting the
+            // display for the identical Surface reconfigures MediaCodec
+            // output and flashes black. Only bind a changed Surface;
+            // openCurrent and the watchdog rebind force by clearing
+            // boundSurface first.
+            if (surface == null || !surface.isValid()
+                    || surface == boundSurface) return;
+            if (surfaceHolder != null) {
+                SpiderDebug.log("ijk", "bind display holder=%s surface=%s", surfaceHolder, surface);
+                ijk.setDisplay(surfaceHolder);
+            } else {
                 SpiderDebug.log("ijk", "bind surface surface=%s", surface);
                 ijk.setSurface(surface);
             }
+            boundSurface = surface;
         } catch (Throwable e) {
             SpiderDebug.log("ijk",
                     "bind surface failed errorType=%s action=keep-current",
@@ -1130,6 +1195,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private void clearVideoOutput() {
+        boundSurface = null;
         cancelFirstFrameWatchdog();
         detachSurfaceHolder();
         releaseOwnedSurface();
@@ -1253,13 +1319,33 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         boolean narrowMediacodec = Util.isLeanback() || !Process.is64Bit();
         int mediacodecExtra = narrowMediacodec ? 0 : decode;
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", decode);
+        // Per-codec switches exist in the bundled native build. With
+        // mediacodec-all-videos narrowed to 0 on leanback/32-bit, AVC
+        // (the common live codec) may never engage hardware decode if
+        // only the generic + HEVC switches are set, leaving armv7 soft
+        // decode to overload while mobile (all-videos on) stays smooth.
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-avc", decode);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", decode);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg2", decode);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg4", decode);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", mediacodecExtra);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", mediacodecExtra);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", mediacodecExtra);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_RV32);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "reconnect", IjkPerformanceSetting.isReconnect() ? 1 : 0);
+        // "reconnect" is an FFmpeg http protocol option, not an ijkplayer
+        // player option (absent from libijkplayer, present in
+        // libijkffmpeg): setting it under OPT_CATEGORY_PLAYER was a
+        // no-op, so direct live connections never reconnected.
+        boolean reconnect = IjkPerformanceSetting.isReconnect();
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect", reconnect ? 1 : 0);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_streamed", reconnect ? 1 : 0);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", reconnect ? 5 : 0);
+        if (IjkHlsRoutePolicy.isHttpLiveCandidate(url)) {
+            // Bound a stalled live read (microseconds) so reconnect/error
+            // handling can fire instead of hanging on a dead connection.
+            ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 15_000_000);
+        }
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "soundtouch", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "subtitle", 1);
@@ -1321,7 +1407,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private boolean shouldProxyHls(MediaItem item, String uri) {
-        if (!isLikelyHls(item, uri) || TextUtils.isEmpty(uri)) return false;
+        if (TextUtils.isEmpty(uri)) return false;
+        if (IjkHlsRoutePolicy.shouldProxyHls(uri)) return true;
+        if (!isLikelyHls(item, uri)) return false;
         Uri parsed = Uri.parse(uri);
         String scheme = parsed.getScheme();
         if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
@@ -1338,8 +1426,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                 return true;
             }
         }
-        String lower = uri == null ? "" : uri.toLowerCase(Locale.US);
-        return lower.contains("m3u8");
+        return IjkHlsRoutePolicy.shouldProxyHls(uri);
     }
 
     private boolean isLikelyDash(MediaItem item, String uri) {
@@ -1374,6 +1461,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         @Override
         public void surfaceDestroyed(SurfaceHolder holder) {
             cancelFirstFrameWatchdog();
+            boundSurface = null;
             surface = null;
             try {
                 ijk.setDisplay(null);

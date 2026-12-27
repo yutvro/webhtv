@@ -354,6 +354,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private boolean currentLikelyDash;
     private boolean currentKnownLive;
     private boolean currentOpaqueEndpoint;
+    // Token/auth-query HLS (playlist.m3u?id=..&tk=..): presumed live for
+    // load options. Must be captured before the proxy rewrites the URI to
+    // 127.0.0.1, which erases the auth query the check depends on.
+    private boolean currentAuthQueryEndpoint;
     private boolean preloadCacheOverlayApplied;
     private boolean sawNoAvData;
     private boolean sawInvalidData;
@@ -638,6 +642,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         currentLikelyDash = false;
         currentOpaqueEndpoint = false;
         currentKnownLive = false;
+        currentAuthQueryEndpoint = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
         recentLogs.clear();
@@ -1962,6 +1967,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 currentLikelyHls = false;
                 currentLikelyDash = false;
                 currentOpaqueEndpoint = false;
+                currentAuthQueryEndpoint = false;
                 hlsProxy.clear();
                 Log.i(TAG, "load remote optical-disc ISO session");
             } else {
@@ -1977,6 +1983,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             }
             PlaybackAutoContext.StreamKind requestStreamKind = resourceClassification == null
                     ? PlaybackAutoContext.StreamKind.UNKNOWN : resourceClassification.streamKind();
+            currentAuthQueryEndpoint = currentLikelyHls
+                    && MpvStartupBufferPolicy.hasAuthQuery(currentPlayableUri);
             currentKnownLive = (mediaItem != null
                     && mediaItem.liveConfiguration != MediaItem.LiveConfiguration.UNSET)
                     || requestStreamKind == PlaybackAutoContext.StreamKind.LIVE
@@ -1994,7 +2002,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             if (currentIsoUri == null
                     && (!currentKnownLive
                     || currentOpaqueEndpoint
-                    || MpvStartupBufferPolicy.hasAuthQuery(currentPlayableUri))
+                    || currentAuthQueryEndpoint)
                     && shouldProxyHls(currentPlayableUri,
                             currentLikelyHls || currentOpaqueEndpoint)) {
                 String originalUri = currentPlayableUri;
@@ -2005,6 +2013,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             } else {
                 hlsProxy.clear();
             }
+            PlaybackTrace.log("mpv", playbackTraceId, "live routing knownLive=%s authQuery=%s opaque=%s hls=%s proxied=%s streamKind=%s", currentKnownLive, currentAuthQueryEndpoint, currentOpaqueEndpoint, currentLikelyHls, currentPlayableUri != null && currentPlayableUri.startsWith("http://127.0.0.1"), requestStreamKind);
             MpvNetworkRecoveryPolicy.Decision recovery = MpvNetworkRecoveryPolicy.resolve(currentPlayableUri);
             PlaybackTrace.log("mpv", playbackTraceId, "network recovery route=%s routeOwner=%s evidence=%s confidence=%s observedLeg=%s upstreamVisibility=%s controlScope=%s recoveryBoundary=%s policyKnown=%s nativeRemote=%s appOverlay=%s", recovery.route(), recovery.routeOwner(), recovery.routeEvidence(), recovery.routeConfidence(), recovery.observedLeg(), recovery.upstreamVisibility(), recovery.controlScope(), recovery.recoveryBoundary(), recovery.upstreamRecoveryPolicyKnown(), recovery.nativeRemoteRecovery(), recovery.appReconnectOverlay());
             if (!mediaReplacementCoordinator.isCurrent(generation)) return;
@@ -2144,6 +2153,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         // the user selects config priority; the performance overlay reapplies
         // it after init otherwise (see MpvOptionPriorityPolicy).
         setOption("network-timeout", String.valueOf(MpvOptionPriorityPolicy.NETWORK_TIMEOUT_SECONDS));
+        // FFmpeg HTTP reconnect for direct (non-proxied) live fetches: a
+        // dropped segment/playlist connection otherwise ends playback at
+        // the live edge instead of resuming on the next segment. No
+        // reconnect_at_eof, so finished VOD files still end normally.
+        // Baseline only; mpv.conf can replace it during init.
+        setOption("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        setOption("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         if (config.caFile().isFile()) setOption("tls-ca-file", config.caFile().getAbsolutePath());
         setOption("input-default-bindings", "yes");
         // libbluray owns HDMV menu VM state; ordinary media ignores this.
@@ -4078,6 +4094,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         currentLikelyHls = false;
         currentLikelyDash = false;
         currentOpaqueEndpoint = false;
+        currentKnownLive = false;
+        currentAuthQueryEndpoint = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
         hlsProxy.clear();
@@ -4183,7 +4201,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         }
         if (currentLikelyHls) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
-                    appendLoadOption(currentKnownLive ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption)});
+                    appendLoadOption(currentKnownLive || currentAuthQueryEndpoint ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption)});
         } else if (currentOpaqueEndpoint) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(LIVE_OPAQUE_LOAD_OPTIONS, startOption)});
@@ -4794,7 +4812,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 ? PlaybackAutoContext.StreamKind.UNKNOWN : classification.streamKind();
         boolean classifiedLive = streamKind == PlaybackAutoContext.StreamKind.LIVE
                 || streamKind == PlaybackAutoContext.StreamKind.LOW_LATENCY_LIVE
-                || currentKnownLive || currentOpaqueEndpoint;
+                || currentKnownLive || currentOpaqueEndpoint || currentAuthQueryEndpoint;
         boolean classifiedVod = streamKind == PlaybackAutoContext.StreamKind.VOD;
         // Property-change delivery may follow FILE_LOADED, so read duration
         // synchronously when the cached value is not known yet.

@@ -884,6 +884,38 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     private okhttp3.Response fetch(Session session, String url, @Nullable String range, boolean identityEncoding) throws IOException {
+        // One bounded retry for transient upstream failures. Live playlist
+        // refreshes and segment GETs are idempotent, and a single dropped
+        // connection or 5xx otherwise reaches the demuxer as a fatal HLS
+        // error at the live edge; EXO retries these internally. Only the
+        // request head is retried: a body that fails mid-stream cannot be
+        // replayed into a response already handed to the demuxer.
+        IOException failure = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("proxy fetch interrupted", e);
+                }
+            }
+            try {
+                okhttp3.Response response = fetchOnce(session, url, range, identityEncoding);
+                if (response.code() < 500 || attempt == 1) return response;
+                SpiderDebug.log(TAG, "fetch retry code=%d url=%s", response.code(), shortUrl(url));
+                response.close();
+            } catch (IOException e) {
+                failure = e;
+                if (attempt == 1) throw e;
+                SpiderDebug.log(TAG, "fetch retry errorType=%s url=%s",
+                        e.getClass().getSimpleName(), shortUrl(url));
+            }
+        }
+        throw failure == null ? new IOException("proxy fetch failed") : failure;
+    }
+
+    private okhttp3.Response fetchOnce(Session session, String url, @Nullable String range, boolean identityEncoding) throws IOException {
         Request.Builder builder = new Request.Builder().url(url);
         for (Map.Entry<String, String> entry : session.headers.entrySet()) {
             if (TextUtils.isEmpty(entry.getKey()) || TextUtils.isEmpty(entry.getValue())) continue;

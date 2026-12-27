@@ -3529,8 +3529,13 @@ public class PlayerManager implements ParseCallback {
             return;
         }
         // Live only: duration unset/short or flagged live. VOD stalls are
-        // the network guard's job, not this ladder's.
-        if (!isLive()) return;
+        // the network guard's job, not this ladder's. Keep rescheduling:
+        // a live window over 60s may not be flagged live yet, and dying
+        // here would disable the ladder for the whole session.
+        if (!isLive()) {
+            scheduleMpvLiveStallCheck();
+            return;
+        }
         long position = getPosition();
         if (mpvLiveStallLastPositionMs == Long.MIN_VALUE
                 || position - mpvLiveStallLastPositionMs >= 500) {
