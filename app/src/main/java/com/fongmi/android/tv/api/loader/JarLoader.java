@@ -174,13 +174,7 @@ public class JarLoader {
             if (!md5.isEmpty() && Util.equals(jar, md5)) {
                 load(key, Path.jar(jar));
             } else if (jar.startsWith("http")) {
-                if (com.fongmi.android.tv.utils.Util.isLeanback()) {
-                    loadHttpAtomic(key, jar, md5);
-                } else {
-                    File target = Path.jar(jar);
-                    if (target.exists()) { target.setWritable(true); target.delete(); }
-                    load(key, Download.create(jar, target).get());
-                }
+                loadHttpAtomic(key, jar, md5);
             } else if (jar.startsWith("file")) {
                 load(key, Path.local(jar));
             }
@@ -188,7 +182,7 @@ public class JarLoader {
     }
 
     /**
-     * TV 专用：先下到同目录临时文件，校验通过才原子替换旧 jar。
+     * 双端：先下到同目录临时文件，校验通过才原子替换旧 jar。
      * 此前是先删旧 jar 再直写目标文件，下载失败/中途杀进程就把上次可用的 jar 一起毁掉，
      * 且 Download 失败抛错冒泡成整份配置失败。失败时保留并加载旧 jar（旧版 spider 好过空源）。
      */

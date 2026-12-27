@@ -17,7 +17,6 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.setting.CustomCspSetting;
 import com.fongmi.android.tv.setting.PySourceSetting;
 import com.fongmi.android.tv.utils.UrlUtil;
-import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.bean.Header;
@@ -132,17 +131,18 @@ public class VodConfig extends BaseConfig {
     @Override
     protected void load(Config config) throws Throwable {
         String url = config.getUrl();
-        // 手机保持原路径；TV 冷启动每次都联网取配置，DNS/网络一时失败就空源，
-        // 故 TV 走「快速失败重试一次 -> 回退上次可用缓存」，见 loadLeanback。
-        if (!Util.isLeanback() || url == null || !url.startsWith("http")) {
+        // 双端：冷启动每次都联网取配置，DNS/网络/解析一时失败就空源，
+        // 故 http 配置走「快速失败重试一次 -> 回退上次可用缓存」，见 loadWithFallback。
+        // 本地文件等非 http 配置保持直读。
+        if (url == null || !url.startsWith("http")) {
             String json = Decoder.getJson(UrlUtil.convert(url), TAG);
             checkJson(config, Json.parse(json).getAsJsonObject());
             return;
         }
-        loadLeanback(config, url);
+        loadWithFallback(config, url);
     }
 
-    private void loadLeanback(Config config, String url) throws Throwable {
+    private void loadWithFallback(Config config, String url) throws Throwable {
         Throwable last = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             long start = System.currentTimeMillis();
@@ -297,16 +297,12 @@ public class VodConfig extends BaseConfig {
 
     private void initSite(Config config, JsonObject object) {
         String spider = resolveRelative(config.getUrl(), Json.safeString(object, "spider"));
-        if (Util.isLeanback()) {
-            // TV：jar 下载/校验失败不许拖垮整份配置（此前在此抛错，站点列表根本没机会赋值，
-            // 表现为配置取得失败+空源）。站点先照常列出，真正用 spider 时 getSpider 会再试加载。
-            try {
-                BaseLoader.get().parseJar(spider, true);
-            } catch (Throwable e) {
-                SpiderDebug.log("vod-config", "spider jar load failed, keep sites error=%s", e.toString());
-            }
-        } else {
+        // 双端：jar 下载/校验失败不许拖垮整份配置（此前在此抛错，站点列表根本没机会赋值，
+        // 表现为配置取得失败+空源）。站点先照常列出，真正用 spider 时 getSpider 会再试加载。
+        try {
             BaseLoader.get().parseJar(spider, true);
+        } catch (Throwable e) {
+            SpiderDebug.log("vod-config", "spider jar load failed, keep sites error=%s", e.toString());
         }
         setSites(Json.safeListElement(object, "sites").stream().map(e -> Site.objectFrom(e, spider)).distinct().collect(Collectors.toCollection(ArrayList::new)));
         getSites().forEach(site -> {

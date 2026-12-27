@@ -25,9 +25,9 @@ public class Decoder {
 
     public static String getJson(String url, String tag) throws Exception {
         try (Response res = OkHttp.newCall(url, tag).execute()) {
-            // TV：HTTP 错误页（502/404 的 HTML）此前被当配置正文解析，报错还看不出是状态码问题；
-            // 明确抛错后 VodConfig 才能重试/回退缓存。手机保持原行为。
-            if (com.fongmi.android.tv.utils.Util.isLeanback() && !res.isSuccessful()) throw new IOException("HTTP " + res.code() + " " + res.request().url().host());
+            // 双端：HTTP 错误页（502/404 的 HTML）此前被当配置正文解析，报错还看不出是状态码问题；
+            // 明确抛错后 VodConfig/LiveConfig 才能重试/回退缓存。
+            if (!res.isSuccessful()) throw new IOException("HTTP " + res.code() + " " + res.request().url().host());
             HttpUrl httpUrl = res.request().url();
             int size = HttpUrl.parse(url).querySize();
             if (httpUrl.querySize() == size) url = httpUrl.toString();
@@ -36,6 +36,7 @@ public class Decoder {
     }
 
     private static String verify(String url, String data) throws Exception {
+        if (data.startsWith("\uFEFF")) data = data.substring(1);
         if (data.isEmpty()) throw new Exception();
         if (Json.isObj(data)) return fix(url, data);
         if (data.contains("**")) data = base64(data);

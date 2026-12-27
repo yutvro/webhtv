@@ -19,13 +19,16 @@ import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.setting.CustomCspSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
 import com.fongmi.android.tv.utils.UrlUtil;
-import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.bean.Header;
 import com.github.catvod.bean.Proxy;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
+import com.github.catvod.utils.Path;
 import com.google.gson.JsonObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -125,9 +128,78 @@ public class LiveConfig extends BaseConfig {
             initLive(config, new JsonObject());
             return;
         }
-        String json = Decoder.getJson(UrlUtil.convert(config.getUrl()), TAG);
+        String url = config.getUrl();
+        // 双端同 VodConfig：http 直播配置快速失败重试一次，仍失败回退上次可用缓存，不空源。
+        if (url == null || !url.startsWith("http")) {
+            apply(config, Decoder.getJson(UrlUtil.convert(url), TAG));
+            return;
+        }
+        Throwable last = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long start = System.currentTimeMillis();
+            try {
+                String json = Decoder.getJson(UrlUtil.convert(url), TAG);
+                apply(config, json);
+                if (getLives().isEmpty()) throw new Exception("Live config has no lives");
+                writeCache(url, json);
+                return;
+            } catch (Throwable e) {
+                last = e;
+                if (isCanceled(e) || Thread.currentThread().isInterrupted()) throw e;
+                SpiderDebug.log("live-config", "load attempt=%s failed cost=%sms error=%s", attempt, System.currentTimeMillis() - start, e.toString());
+                if (attempt == 0 && System.currentTimeMillis() - start < 15000) Thread.sleep(800);
+                else break;
+            }
+        }
+        String cached = readCache(url);
+        if (cached != null) {
+            SpiderDebug.log("live-config", "network load failed, fallback to last usable cache error=%s", String.valueOf(last));
+            apply(config, cached);
+            return;
+        }
+        throw last;
+    }
+
+    private void apply(Config config, String json) throws Throwable {
         if (Json.isObj(json)) checkJson(config, Json.parse(json).getAsJsonObject());
         else parseText(config, json);
+    }
+
+    private File cacheFile(String url) {
+        File dir = new File(Path.files(), "config-cache");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, "live-" + com.github.catvod.utils.Util.md5(url) + ".json");
+    }
+
+    /** 原子写同 VodConfig：临时文件刷盘后 rename，坏内容不进缓存、旧缓存不写坏。 */
+    private void writeCache(String url, String json) {
+        File target = cacheFile(url);
+        File temp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream os = new FileOutputStream(temp)) {
+            os.write(json.getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            os.getFD().sync();
+        } catch (Throwable e) {
+            SpiderDebug.log("live-config", "cache write failed error=%s", e.toString());
+            temp.delete();
+            return;
+        }
+        if (!temp.renameTo(target)) {
+            SpiderDebug.log("live-config", "cache rename failed, keep old cache");
+            temp.delete();
+        }
+    }
+
+    private String readCache(String url) {
+        try {
+            File file = cacheFile(url);
+            if (!Path.exists(file) || file.length() > 16 * 1024 * 1024) return null;
+            String json = Path.read(file);
+            return json == null || json.isEmpty() ? null : json;
+        } catch (Throwable e) {
+            SpiderDebug.log("live-config", "cache read failed error=%s", e.toString());
+            return null;
+        }
     }
 
     @Override
@@ -198,15 +270,11 @@ public class LiveConfig extends BaseConfig {
 
     private void initLive(Config config, JsonObject object) {
         String spider = Json.safeString(object, "spider");
-        if (Util.isLeanback()) {
-            // TV：同 VodConfig，jar 失败不拖垮直播列表，真正用 spider 时再试加载。
-            try {
-                BaseLoader.get().parseJar(spider, false);
-            } catch (Throwable e) {
-                SpiderDebug.log("live-config", "spider jar load failed, keep lives error=%s", e.toString());
-            }
-        } else {
+        // 双端同 VodConfig，jar 失败不拖垮直播列表，真正用 spider 时再试加载。
+        try {
             BaseLoader.get().parseJar(spider, false);
+        } catch (Throwable e) {
+            SpiderDebug.log("live-config", "spider jar load failed, keep lives error=%s", e.toString());
         }
         setLives(Json.safeListElement(object, "lives").stream().map(e -> Live.objectFrom(e, spider)).distinct().collect(Collectors.toCollection(ArrayList::new)));
         finishLive(config, spider);

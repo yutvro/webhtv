@@ -40,7 +40,7 @@ public class OkDns implements Dns {
         this.supplier = supplier;
     }
 
-    /** DoH 解析失败时是否回退系统 DNS。默认关（手机不变），TV 启动时打开。 */
+    /** DoH 解析失败时是否回退系统 DNS。默认关，app 启动时双端打开。 */
     public void setSystemFallback(boolean systemFallback) {
         this.systemFallback = systemFallback;
     }

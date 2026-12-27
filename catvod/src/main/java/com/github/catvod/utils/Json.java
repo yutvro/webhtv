@@ -5,10 +5,13 @@ import android.text.TextUtils;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -20,7 +23,13 @@ public class Json {
         try {
             return JsonParser.parseString(json);
         } catch (Throwable e) {
-            return new JsonParser().parse(json);
+            // TVBox 配置常见非严格 JSON：未引号键、单引号、注释、尾逗号等。
+            // Decoder 的 isObj 用 org.json（宽松）判定，Gson 严格解析却在此抛
+            // MalformedJsonException，整份配置取得失败。严格失败后宽松再试一次；
+            // HTML 错误页等真垃圾宽松也解析不成对象，仍抛错走重试/缓存回退。
+            JsonReader reader = new JsonReader(new StringReader(json));
+            reader.setStrictness(Strictness.LENIENT);
+            return JsonParser.parseReader(reader);
         }
     }
 
