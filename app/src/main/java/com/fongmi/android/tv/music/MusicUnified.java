@@ -64,6 +64,9 @@ public final class MusicUnified {
 
     private static final int MAX_SEARCH_VODS_PER_SITE = 8;
     private static final int MAX_SEARCH_TRACKS_PER_SITE = 60;
+    /** 单个 T4 容器（歌单/专辑）最多入池首数：防第一个大容器填满 60 首、
+     *  后面的确切单曲容器永远拉不到（Lin 反馈前排无关歌的机制之一）。 */
+    private static final int MAX_SEARCH_TRACKS_PER_VOD = 20;
     private static final int MAX_SEARCH_TRACKS_PER_PLATFORM = 30;
     private static final int MAX_CANDIDATES_PER_TRACK = 12;
     /**
@@ -1681,7 +1684,7 @@ public final class MusicUnified {
     /**
      * 聚合搜索（手机先行，includeApple=true 时调用）：在统一搜索基础上并发
      * Apple iTunes 三区（US/HK/CN）元数据，匹配上国内源的挂 Apple 徽标、
-     * 未匹配的以「仅试听30秒」成卡。排序以相关性为主（见 relevanceScore 评分表），
+     * 未匹配的以「仅试听30秒」成卡。排序以相关性为主（见 relevanceKey 字典序），
      * 可播只在同档内排前，试听不顶到更相关歌曲前面；首卡即排序第一
      * （同档有可播时它必然在试听前作首卡，跨档则最相关的试听仍作首卡，
      * 靠「外部播放」打开官方页，不拿次相关可播硬换）。
@@ -1819,14 +1822,17 @@ public final class MusicUnified {
             boolean containerMatch = containsNormalized(detail.getName(), queryNorm)
                     || containsNormalized(detail.getActor(), queryNorm)
                     || containsNormalized(vod.getName(), queryNorm);
+            int vodTracks = 0;
             for (MusicTrack track : buildTracks(site, label, detail, cover)) {
-                if (candidates.size() >= MAX_SEARCH_TRACKS_PER_SITE) break;
+                if (candidates.size() >= MAX_SEARCH_TRACKS_PER_SITE
+                        || vodTracks >= MAX_SEARCH_TRACKS_PER_VOD) break;
                 parseSingerPrefix(track, detail);
                 if (!containerMatch && !containsNormalized(track.name, queryNorm)
                         && !containsNormalized(track.singer, queryNorm)) continue;
                 if (!seen.add(track.id)) continue;
                 String quality = TextUtils.isEmpty(track.qualityLabel) ? "自动音质" : track.qualityLabel;
                 candidates.add(new Candidate(track, "t4", label, quality, candidateRank(track)));
+                vodTracks++;
             }
         }
         return candidates;
@@ -2641,104 +2647,112 @@ public final class MusicUnified {
     }
 
     /**
-     * 相关性评分表（聚合搜索主排序，分数只表相关性，不含可播/源数/音质）：
-     * <pre>
-     * 歌名完全相等（原名或变体名 = 全查询）      1000
-     * 歌名前缀命中                              800
-     * 歌名包含全查询                            600
-     * 全查询包含歌名（多词连写如「晴天周杰伦」）  580
-     * 歌手完全相等（任一别名形态 = 全查询）      400
-     * 歌手包含全查询 / 全查询包含歌手            300
-     * 专辑完全相等 / 前缀 / 包含                 200 / 160 / 120
-     * 多词加分（&gt;1 词时）：某词 = 歌名 +150，某词 = 歌手 +80
-     * 逐词命中：歌名 +40/词、歌手 +25/词、专辑 +10/词，合计封顶 +90
-     * </pre>
-     * 档位 = 分数/100（整数除）：加分封顶 90 不跨档（专辑档最高 290 &lt; 歌手包含档 300，
-     * 歌名包含档最高 690 &lt; 前缀档 800）。例：搜「晴天」，可播的「晴天娃娃」
-     * （前缀档）排在仅试听「晴天」（完全相等档）之后；搜「周杰伦 晴天」，
-     * 周杰伦《晴天》= 查询含歌名580 + 查询含歌手300 + 词=歌名150 + 词=歌手80
-     * + 逐词65 = 1175，同名他人版 770，周杰伦其它歌 405。
-     * 排序比较（sortByRelevance）：档位降序 → 可播在前 →
-     * 分数降序 → 源数多在前 → 音质高在前 → 歌名/歌手字典序。
-     * 即试听只能被同档可播压住，绝不被低一档的可播顶掉。
+     * 相关性排序键（字典序元组，严禁跨字段加分）：旧版歌名/歌手/专辑/逐词
+     * 分数相加后按 score/100 分档再比可播，歌手+专辑+逐词可把歌名仅前缀/
+     * 包含的歌抬过歌名完全相等的歌，同档内可播又压过更高分，Lin 真机反馈
+     * 「排前面的都是跟名字无关的歌曲」。现改为逐级比较、永不叠加跨级：
+     * 歌名档（完全相等6 &gt; 前缀5 &gt; 包含全查询4 &gt; 词=歌名/查询含歌名3
+     * &gt; 词前缀或包含2 &gt; 单字词命中1 &gt; 无关0）绝对优先，其次歌手档、
+     * 专辑档、逐词覆盖数；可播/源数/音质只在以上全同后才比。
+     * 因此与歌名无关的歌（歌名档0）无论歌手/专辑命中、可播与否、源数多少，
+     * 都不可能排到任何歌名命中的歌之前。歌手页以歌手名为查询且已过滤歌手，
+     * 歌名档多为0、歌手档相同，退化为可播/源数序，行为合理。
      */
-    private static int relevanceScore(UnifiedTrack track, String queryNorm, List<String> tokens) {
-        if (queryNorm.isEmpty()) return 0;
+    private static int[] relevanceKey(UnifiedTrack track, String queryNorm, List<String> tokens) {
+        if (queryNorm.isEmpty()) return new int[]{0, 0, 0, 0};
         String nameNorm = relevanceNormalize(track.name);
         String variantNorm = relevanceNormalize(variantName(track.name));
         List<String> singers = singerForms(track.singer);
         String albumNorm = relevanceNormalize(track.album);
-        int score = 0;
-        if (nameNorm.equals(queryNorm) || variantNorm.equals(queryNorm)) score += 1000;
-        else if (nameNorm.startsWith(queryNorm) || variantNorm.startsWith(queryNorm)) score += 800;
-        else if (nameNorm.contains(queryNorm) || variantNorm.contains(queryNorm)) score += 600;
-        else if (nameNorm.length() >= 2 && queryNorm.contains(nameNorm)) score += 580;
-        boolean singerExact = false;
-        boolean singerContains = false;
+        int nameTier;
+        if (nameNorm.equals(queryNorm) || variantNorm.equals(queryNorm)) nameTier = 6;
+        else if (nameNorm.startsWith(queryNorm) || variantNorm.startsWith(queryNorm)) nameTier = 5;
+        else if (nameNorm.contains(queryNorm) || variantNorm.contains(queryNorm)) nameTier = 4;
+        else if (tokens.contains(nameNorm) || tokens.contains(variantNorm)
+                || (nameNorm.length() >= 2 && queryNorm.contains(nameNorm))
+                || (variantNorm.length() >= 2 && queryNorm.contains(variantNorm))) nameTier = 3;
+        else {
+            nameTier = 0;
+            for (String token : tokens) {
+                if (token.length() >= 2 && (nameNorm.startsWith(token)
+                        || variantNorm.startsWith(token) || nameNorm.contains(token)
+                        || variantNorm.contains(token))) {
+                    nameTier = Math.max(nameTier, 2);
+                } else if (!token.isEmpty() && (nameNorm.contains(token)
+                        || variantNorm.contains(token))) {
+                    nameTier = Math.max(nameTier, 1);
+                }
+            }
+        }
+        if (nameTier == 0 && (longestCommonSubstring(nameNorm, queryNorm) >= 2
+                || longestCommonSubstring(variantNorm, queryNorm) >= 2)) {
+            // 中文连写查询（周杰伦晴天）或歌名带版本后缀（晴天Live）时
+            // 全查询匹配失效，靠最长公共子串给部分歌名档，仍低于词命中档，
+            // 且歌手档在其后区分同子串的无关歌（杰伦 vs 晴天+周杰伦）。
+            nameTier = 2;
+        }
+        int singerTier = 0;
         for (String form : singers) {
-            if (form.equals(queryNorm)) singerExact = true;
+            if (form.equals(queryNorm) || tokens.contains(form)) singerTier = Math.max(singerTier, 3);
             else if (form.contains(queryNorm)
-                    || (form.length() >= 2 && queryNorm.contains(form))) singerContains = true;
-        }
-        if (singerExact) score += 400;
-        else if (singerContains) score += 300;
-        if (albumNorm.equals(queryNorm) && !albumNorm.isEmpty()) score += 200;
-        else if (!albumNorm.isEmpty() && albumNorm.startsWith(queryNorm)) score += 160;
-        else if (!albumNorm.isEmpty() && albumNorm.contains(queryNorm)) score += 120;
-        if (tokens.size() > 1) {
-            for (String token : tokens) {
-                if (token.equals(nameNorm) || token.equals(variantNorm)) {
-                    score += 150;
-                    break;
-                }
-            }
-            for (String token : tokens) {
-                if (singers.contains(token)) {
-                    score += 80;
-                    break;
+                    || (form.length() >= 2 && queryNorm.contains(form))) singerTier = Math.max(singerTier, 2);
+            else {
+                for (String token : tokens) {
+                    if (token.length() >= 2 && form.contains(token)) singerTier = Math.max(singerTier, 1);
                 }
             }
         }
-        int tokenScore = 0;
+        int albumTier = 0;
+        if (!albumNorm.isEmpty() && albumNorm.equals(queryNorm)) albumTier = 2;
+        else if (!albumNorm.isEmpty() && albumNorm.contains(queryNorm)) albumTier = 1;
+        int coverage = 0;
         for (String token : tokens) {
-            if (nameNorm.contains(token) || variantNorm.contains(token)) tokenScore += 40;
-            boolean singerHit = false;
-            for (String form : singers) {
-                if (form.contains(token) || token.contains(form)) {
-                    singerHit = true;
-                    break;
+            if (nameNorm.contains(token) || variantNorm.contains(token)
+                    || singers.contains(token) || albumNorm.contains(token)) coverage++;
+        }
+        return new int[]{nameTier, singerTier, albumTier, coverage};
+    }
+
+    /** 最长公共子串长度（歌名/查询都很短，O(n·m) 可接受，锁内调用）。 */
+    private static int longestCommonSubstring(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        int best = 0;
+        int[] prev = new int[b.length() + 1];
+        for (int i = 1; i <= a.length(); i++) {
+            int[] cur = new int[b.length() + 1];
+            for (int j = 1; j <= b.length(); j++) {
+                if (a.charAt(i - 1) == b.charAt(j - 1)) {
+                    cur[j] = prev[j - 1] + 1;
+                    if (cur[j] > best) best = cur[j];
                 }
             }
-            if (singerHit) tokenScore += 25;
-            if (!albumNorm.isEmpty() && albumNorm.contains(token)) tokenScore += 10;
+            prev = cur;
         }
-        return score + Math.min(tokenScore, 90);
+        return best;
     }
 
     /**
-     * 聚合搜索排序：相关性档位为主，可播只在同档内排前（见 relevanceScore 评分表）。
-     * 首卡即排序第一：同档存在可播时它必然压过试听作首卡；最高相关是试听且
-     * 次高可播低一档时不换首卡——名字最接近的最前是 Lin 的原话，
-     * 试听首卡靠「外部播放」打开官方页全曲播放。
-     * 分数/源数预计算一次，比较器只查缓存（本方法在 SearchState 锁内调用）。
+     * 聚合搜索排序：歌名档绝对优先（见 relevanceKey），可播只在相关性
+     * 元组全同后排前。首卡即排序第一，名字最接近的作首卡。
+     * 排序键/源数预计算一次，比较器只查缓存（本方法在 SearchState 锁内调用）。
      */
     static void sortByRelevance(List<UnifiedTrack> tracks, String query) {
         String queryNorm = relevanceNormalize(query);
         List<String> tokens = queryTokens(query);
-        Map<UnifiedTrack, Integer> scores = new HashMap<>();
+        Map<UnifiedTrack, int[]> keys = new HashMap<>();
         Map<UnifiedTrack, Integer> sourceCounts = new HashMap<>();
         for (UnifiedTrack track : tracks) {
-            scores.put(track, relevanceScore(track, queryNorm, tokens));
+            keys.put(track, relevanceKey(track, queryNorm, tokens));
             sourceCounts.put(track, track.playableSourceCount());
         }
         tracks.sort((a, b) -> {
-            int scoreA = scores.getOrDefault(a, 0);
-            int scoreB = scores.getOrDefault(b, 0);
-            int compare = Integer.compare(scoreB / 100, scoreA / 100);
-            if (compare != 0) return compare;
-            compare = Boolean.compare(b.isPlayable(), a.isPlayable());
-            if (compare != 0) return compare;
-            compare = Integer.compare(scoreB, scoreA);
+            int[] keyA = keys.get(a);
+            int[] keyB = keys.get(b);
+            for (int i = 0; i < keyA.length; i++) {
+                int compare = Integer.compare(keyB[i], keyA[i]);
+                if (compare != 0) return compare;
+            }
+            int compare = Boolean.compare(b.isPlayable(), a.isPlayable());
             if (compare != 0) return compare;
             compare = Integer.compare(sourceCounts.getOrDefault(b, 0),
                     sourceCounts.getOrDefault(a, 0));
@@ -2746,6 +2760,9 @@ public final class MusicUnified {
             int qualityA = a.candidates.isEmpty() ? 0 : a.candidates.get(0).qualityRank;
             int qualityB = b.candidates.isEmpty() ? 0 : b.candidates.get(0).qualityRank;
             compare = Integer.compare(qualityB, qualityA);
+            if (compare != 0) return compare;
+            compare = Integer.compare(String.valueOf(a.name).length(),
+                    String.valueOf(b.name).length());
             if (compare != 0) return compare;
             compare = String.valueOf(a.name).compareTo(String.valueOf(b.name));
             if (compare != 0) return compare;

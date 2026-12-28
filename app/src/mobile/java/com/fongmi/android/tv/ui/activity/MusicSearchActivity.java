@@ -54,6 +54,8 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
     private MusicUnifiedTrackAdapter adapter;
     private MusicMiniBar miniBar;
     private MusicUnified.Token searchToken;
+    /** 已上屏快照的最大已搜源数：防旧快照迟到覆盖新快照（post 顺序竞态）。 */
+    private int lastSnapshotDone = -1;
     private String lastKeyword = "";
     /** 上次搜索时的已启用源集合串，回前台发现变了就重搜，旧结果不残留停用源。 */
     private String sourceSignature = "";
@@ -193,6 +195,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         sourceSignature = currentSourceSignature();
         hideKeyboard();
         if (searchToken != null) searchToken.cancel();
+        lastSnapshotDone = -1;
         // 先清旧结果：停用源后重搜，未启用源的旧结果不能在等待/无源报错时残留。
         adapter.setItems(new ArrayList<>());
         setStatus(""); // 加载中不显示「正在加载…」文字，靠 summary 报已搜源数
@@ -202,6 +205,9 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             @Override
             public void onUpdate(MusicUnified.SearchResult snapshot) {
                 if (binding == null || !keyword.equals(lastKeyword)) return;
+                // 旧快照迟到（post 顺序竞态）不得覆盖已上屏的新快照。
+                if (snapshot.doneSources < lastSnapshotDone) return;
+                lastSnapshotDone = snapshot.doneSources;
                 // 陆续到达陆续上屏：每份快照都是已合并去重的全量结果。
                 adapter.setItems(snapshot.tracks);
                 int previewOnly = 0;

@@ -47,6 +47,8 @@ public class MusicArtistActivity extends BaseActivity {
     private MusicUnifiedTrackAdapter adapter;
     private MusicMiniBar miniBar;
     private MusicUnified.Token searchToken;
+    /** 已上屏快照的最大已搜源数：防旧快照迟到覆盖新快照（post 顺序竞态）。 */
+    private int lastSnapshotDone = -1;
     private String singer = "";
     private int generation;
     /** 上次搜索时的已启用源集合串，回前台发现变了就重搜，旧结果不残留停用源。 */
@@ -158,6 +160,7 @@ public class MusicArtistActivity extends BaseActivity {
         sourceSignature = currentSourceSignature();
         if (searchToken != null) searchToken.cancel();
         final int current = ++generation;
+        lastSnapshotDone = -1;
         adapter.setItems(new ArrayList<>());
         setStatus(""); // 加载中不显示「正在加载…」文字，靠 summary 报已搜源数
         binding.retry.setVisibility(View.GONE);
@@ -166,6 +169,8 @@ public class MusicArtistActivity extends BaseActivity {
             @Override
             public void onUpdate(MusicUnified.SearchResult snapshot) {
                 if (binding == null || current != generation) return;
+                if (snapshot.doneSources < lastSnapshotDone) return;
+                lastSnapshotDone = snapshot.doneSources;
                 List<MusicUnified.UnifiedTrack> tracks = filterSingerTracks(snapshot.tracks);
                 adapter.setItems(tracks);
                 int previewOnly = 0;

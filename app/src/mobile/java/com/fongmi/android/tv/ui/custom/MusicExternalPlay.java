@@ -17,7 +17,9 @@ import java.util.List;
 /**
  * 仅试听/未匹配卡的「外部播放·需VPN」（手机，聚合搜索与歌手页共用）：
  * 国内源匹配不上全曲时，只打开官方入口去播整首——点按出选择，YouTube 与
- * Spotify 免费版优先（Lin 无 Spotify Premium，不按 Premium 设计），
+ * Spotify 免费版优先（Lin 无 Spotify Premium，不按 Premium 设计；有 Apple
+ * 商店页地址时走 song.link 精确歌曲页再选 Spotify 打开查看/播放，
+ * 无地址回退 Spotify 搜索），
  * Apple Music 官方页保留为第三项；长按直达 YouTube 搜索。
  * 限制如实标注：YouTube/Spotify 需 VPN，YouTube 结果可能是 MV/现场版需
  * 用户自己确认，Spotify 免费版可能有广告/随机播放；Apple 需对应 app/网络。
@@ -40,7 +42,9 @@ public final class MusicExternalPlay {
         List<Integer> targets = new ArrayList<>();
         labels.add("YouTube 搜索（需VPN，可能是 MV/现场版）");
         targets.add(TARGET_YOUTUBE);
-        labels.add("Spotify 免费版搜索（需VPN，可能有广告/随机播放）");
+        labels.add(hasAppleUrl(track)
+                ? "Spotify（精确歌曲页，需VPN，可能有广告/随机播放）"
+                : "Spotify 免费版搜索（需VPN，可能有广告/随机播放）");
         targets.add(TARGET_SPOTIFY);
         if (hasAppleUrl(track)) {
             labels.add("Apple Music 官方页（需对应 app/网络）");
@@ -69,8 +73,11 @@ public final class MusicExternalPlay {
     }
 
     private static boolean hasAppleUrl(MusicUnified.UnifiedTrack track) {
-        return !TextUtils.isEmpty(track.appleTrackUrl)
-                && track.appleTrackUrl.startsWith("https://");
+        if (TextUtils.isEmpty(track.appleTrackUrl)) return false;
+        Uri uri = Uri.parse(track.appleTrackUrl);
+        String host = uri.getHost();
+        return "https".equals(uri.getScheme())
+                && ("music.apple.com".equals(host) || "itunes.apple.com".equals(host));
     }
 
     private static void open(Activity activity, MusicUnified.UnifiedTrack track, int target) {
@@ -78,6 +85,14 @@ public final class MusicExternalPlay {
                 + (TextUtils.isEmpty(track.singer) ? "" : " " + track.singer)).trim();
         if (target == TARGET_APPLE) {
             if (hasAppleUrl(track)) openUrl(activity, track.appleTrackUrl, false);
+            return;
+        }
+        if (target == TARGET_SPOTIFY && hasAppleUrl(track)) {
+            // song.link 精确歌曲页：整条 Apple 商店页地址拼在 song.link 后
+            // （不做 Uri.encode，song.link 按完整 URL 解析；地址已校验为
+            // Apple 官方域名）。打开后在页面选 Spotify 即同一首歌查看/播放，
+            // 只做打开入口，不做任何下载。打开失败由 openUrl 兜底提示。
+            openUrl(activity, "https://song.link/" + track.appleTrackUrl, false);
             return;
         }
         if (keyword.isEmpty()) return;
