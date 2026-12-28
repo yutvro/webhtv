@@ -34,12 +34,12 @@ import java.util.List;
 /**
  * 聚合搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台 + Apple iTunes 三区，
  * 同名同歌手同时长合并去重（一首歌一张卡），结果陆续到达陆续上屏；
- * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可直接播放 · N源」/
- * 「仅试听30秒」与各源/Apple 区标签；排序相关性为主、可播只在同档内排前，
+ * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可播·N源」/
+ * 「仅试听30秒」与一枚来源标签；排序相关性为主、可播只在同档内排前，
  * 首卡即排序第一。点歌直接播（队列带多源候选自动容灾）并进播放页；
  * 仅试听卡点播 30 秒 preview，另有「外部播放·需VPN」（点按出选择：
  * YouTube/Spotify 免费版优先、Apple Music 官方页保留，长按直达 YouTube，
- * 限制标注见 MusicExternalPlay）与分享按钮。歌手名可点进歌手全部歌曲页。
+ * 限制标注见 MusicExternalPlay）。歌手名可点进歌手全部歌曲页。
  * 主源到齐后仅试听自动补搜国内源转可播，summary 显示补搜中。
  * 洛雪导入/管理只走顶部「全部源」药丸（底部常驻洛雪卡已删，免得键盘收起后
  * 在结果页底部冒出被误看成导入选框/误触半宽按钮真弹 sheet），导入后自动重搜并入。
@@ -76,11 +76,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             @Override
             public void onTrackClick(List<MusicTrack> queue, int position) {
                 playAndOpen(queue, position);
-            }
-
-            @Override
-            public void onShareClick(MusicUnified.UnifiedTrack track) {
-                shareAppleTrack(track);
             }
 
             @Override
@@ -240,23 +235,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
                 setStatus("搜索失败：" + message);
             }
         }, true);
-    }
-
-    /** 仅试听卡分享：系统分享面板分享 Apple 商店页（trackViewUrl），不分享试听直链。 */
-    private void shareAppleTrack(MusicUnified.UnifiedTrack track) {
-        if (track == null || TextUtils.isEmpty(track.appleTrackUrl)) return;
-        StringBuilder text = new StringBuilder();
-        if (!TextUtils.isEmpty(track.name)) text.append(track.name);
-        if (!TextUtils.isEmpty(track.singer)) {
-            if (text.length() > 0) text.append(" - ");
-            text.append(track.singer);
-        }
-        if (text.length() > 0) text.append('\n');
-        text.append(track.appleTrackUrl);
-        Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.setType("text/plain");
-        intent.putExtra(Intent.EXTRA_TEXT, text.toString());
-        startActivity(Intent.createChooser(intent, "分享歌曲"));
     }
 
     /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质，仅试听播 preview。 */

@@ -456,13 +456,25 @@ public final class MusicUnified {
         public final String sourceLabel;
         public final String qualityLabel;
         public final int qualityRank;
+        /**
+         * 该候选在来源原始结果里的序号（越小越靠前，源自己的相关性序）；
+         * 聚合搜索同档 tiebreak 用，不让歌名字典序覆盖源序。未知为 MAX_VALUE
+         * （热歌榜等不走相关性排序的路径不填）。
+         */
+        public final int sourceOrder;
 
         Candidate(MusicTrack track, String kind, String sourceLabel, String qualityLabel, int qualityRank) {
+            this(track, kind, sourceLabel, qualityLabel, qualityRank, Integer.MAX_VALUE);
+        }
+
+        Candidate(MusicTrack track, String kind, String sourceLabel, String qualityLabel,
+                  int qualityRank, int sourceOrder) {
             this.track = track;
             this.kind = kind;
             this.sourceLabel = sourceLabel;
             this.qualityLabel = qualityLabel;
             this.qualityRank = qualityRank;
+            this.sourceOrder = sourceOrder;
         }
     }
 
@@ -488,6 +500,12 @@ public final class MusicUnified {
         public final String appleTrackUrl;
         /** Apple 代表条目 id（apple:区:trackId），仅试听转可播放 track 时用。 */
         public final String appleId;
+        /**
+         * 来源原始序（各候选/Apple 条目里最靠前的序号，越小越靠前）：
+         * 聚合搜索相关性同档时作 tiebreak，保留源自己的相关性序
+         * （如 Apple 把原唱排第一时不被歌名长度/字典序顶掉）。未知为 MAX_VALUE。
+         */
+        public final int sourceOrder;
 
         UnifiedTrack(String key, String name, String singer, String album, String cover,
                      long durationMs, List<Candidate> candidates) {
@@ -498,6 +516,13 @@ public final class MusicUnified {
         UnifiedTrack(String key, String name, String singer, String album, String cover,
                      long durationMs, List<Candidate> candidates, List<String> appleLabels,
                      String previewUrl, String appleTrackUrl, String appleId) {
+            this(key, name, singer, album, cover, durationMs, candidates, appleLabels,
+                    previewUrl, appleTrackUrl, appleId, Integer.MAX_VALUE);
+        }
+
+        UnifiedTrack(String key, String name, String singer, String album, String cover,
+                     long durationMs, List<Candidate> candidates, List<String> appleLabels,
+                     String previewUrl, String appleTrackUrl, String appleId, int sourceOrder) {
             this.key = key;
             this.name = name;
             this.singer = singer;
@@ -509,6 +534,7 @@ public final class MusicUnified {
             this.previewUrl = previewUrl == null ? "" : previewUrl;
             this.appleTrackUrl = appleTrackUrl == null ? "" : appleTrackUrl;
             this.appleId = appleId == null ? "" : appleId;
+            this.sourceOrder = sourceOrder;
         }
 
         /** 有国内源候选可直接全曲播放。 */
@@ -783,7 +809,7 @@ public final class MusicUnified {
         }
         return new UnifiedTrack(track.key, track.name, track.singer, track.album,
                 cover, track.durationMs, kept, track.appleLabels,
-                track.previewUrl, track.appleTrackUrl, track.appleId);
+                track.previewUrl, track.appleTrackUrl, track.appleId, track.sourceOrder);
     }
 
     /** 批量修剪合并歌曲列表（首页热歌缓存恢复/上屏前用）。 */
@@ -1831,7 +1857,9 @@ public final class MusicUnified {
                         && !containsNormalized(track.singer, queryNorm)) continue;
                 if (!seen.add(track.id)) continue;
                 String quality = TextUtils.isEmpty(track.qualityLabel) ? "自动音质" : track.qualityLabel;
-                candidates.add(new Candidate(track, "t4", label, quality, candidateRank(track)));
+                // 原始序 = 本站已入池序号（容器展开序近似站内相关性序），同档 tiebreak 用。
+                candidates.add(new Candidate(track, "t4", label, quality, candidateRank(track),
+                        candidates.size()));
                 vodTracks++;
             }
         }
@@ -1864,14 +1892,16 @@ public final class MusicUnified {
         String quality = lxUsable ? "洛雪自动" : "洛雪未导入";
         int rank = lxUsable ? 70 : 10;
         if (tracks == null) return candidates;
-        for (MusicTrack track : tracks) {
+        for (int i = 0; i < tracks.size(); i++) {
+            MusicTrack track = tracks.get(i);
             if (candidates.size() >= MAX_SEARCH_TRACKS_PER_PLATFORM) break;
             if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
             if (AdultFilter.isEnabled()
                     && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
             track.sourceLabel = platform.name;
             track.qualityLabel = quality;
-            candidates.add(new Candidate(track, "lx", platform.name, quality, rank));
+            // 原始序 = 平台返回序号（平台自己的相关性序），同档 tiebreak 用。
+            candidates.add(new Candidate(track, "lx", platform.name, quality, rank, i));
         }
         return candidates;
     }
@@ -2302,8 +2332,11 @@ public final class MusicUnified {
             domesticSingerKeys.add(knownSingerKey(track));
         }
         // 三区去重：同歌保留首现条目（定序后即美区优先），徽标/试听/商店地址补齐。
+        // 原始序取定序后序号：区内即 Apple 相关性序，跨区美区优先（与代表条目口径一致），
+        // 三区同歌合并时保留最靠前的一份，同档 tiebreak 不丢 Apple 原序。
         List<AppleEntry> deduped = new ArrayList<>();
-        for (MusicTrack apple : ordered) {
+        for (int order = 0; order < ordered.size(); order++) {
+            MusicTrack apple = ordered.get(order);
             String nameKey = matchKey(apple.name);
             String variantKey = variantKey(apple.name);
             String singerKey = matchSingerKey(apple.singer);
@@ -2316,10 +2349,11 @@ public final class MusicUnified {
                 }
             }
             if (hit == null) {
-                AppleEntry entry = new AppleEntry(apple, nameKey, variantKey, singerKey);
+                AppleEntry entry = new AppleEntry(apple, nameKey, variantKey, singerKey, order);
                 if (!TextUtils.isEmpty(apple.sourceLabel)) entry.labels.add(apple.sourceLabel);
                 deduped.add(entry);
             } else {
+                hit.sourceOrder = Math.min(hit.sourceOrder, order);
                 if (!TextUtils.isEmpty(apple.sourceLabel) && !hit.labels.contains(apple.sourceLabel)) {
                     hit.labels.add(apple.sourceLabel);
                 }
@@ -2338,6 +2372,7 @@ public final class MusicUnified {
         // 国内卡的 Apple 附加信息（下标对齐 result 前段），匹配后统一重建不可变卡。
         Map<Integer, List<String>> matchedLabels = new HashMap<>();
         Map<Integer, MusicTrack> matchedApple = new HashMap<>();
+        Map<Integer, Integer> matchedOrder = new HashMap<>();
         for (AppleEntry entry : deduped) {
             MusicTrack apple = entry.track;
             int best = -1;
@@ -2365,6 +2400,7 @@ public final class MusicUnified {
                     if (!labels.contains(label)) labels.add(label);
                 }
                 matchedApple.putIfAbsent(best, apple);
+                matchedOrder.merge(best, entry.sourceOrder, Math::min);
             } else if (!TextUtils.isEmpty(apple.previewUrl)) {
                 result.add(new UnifiedTrack(
                         "apple|" + entry.nameKey + "|" + entry.singerKey,
@@ -2372,7 +2408,7 @@ public final class MusicUnified {
                         apple.album == null ? "" : apple.album,
                         apple.cover == null ? "" : apple.cover, apple.durationMs,
                         new ArrayList<>(), entry.labels,
-                        apple.previewUrl, apple.appleTrackUrl, apple.id));
+                        apple.previewUrl, apple.appleTrackUrl, apple.id, entry.sourceOrder));
             }
         }
         for (Map.Entry<Integer, MusicTrack> entry : matchedApple.entrySet()) {
@@ -2385,7 +2421,9 @@ public final class MusicUnified {
                     TextUtils.isEmpty(track.cover) ? apple.cover : track.cover,
                     track.durationMs > 0 ? track.durationMs : apple.durationMs,
                     track.candidates, labels,
-                    apple.previewUrl, apple.appleTrackUrl, apple.id));
+                    apple.previewUrl, apple.appleTrackUrl, apple.id,
+                    Math.min(track.sourceOrder,
+                            matchedOrder.getOrDefault(index, Integer.MAX_VALUE))));
         }
         sortByRelevance(result, query);
         return result;
@@ -2398,12 +2436,16 @@ public final class MusicUnified {
         final String variantKey;
         final String singerKey;
         final List<String> labels = new ArrayList<>();
+        /** 定序后原始序（三区合并取最小），同档 tiebreak 用。 */
+        int sourceOrder;
 
-        AppleEntry(MusicTrack track, String nameKey, String variantKey, String singerKey) {
+        AppleEntry(MusicTrack track, String nameKey, String variantKey, String singerKey,
+                   int sourceOrder) {
             this.track = track;
             this.nameKey = nameKey;
             this.variantKey = variantKey;
             this.singerKey = singerKey;
+            this.sourceOrder = sourceOrder;
         }
     }
 
@@ -2657,9 +2699,18 @@ public final class MusicUnified {
      * 因此与歌名无关的歌（歌名档0）无论歌手/专辑命中、可播与否、源数多少，
      * 都不可能排到任何歌名命中的歌之前。歌手页以歌手名为查询且已过滤歌手，
      * 歌名档多为0、歌手档相同，退化为可播/源数序，行为合理。
+     * <p>拼写近似（Lin 搜 hashwalon、原名 Hoshwalon）：精确/前缀/包含全不命中，
+     * 只靠公共子串与无关歌同落 2 档、再被歌名长度 tiebreak 压后。现加模糊档：
+     * 查询词与歌名词编辑距离足够小（长词容 1–2 个字母差，见 fuzzyMatch 阈值）
+     * 时歌名档升到 4（与包含档同级，仍低于前缀/完全相等），模糊相似度作
+     * 元组末位在同档内细排；短词不升档，防无关歌靠一字之差误升。
+     * 版本降档：歌名/专辑带伴奏/Instrumental/Karaoke/Remix/Live/翻唱/Cover/
+     * Tribute 等标记、而查询没带版本词时，歌手档之后降一档——同名同歌手档时
+     * 原唱/录音室版在前、伴奏版靠后；查询本身带版本词（用户就想找伴奏）不降。
+     * 元组：{歌名档, 歌手档, 版本降档(0/-1), 专辑档, 逐词覆盖, 模糊相似度}。
      */
     private static int[] relevanceKey(UnifiedTrack track, String queryNorm, List<String> tokens) {
-        if (queryNorm.isEmpty()) return new int[]{0, 0, 0, 0};
+        if (queryNorm.isEmpty()) return new int[]{0, 0, 0, 0, 0, 0};
         String nameNorm = relevanceNormalize(track.name);
         String variantNorm = relevanceNormalize(variantName(track.name));
         List<String> singers = singerForms(track.singer);
@@ -2691,6 +2742,12 @@ public final class MusicUnified {
             // 且歌手档在其后区分同子串的无关歌（杰伦 vs 晴天+周杰伦）。
             nameTier = 2;
         }
+        int[] fuzzy = fuzzyMatch(queryTokens(variantName(track.name)), tokens);
+        if (nameTier < 4 && fuzzy[1] == 1) {
+            // 拼写近似升到包含档：hashwalon→Hoshwalon 这类一字之差不再与
+            // 无关歌同档靠长度排；仍低于前缀/完全相等，精确命中恒在前。
+            nameTier = 4;
+        }
         int singerTier = 0;
         for (String form : singers) {
             if (form.equals(queryNorm) || tokens.contains(form)) singerTier = Math.max(singerTier, 3);
@@ -2710,7 +2767,90 @@ public final class MusicUnified {
             if (nameNorm.contains(token) || variantNorm.contains(token)
                     || singers.contains(token) || albumNorm.contains(token)) coverage++;
         }
-        return new int[]{nameTier, singerTier, albumTier, coverage};
+        int penalty = versionPenalty(track, queryNorm, tokens);
+        return new int[]{nameTier, singerTier, penalty, albumTier, coverage, fuzzy[0]};
+    }
+
+    /** 版本标记英文词（整词匹配，防 Alive/Oliver 里含 live 误判；歌名首词不算，
+     *  如 Live Forever/Cover Me 这类标题本身以版本词开头的录音室歌曲）。 */
+    private static final String[] VERSION_WORDS_EN = {
+            "instrumental", "karaoke", "remix", "remixed", "live", "cover", "covers",
+            "tribute", "acoustic", "demo", "nightcore", "medley", "slowed", "sped",
+            "unplugged", "ringtone"
+    };
+    /** 版本标记中文词（歌名/专辑规范化串子串匹配）。 */
+    private static final String[] VERSION_WORDS_ZH = {
+            "伴奏", "翻唱", "纯音乐", "串烧", "不插电", "铃声", "现场版", "演奏版", "dj版"
+    };
+
+    /**
+     * 版本降档：歌名（首词外）/专辑带版本标记且查询未带版本词时 -1，否则 0。
+     * 查询带任一版本词视为用户就想找该版本，全部不降（覆盖数再区分具体版本）。
+     */
+    private static int versionPenalty(UnifiedTrack track, String queryNorm, List<String> tokens) {
+        for (String token : tokens) {
+            for (String marker : VERSION_WORDS_EN) if (marker.equals(token)) return 0;
+        }
+        for (String marker : VERSION_WORDS_ZH) if (queryNorm.contains(marker)) return 0;
+        List<String> nameTokens = queryTokens(track.name);
+        for (int i = 1; i < nameTokens.size(); i++) {
+            for (String marker : VERSION_WORDS_EN) if (marker.equals(nameTokens.get(i))) return -1;
+        }
+        for (String token : queryTokens(track.album)) {
+            for (String marker : VERSION_WORDS_EN) if (marker.equals(token)) return -1;
+        }
+        String nameAlbumNorm = relevanceNormalize(track.name) + relevanceNormalize(track.album);
+        for (String marker : VERSION_WORDS_ZH) if (nameAlbumNorm.contains(marker)) return -1;
+        return 0;
+    }
+
+    /**
+     * 模糊相似度：每个查询词（长度≥2）与歌名词逐一算编辑距离相似度取最佳，
+     * 再对查询词取平均，放大 1000 倍作元组末位。返回 {相似度, 是否可升档}：
+     * 升档阈值防误升无关歌——词长≥5 且距离≤1，或词长≥8 且距离≤2
+     * （hashwalon/hoshwalon 距离1升档；晴天/情天这类短词一字之差不升）。
+     */
+    private static int[] fuzzyMatch(List<String> nameTokens, List<String> tokens) {
+        int counted = 0;
+        double total = 0;
+        boolean promotable = false;
+        for (String token : tokens) {
+            if (token.length() < 2) continue;
+            counted++;
+            double best = 0;
+            for (String nameToken : nameTokens) {
+                if (nameToken.length() < 2 || nameToken.length() > 40 || token.length() > 40) continue;
+                int distance = editDistance(token, nameToken);
+                int maxLength = Math.max(token.length(), nameToken.length());
+                double similarity = 1.0 - (double) distance / maxLength;
+                if (similarity > best) best = similarity;
+                // 只认近似命中（距离≥1）：多词查询里一个词精确命中（如 Shape of You
+                // 里的 Shape）不升档，否则 Shape of My Heart 会被抬到包含档。
+                if (distance >= 1 && ((maxLength >= 5 && distance <= 1)
+                        || (maxLength >= 8 && distance <= 2))) {
+                    promotable = true;
+                }
+            }
+            total += best;
+        }
+        if (counted == 0) return new int[]{0, 0};
+        return new int[]{(int) Math.round(total / counted * 1000), promotable ? 1 : 0};
+    }
+
+    /** 编辑距离（歌名词/查询词都很短，O(n·m) 可接受，锁内调用）。 */
+    private static int editDistance(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int[] cur = new int[b.length() + 1];
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            prev = cur;
+        }
+        return prev[b.length()];
     }
 
     /** 最长公共子串长度（歌名/查询都很短，O(n·m) 可接受，锁内调用）。 */
@@ -2761,6 +2901,10 @@ public final class MusicUnified {
             int qualityB = b.candidates.isEmpty() ? 0 : b.candidates.get(0).qualityRank;
             compare = Integer.compare(qualityB, qualityA);
             if (compare != 0) return compare;
+            // 同档最后保留源原始序（Apple/平台自己的相关性序），
+            // 不让歌名长度/字典序把源排第一的原唱顶到后面；都未知才比长度。
+            compare = Integer.compare(a.sourceOrder, b.sourceOrder);
+            if (compare != 0) return compare;
             compare = Integer.compare(String.valueOf(a.name).length(),
                     String.valueOf(b.name).length());
             if (compare != 0) return compare;
@@ -2778,6 +2922,8 @@ public final class MusicUnified {
         String album = "";
         String cover = "";
         long durationMs;
+        /** 候选里最靠前的来源原始序，合并后作同档 tiebreak。 */
+        int sourceOrder = Integer.MAX_VALUE;
         final List<Candidate> candidates = new ArrayList<>();
         final Set<String> candidateIds = new HashSet<>();
 
@@ -2789,6 +2935,7 @@ public final class MusicUnified {
             MusicTrack track = candidate.track;
             String identity = candidate.kind + "|" + track.source + "|" + track.t4SiteKey + "|" + track.id;
             if (candidateIds.add(identity)) candidates.add(candidate);
+            sourceOrder = Math.min(sourceOrder, candidate.sourceOrder);
             if (singerKey.isEmpty() && !candidateSingerKey.isEmpty()) {
                 singerKey = candidateSingerKey;
                 singer = track.singer == null ? "" : track.singer;
@@ -2809,7 +2956,8 @@ public final class MusicUnified {
             String displaySinger = singer;
             if (displaySinger.isEmpty() && !sorted.isEmpty()) displaySinger = sorted.get(0).track.singer;
             return new UnifiedTrack(nameKey + "|" + singerKey, name,
-                    displaySinger == null ? "" : displaySinger, album, cover, durationMs, sorted);
+                    displaySinger == null ? "" : displaySinger, album, cover, durationMs, sorted,
+                    new ArrayList<>(), "", "", "", sourceOrder);
         }
     }
 

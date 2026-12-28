@@ -85,11 +85,6 @@ public class MusicArtistActivity extends BaseActivity {
             }
 
             @Override
-            public void onShareClick(MusicUnified.UnifiedTrack track) {
-                shareAppleTrack(track);
-            }
-
-            @Override
             public void onExternalClick(MusicUnified.UnifiedTrack track) {
                 MusicExternalPlay.showChooser(MusicArtistActivity.this, track);
             }
@@ -234,23 +229,6 @@ public class MusicArtistActivity extends BaseActivity {
             }
         }
         return kept;
-    }
-
-    /** 仅试听卡分享：系统分享面板分享 Apple 商店页，与搜索页一致。 */
-    private void shareAppleTrack(MusicUnified.UnifiedTrack track) {
-        if (track == null || TextUtils.isEmpty(track.appleTrackUrl)) return;
-        StringBuilder text = new StringBuilder();
-        if (!TextUtils.isEmpty(track.name)) text.append(track.name);
-        if (!TextUtils.isEmpty(track.singer)) {
-            if (text.length() > 0) text.append(" - ");
-            text.append(track.singer);
-        }
-        if (text.length() > 0) text.append('\n');
-        text.append(track.appleTrackUrl);
-        Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.setType("text/plain");
-        intent.putExtra(Intent.EXTRA_TEXT, text.toString());
-        startActivity(Intent.createChooser(intent, "分享歌曲"));
     }
 
     /** 点歌直接播并进播放页；队列口径由适配器组（可播队列/试听单曲），与搜索页一致。 */

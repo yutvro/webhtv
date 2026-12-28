@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 聚合搜索 C 大封面版首卡：封面左、信息右、播放按钮醒目、徽标齐全；
-     背景复用现有玻璃卡（透壁纸随主题），不硬编码新色 -->
+<!-- 聚合搜索首卡：与普通行同结构（封面左、歌名两行/歌手一行占满剩余宽、
+     徽标小号横排一行在歌手下方），封面略大 72dp、底部播放按钮 + 外部播放一行；
+     背景玻璃卡透壁纸随主题，文字带阴影保浅/深壁纸可读。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -10,23 +11,21 @@
     android:layout_marginEnd="16dp"
     android:layout_marginBottom="6dp"
     android:background="@drawable/shape_music_unified_card"
+    android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="14dp"
-    android:paddingTop="14dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="14dp">
+    android:padding="12dp">
 
     <com.google.android.material.imageview.ShapeableImageView
         android:id="@+id/cover"
-        android:layout_width="104dp"
-        android:layout_height="104dp"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
         android:scaleType="centerCrop"
         app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="14dp"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -36,96 +35,96 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="2"
+            android:shadowColor="@color/black_70"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:textColor="@color/white"
-            android:textSize="19sp"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/subtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
+            android:shadowColor="@color/black_70"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:textColor="@color/white_70"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
-        <com.google.android.flexbox.FlexboxLayout
-            android:id="@+id/badges"
+        <!-- 徽标行：一行横排不换行，时长固定在行尾不被徽标挤掉 -->
+        <LinearLayout
+            android:id="@+id/badgeRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            app:flexWrap="wrap" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <ImageView
-                android:id="@+id/play"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/shape_music_play_button"
-                android:contentDescription="播放"
-                android:padding="12dp"
-                android:src="@drawable/ic_music_play" />
+            <com.google.android.flexbox.FlexboxLayout
+                android:id="@+id/badges"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                app:flexWrap="nowrap" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/duration"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="8dp"
+                android:shadowColor="@color/black_70"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
                 android:textColor="@color/white_70"
-                android:textSize="13sp" />
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 底部一行：播放按钮左、外部播放右（仅试听显，可播隐藏不占位） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/play"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/shape_music_play_button"
+                android:contentDescription="播放"
+                android:padding="10dp"
+                android:src="@drawable/ic_music_play" />
 
             <View
                 android:layout_width="0dp"
                 android:layout_height="1dp"
                 android:layout_weight="1" />
-        </LinearLayout>
 
-        <!-- 仅试听首卡第二行：外部播放 + 分享（小屏不与播放按钮挤一行）；可播首卡整行按钮隐藏 -->
-        <LinearLayout
-            android:id="@+id/previewActions"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="end"
-            android:orientation="horizontal">
-
-            <!-- 仅试听首卡的外部播放（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；可播首卡隐藏 -->
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/external"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
                 android:background="@drawable/shape_music_search_input"
                 android:gravity="center"
-                android:paddingStart="16dp"
-                android:paddingTop="7dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="7dp"
+                android:paddingStart="12dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="6dp"
+                android:shadowColor="@color/black_70"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
                 android:text="外部播放·需VPN"
                 android:textColor="@color/white"
-                android:textSize="13sp"
-                android:visibility="gone" />
-
-            <com.google.android.material.textview.MaterialTextView
-                android:id="@+id/share"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/shape_music_search_input"
-                android:gravity="center"
-                android:paddingStart="16dp"
-                android:paddingTop="7dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="7dp"
-                android:text="分享"
-                android:textColor="@color/white"
-                android:textSize="13sp"
+                android:textSize="11sp"
                 android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>

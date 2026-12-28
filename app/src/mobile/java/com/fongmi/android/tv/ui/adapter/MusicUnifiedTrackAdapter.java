@@ -24,13 +24,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 热歌榜/统一搜索合并行（壁纸上玻璃卡）：同歌多源合并为一行，右侧徽标逐源标音质
- * （如 易听 320K / 洛雪·网易云 自动）。紧凑模式（首页热歌榜）只显一个平台徽标、不显时长。
- * 聚合搜索模式（heroFirst）：第一条大封面横卡（封面左、信息右、播放按钮醒目），
- * 其余紧凑列表；徽标首枚「可直接播放 · N源」或「仅试听30秒」，再跟各源/Apple 区标签
- * （合计封顶，见 searchBadgeLabels）。仅试听卡另显「外部播放·需VPN」+「分享」小按钮：
- * 外部播放点按出选择（YouTube/Spotify 免费版优先、Apple Music 官方页保留，
- * 限制标注见 MusicExternalPlay），长按直达 YouTube 搜索；分享 Apple 商店页链接。
+ * 热歌榜/统一搜索合并行（壁纸上玻璃卡）：封面左固定尺寸，右侧歌名（两行）/
+ * 歌手（一行）占满剩余宽，徽标小号横排一行在歌手下方（状态 + 来源 + 时长），
+ * 不再右侧竖列挤歌名。紧凑模式（首页热歌榜）徽标行只显一个平台徽标、不显时长。
+ * 聚合搜索模式（heroFirst）：第一条首卡与普通行同结构、封面略大、底部播放按钮，
+ * 其余紧凑列表；徽标首枚「可播·N源」或「仅试听30秒」，再跟一枚来源标签
+ * （见 searchBadgeLabels）。仅试听卡另显紧凑「外部播放·需VPN」按钮（底部一行右侧）：
+ * 点按出选择（YouTube/Spotify 免费版优先、Apple Music 官方页保留，
+ * 限制标注见 MusicExternalPlay），长按直达 YouTube 搜索。
  * 歌手名可点（setSingerClickable，搜索/歌手页开、首页热歌关）进歌手全部歌曲页，
  * 多歌手逐个可点，与整卡点播不冲突（只歌手名区域拦截）。
  * 排序由 MusicUnified 相关性主排序决定，首卡即排序第一（同档可播压试听）。
@@ -42,10 +43,6 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
 
     public interface Listener {
         void onTrackClick(List<MusicTrack> queue, int position);
-
-        /** 仅试听卡分享按钮（分享 Apple 商店页）；首页热歌不显此按钮，默认无操作。 */
-        default void onShareClick(MusicUnified.UnifiedTrack track) {
-        }
 
         /** 仅试听卡「外部播放·需VPN」点按：出 YouTube/Spotify 免费版/Apple 选择；首页热歌不显。 */
         default void onExternalClick(MusicUnified.UnifiedTrack track) {
@@ -60,9 +57,6 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
         }
     }
 
-    /** 搜索徽标上限（状态徽标之外）：紧凑行最多 3 枚其余，hero 大卡最多 5 枚，超出「+N」收尾。 */
-    private static final int MAX_OTHER_BADGES = 3;
-    private static final int MAX_HERO_OTHER_BADGES = 5;
     private static final int TYPE_TRACK = 0;
     private static final int TYPE_HERO = 1;
 
@@ -76,12 +70,12 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
         this.listener = listener;
     }
 
-    /** 首页热歌榜紧凑模式：右侧只显一个平台徽标（如 网易云/QQ音乐），不显时长。 */
+    /** 首页热歌榜紧凑模式：徽标行只显一个平台徽标（如 网易云/QQ音乐），不显时长。 */
     public void setCompactBadges(boolean compactBadges) {
         this.compactBadges = compactBadges;
     }
 
-    /** 聚合搜索 C 大封面版：第一条大封面横卡，其余紧凑列表。 */
+    /** 聚合搜索 C 大封面版：第一条首卡（同结构、封面略大），其余紧凑列表。 */
     public void setHeroFirst(boolean heroFirst) {
         this.heroFirst = heroFirst;
     }
@@ -122,25 +116,33 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     private void bindTrack(Holder holder, MusicUnified.UnifiedTrack item) {
         holder.binding.title.setText(item.name);
         bindSubtitle(holder.binding.subtitle, item);
-        holder.binding.duration.setText(!compactBadges && item.durationMs > 0
-                ? MusicTrackAdapter.format(item.durationMs) : "");
-        holder.binding.duration.setVisibility(compactBadges ? View.GONE : View.VISIBLE);
+        bindDuration(holder.binding.duration, item);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
-        bindBadges(holder.itemView, holder.binding.badges, item, false);
-        bindPreviewActions(null, holder.binding.share, holder.binding.external, item);
+        bindBadges(holder.itemView, holder.binding.badges, item);
+        holder.binding.badgeRow.setVisibility(holder.binding.badges.getVisibility() == View.VISIBLE
+                || holder.binding.duration.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
+        bindPreviewActions(holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
     }
 
     private void bindHero(HeroHolder holder, MusicUnified.UnifiedTrack item) {
         holder.binding.title.setText(item.name);
         bindSubtitle(holder.binding.subtitle, item);
-        holder.binding.duration.setText(item.durationMs > 0
-                ? MusicTrackAdapter.format(item.durationMs) : "");
+        bindDuration(holder.binding.duration, item);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
-        bindBadges(holder.itemView, holder.binding.badges, item, true);
-        bindPreviewActions(holder.binding.previewActions, holder.binding.share, holder.binding.external, item);
+        bindBadges(holder.itemView, holder.binding.badges, item);
+        holder.binding.badgeRow.setVisibility(holder.binding.badges.getVisibility() == View.VISIBLE
+                || holder.binding.duration.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
+        bindPreviewActions(holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
         holder.binding.play.setOnClickListener(view -> playFrom(holder));
+    }
+
+    /** 时长在徽标行尾；紧凑模式/无时长隐藏不占位。 */
+    private void bindDuration(TextView duration, MusicUnified.UnifiedTrack item) {
+        boolean show = !compactBadges && item.durationMs > 0;
+        duration.setText(show ? MusicTrackAdapter.format(item.durationMs) : "");
+        duration.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     /** 副标题：歌手名（可点时逐个 span）+「 · 专辑」不可点后缀；来源名冒充歌手时不可点。 */
@@ -156,16 +158,12 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     }
 
     /**
-     * 「外部播放·需VPN」+「分享」只在仅试听卡出现；可播卡/首页热歌不占位。
-     * 外部播放点按出选择（YouTube/Spotify 免费版/Apple）、长按直达 YouTube，
-     * 只开官方入口不抽流媒体；无 Apple 商店地址时分享隐藏，外部播放照常。
+     * 「外部播放·需VPN」只在仅试听卡出现（底部一行右侧紧凑按钮）；
+     * 可播卡/首页热歌隐藏不占位。点按出选择（YouTube/Spotify 免费版/Apple）、
+     * 长按直达 YouTube，只开官方入口不抽流媒体。
      */
-    private void bindPreviewActions(View row, View share, View external, MusicUnified.UnifiedTrack item) {
+    private void bindPreviewActions(View external, MusicUnified.UnifiedTrack item) {
         boolean preview = !compactBadges && item.isPreviewOnly();
-        if (row != null) row.setVisibility(preview ? View.VISIBLE : View.GONE);
-        boolean showShare = preview && !TextUtils.isEmpty(item.appleTrackUrl);
-        share.setVisibility(showShare ? View.VISIBLE : View.GONE);
-        share.setOnClickListener(showShare ? view -> listener.onShareClick(item) : null);
         external.setVisibility(preview ? View.VISIBLE : View.GONE);
         external.setOnClickListener(preview ? view -> listener.onExternalClick(item) : null);
         external.setOnLongClickListener(preview ? view -> {
@@ -200,37 +198,32 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     }
 
     private void bindBadges(View itemView, FlexboxLayout badges,
-                            MusicUnified.UnifiedTrack item, boolean hero) {
+                            MusicUnified.UnifiedTrack item) {
         badges.removeAllViews();
         float density = itemView.getResources().getDisplayMetrics().density;
-        // 紧凑模式单徽标自适应宽；搜索多徽标限宽换行，不挤压歌名；大卡徽标占满信息列。
-        ViewGroup.LayoutParams badgesParams = badges.getLayoutParams();
-        if (hero) {
-            badgesParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
-        } else {
-            badgesParams.width = compactBadges ? ViewGroup.LayoutParams.WRAP_CONTENT : (int) (168 * density);
-        }
-        badges.setLayoutParams(badgesParams);
-        List<String> labels = compactBadges ? compactBadgeLabels(item) : searchBadgeLabels(item, hero);
+        List<String> labels = compactBadges ? compactBadgeLabels(item) : searchBadgeLabels(item);
         for (int i = 0; i < labels.size(); i++) {
             TextView badge = new TextView(itemView.getContext());
             badge.setText(labels.get(i));
             badge.setTextColor(0xFFFFFFFF);
             badge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            badge.setTextSize(12);
+            // 主程序小标签字号（同歌单卡曲数徽标 11sp），一行横排不撑高卡片。
+            badge.setTextSize(11);
             badge.setSingleLine(true);
+            badge.setEllipsize(TextUtils.TruncateAt.END);
+            // 来源徽标限宽省略，状态徽标与行尾时长不被挤掉（360dp 窄屏保一行）。
+            badge.setMaxWidth((int) (104 * density));
             GradientDrawable bg = new GradientDrawable();
-            // 首枚状态徽标（可播/仅试听）底色更实，与来源小标签区分；其余半透明黑底白字。
-            boolean status = !compactBadges && i == 0;
+            // 首枚状态徽标（可播/仅试听）底色更实，与来源小标签区分；其余半透明黑底白字，
+            // 浅/深壁纸上都可读，卡片底仍是透壁纸玻璃不硬编码。
+            boolean status = !compactBadges && i == 0 && (item.isPlayable() || item.isPreviewOnly());
             bg.setColor(status ? 0xCC000000 : 0x66000000);
-            bg.setCornerRadius(14 * density);
+            bg.setCornerRadius(10 * density);
             badge.setBackground(bg);
-            badge.setPadding((int) (12 * density), (int) (5 * density), (int) (12 * density), (int) (5 * density));
+            badge.setPadding((int) (8 * density), (int) (2 * density), (int) (8 * density), (int) (2 * density));
             ViewGroup.MarginLayoutParams params = new ViewGroup.MarginLayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (hero) params.setMarginEnd((int) (6 * density));
-            else params.setMarginStart((int) (6 * density));
-            params.topMargin = (int) (4 * density);
+            params.setMarginEnd((int) (6 * density));
             badge.setLayoutParams(params);
             badges.addView(badge);
         }
@@ -250,25 +243,22 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     }
 
     /**
-     * 聚合搜索徽标（合计封顶，紧凑行不被撑高）：首枚状态
-     * （可直接播放 · N源 / 仅试听30秒），其余最多 3 枚（hero 大卡 5 枚），
-     * 超出以「+N」收尾（N 为未展示的其余徽标数），即紧凑行至多 5 枚、
-     * hero 至多 7 枚。Apple 三区合并为一枚（如「Apple美区·港区·中国区」）
-     * 并预留展示位，不被国内源徽标挤掉；国内源按音质序展示、余下计入 +N。
+     * 聚合搜索徽标一行封顶两枚：首枚状态（可播·N源 / 仅试听30秒），
+     * 次枚一枚来源——实际可播源优先（最高音质候选，如 易听 320K /
+     * 洛雪·网易云 自动），无可播源（仅试听）才显 Apple 区合并标签
+     * （如「Apple美区·港区」）。多源数量已在状态徽标 N源 里，不再逐源堆徽标。
      */
-    static List<String> searchBadgeLabels(MusicUnified.UnifiedTrack item, boolean hero) {
+    static List<String> searchBadgeLabels(MusicUnified.UnifiedTrack item) {
         List<String> labels = new ArrayList<>();
-        if (item.isPlayable()) labels.add("可直接播放 · " + item.playableSourceCount() + "源");
+        if (item.isPlayable()) labels.add("可播·" + item.playableSourceCount() + "源");
         else if (item.isPreviewOnly()) labels.add("仅试听30秒");
         List<String> sources = sourceBadgeLabels(item);
-        String apple = appleBadgeLabel(item);
-        int limit = hero ? MAX_HERO_OTHER_BADGES : MAX_OTHER_BADGES;
-        int totalOthers = sources.size() + (apple.isEmpty() ? 0 : 1);
-        int shownSources = Math.min(sources.size(), limit - (apple.isEmpty() ? 0 : 1));
-        for (int i = 0; i < shownSources; i++) labels.add(sources.get(i));
-        if (!apple.isEmpty()) labels.add(apple);
-        int hidden = totalOthers - shownSources - (apple.isEmpty() ? 0 : 1);
-        if (hidden > 0) labels.add("+" + hidden);
+        if (!sources.isEmpty()) {
+            labels.add(sources.get(0));
+        } else {
+            String apple = appleBadgeLabel(item);
+            if (!apple.isEmpty()) labels.add(apple);
+        }
         return labels;
     }
 
@@ -288,7 +278,7 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
         return builder.toString();
     }
 
-    /** 每源一个徽标（同源只留最高音质候选，候选已按音质降序），洛雪标平台名；封顶在 searchBadgeLabels。 */
+    /** 每源一个标签（同源只留最高音质候选，候选已按音质降序），洛雪标平台名；展示取首枚，见 searchBadgeLabels。 */
     static List<String> sourceBadgeLabels(MusicUnified.UnifiedTrack item) {
         List<String> labels = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();

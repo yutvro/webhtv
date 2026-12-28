@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 热歌/统一搜索卡行（主题 colorSurface）：封面 + 歌名/歌手，右侧平台/来源徽标（colorSecondaryContainer 药丸） -->
+<!-- 聚合搜索/热歌卡行：封面左固定 56dp，右侧歌名(两行)/歌手(一行)占满剩余宽，
+     徽标小号横排一行在歌手下方（状态 + 来源 + 时长），不再右侧竖列挤歌名；
+     仅试听卡底部一行右侧紧凑「外部播放·需VPN」。背景玻璃卡透壁纸随主题，
+     文字带阴影保浅/深壁纸可读。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -11,15 +14,12 @@
     android:background="@drawable/shape_music_unified_card"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingTop="10dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="10dp">
+    android:padding="12dp">
 
     <com.google.android.material.imageview.ShapeableImageView
         android:id="@+id/cover"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
         android:scaleType="centerCrop"
         app:shapeAppearanceOverlay="@style/Vod.Grid.Large" />
 
@@ -35,7 +35,11 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:shadowColor="@color/black_70"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:textColor="@color/white"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -47,34 +51,44 @@
             android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
+            android:shadowColor="@color/black_70"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:textColor="@color/white_70"
             android:textSize="13sp" />
-    </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
-        android:gravity="end"
-        android:orientation="vertical">
-
-        <com.google.android.flexbox.FlexboxLayout
-            android:id="@+id/badges"
-            android:layout_width="wrap_content"
+        <!-- 徽标行：一行横排不换行，时长固定在行尾不被徽标挤掉 -->
+        <LinearLayout
+            android:id="@+id/badgeRow"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            app:flexWrap="wrap"
-            app:justifyContent="flex_end" />
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <com.google.android.material.textview.MaterialTextView
-            android:id="@+id/duration"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:layout_marginTop="4dp"
-            android:textColor="@color/white_70"
-            android:textSize="12sp" />
+            <com.google.android.flexbox.FlexboxLayout
+                android:id="@+id/badges"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                app:flexWrap="nowrap" />
 
-        <!-- 仅试听卡的外部播放小按钮（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；可播/首页热歌行隐藏 -->
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/duration"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:shadowColor="@color/black_70"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:textColor="@color/white_70"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 仅试听卡外部播放（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；
+             可播/首页热歌隐藏不占位 -->
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/external"
             android:layout_width="wrap_content"
@@ -83,31 +97,17 @@
             android:layout_marginTop="6dp"
             android:background="@drawable/shape_music_search_input"
             android:gravity="center"
-            android:paddingStart="14dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="5dp"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:shadowColor="@color/black_70"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:text="外部播放·需VPN"
             android:textColor="@color/white"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <!-- 仅试听卡的分享小按钮（分享 Apple 商店页）；可播/首页热歌行隐藏 -->
-        <com.google.android.material.textview.MaterialTextView
-            android:id="@+id/share"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/shape_music_search_input"
-            android:gravity="center"
-            android:paddingStart="14dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="5dp"
-            android:text="分享"
-            android:textColor="@color/white"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>
