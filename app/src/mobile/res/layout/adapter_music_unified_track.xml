@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 聚合搜索/热歌卡行：封面左固定 56dp，右侧歌名(两行)/歌手(一行)占满剩余宽，
-     徽标小号横排一行在歌手下方（状态 + 来源 + 时长），不再右侧竖列挤歌名；
-     仅试听卡底部一行右侧紧凑「外部播放·需VPN」。背景玻璃卡透壁纸随主题，
+     徽标小号横排一行在歌手下方（状态 + 来源 + 时长），不再右侧竖列挤歌名。
+     背景玻璃卡透壁纸随主题，
      文字带阴影保浅/深壁纸可读。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -86,28 +86,5 @@
                 android:textColor="@color/white_70"
                 android:textSize="11sp" />
         </LinearLayout>
-
-        <!-- 仅试听卡外部播放（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；
-             可播/首页热歌隐藏不占位 -->
-        <com.google.android.material.textview.MaterialTextView
-            android:id="@+id/external"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/shape_music_search_input"
-            android:gravity="center"
-            android:paddingStart="12dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="6dp"
-            android:shadowColor="@color/black_70"
-            android:shadowDx="0"
-            android:shadowDy="1"
-            android:shadowRadius="3"
-            android:text="外部播放·需VPN"
-            android:textColor="@color/white"
-            android:textSize="11sp"
-            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

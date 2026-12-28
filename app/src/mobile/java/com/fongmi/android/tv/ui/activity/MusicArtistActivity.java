@@ -20,7 +20,6 @@ import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
-import com.fongmi.android.tv.ui.custom.MusicExternalPlay;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 import com.fongmi.android.tv.utils.Notify;
 
@@ -33,7 +32,7 @@ import java.util.List;
  * MusicUnified.search(includeApple)，相关性排序/徽标/补搜与搜索页一致），
  * 只保留歌手匹配的歌（别名/繁简形态靠 MusicUnified.singerMatches，
  * 代表歌手或任一候选歌手命中即可），同名同歌手已在聚合层合并去重。
- * 点可播歌队列 = 本页可播曲，点仅试听单曲队列 + 「外部播放·需VPN」，
+ * 本页只显示可播曲（Apple 未匹配补搜转可播才上屏），点歌队列 = 本页可播曲，
  * 与搜索页口径一致；成人屏蔽在聚合层过滤、本页再复查一遍。
  * Token + 代次号丢弃迟到回调，快速返回不自动打开播放；背景透壁纸随主题。
  * 独立 Activity 而非复用搜索页：无关键词框/全部源药丸，返回即回上一页
@@ -82,16 +81,6 @@ public class MusicArtistActivity extends BaseActivity {
             @Override
             public void onTrackClick(List<MusicTrack> queue, int position) {
                 playAndOpen(queue, position);
-            }
-
-            @Override
-            public void onExternalClick(MusicUnified.UnifiedTrack track) {
-                MusicExternalPlay.showChooser(MusicArtistActivity.this, track);
-            }
-
-            @Override
-            public void onExternalLongClick(MusicUnified.UnifiedTrack track) {
-                MusicExternalPlay.openYouTube(MusicArtistActivity.this, track);
             }
 
             @Override
@@ -168,14 +157,9 @@ public class MusicArtistActivity extends BaseActivity {
                 lastSnapshotDone = snapshot.doneSources;
                 List<MusicUnified.UnifiedTrack> tracks = filterSingerTracks(snapshot.tracks);
                 adapter.setItems(tracks);
-                int previewOnly = 0;
-                for (MusicUnified.UnifiedTrack track : tracks) {
-                    if (track.isPreviewOnly()) previewOnly++;
-                }
                 StringBuilder summary = new StringBuilder()
                         .append("已搜 ").append(snapshot.doneSources).append('/').append(snapshot.totalSources)
                         .append(" 源（含Apple三区）· 该歌手 ").append(tracks.size()).append(" 首");
-                if (previewOnly > 0) summary.append(" · 仅试听 ").append(previewOnly).append(" 首");
                 if (snapshot.backfilling) summary.append(" · 正在补搜可播源…");
                 if (!snapshot.failedSources.isEmpty()) {
                     summary.append(" · ").append(snapshot.failedSources.size()).append(" 源失败");
@@ -229,7 +213,7 @@ public class MusicArtistActivity extends BaseActivity {
         return kept;
     }
 
-    /** 点歌直接播并进播放页；队列口径由适配器组（可播队列/试听单曲），与搜索页一致。 */
+    /** 点歌直接播并进播放页；队列口径由适配器组（只含可播曲），与搜索页一致。 */
     private void playAndOpen(List<MusicTrack> queue, int position) {
         if (queue == null || queue.isEmpty() || position < 0 || position >= queue.size()) return;
         MusicPlayer.play(queue, position);

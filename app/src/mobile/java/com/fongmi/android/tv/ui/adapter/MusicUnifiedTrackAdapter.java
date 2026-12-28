@@ -28,29 +28,18 @@ import java.util.Set;
  * 歌手（一行）占满剩余宽，徽标小号横排一行在歌手下方（状态 + 来源 + 时长），
  * 不再右侧竖列挤歌名。紧凑模式（首页热歌榜）徽标行只显一个平台徽标、不显时长。
  * 聚合搜索模式（heroFirst）：第一条首卡与普通行同结构、封面略大、底部播放按钮，
- * 其余紧凑列表；徽标首枚「可播·N源」或「仅试听30秒」，再跟一枚来源标签
- * （见 searchBadgeLabels）。仅试听卡另显紧凑「外部播放·需VPN」按钮（底部一行右侧）：
- * 点按出选择（YouTube/Spotify 免费版优先、Apple Music 官方页保留，
- * 限制标注见 MusicExternalPlay），长按直达 YouTube 搜索。
+ * 其余紧凑列表；徽标首枚「可播·N源」，再跟一枚来源标签
+ * （见 searchBadgeLabels）。上屏的都是可播卡（Apple 未匹配条目不上屏）。
  * 歌手名可点（setSingerClickable，搜索/歌手页开、首页热歌关）进歌手全部歌曲页，
  * 多歌手逐个可点，与整卡点播不冲突（只歌手名区域拦截）。
- * 排序由 MusicUnified 相关性主排序决定，首卡即排序第一（同档可播压试听）。
- * 队列口径：点可直接播放的歌，队列只含可直接播放曲（不自动连播试听）；
- * 点仅试听卡，只播该首试听（单曲队列）。toPlayableTrack 带全部候选，
- * MusicService 自动容灾/直出试听。
+ * 排序由 MusicUnified 相关性主排序决定，首卡即排序第一。
+ * 队列口径：队列只含可直接播放曲，定位换算到过滤后下标。
+ * toPlayableTrack 带全部候选，MusicService 自动容灾。
  */
 public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     public interface Listener {
         void onTrackClick(List<MusicTrack> queue, int position);
-
-        /** 仅试听卡「外部播放·需VPN」点按：出 YouTube/Spotify 免费版/Apple 选择；首页热歌不显。 */
-        default void onExternalClick(MusicUnified.UnifiedTrack track) {
-        }
-
-        /** 长按「外部播放·需VPN」：直达 YouTube 搜索；默认无操作。 */
-        default void onExternalLongClick(MusicUnified.UnifiedTrack track) {
-        }
 
         /** 歌手名点击进歌手全部歌曲页；未开 setSingerClickable 时不触发。 */
         default void onSingerClick(String singer) {
@@ -121,7 +110,6 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
         bindBadges(holder.itemView, holder.binding.badges, item);
         holder.binding.badgeRow.setVisibility(holder.binding.badges.getVisibility() == View.VISIBLE
                 || holder.binding.duration.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
-        bindPreviewActions(holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
     }
 
@@ -133,7 +121,6 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
         bindBadges(holder.itemView, holder.binding.badges, item);
         holder.binding.badgeRow.setVisibility(holder.binding.badges.getVisibility() == View.VISIBLE
                 || holder.binding.duration.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
-        bindPreviewActions(holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
         holder.binding.play.setOnClickListener(view -> playFrom(holder));
     }
@@ -158,35 +145,15 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     }
 
     /**
-     * 「外部播放·需VPN」只在仅试听卡出现（底部一行右侧紧凑按钮）；
-     * 可播卡/首页热歌隐藏不占位。点按出选择（YouTube/Spotify 免费版/Apple）、
-     * 长按直达 YouTube，只开官方入口不抽流媒体。
-     */
-    private void bindPreviewActions(View external, MusicUnified.UnifiedTrack item) {
-        boolean preview = !compactBadges && item.isPreviewOnly();
-        external.setVisibility(preview ? View.VISIBLE : View.GONE);
-        external.setOnClickListener(preview ? view -> listener.onExternalClick(item) : null);
-        external.setOnLongClickListener(preview ? view -> {
-            listener.onExternalLongClick(item);
-            return true;
-        } : null);
-    }
-
-    /**
-     * 点歌组队列：可直接播放的歌只带可直接播放曲入队（试听卡不进队列，
-     * 不会被自动连播到），定位换算到过滤后下标；仅试听卡单曲队列只播该首。
+     * 点歌组队列：只带可直接播放曲入队，定位换算到过滤后下标。
+     * 上屏本就全是可播卡，过滤只是兜底（无候选条目点按无操作、不进队列）。
      * 首页热歌全是可播曲，过滤后与整表一致，行为不变。
      */
     private void playFrom(RecyclerView.ViewHolder holder) {
         int current = holder.getBindingAdapterPosition();
         if (current == RecyclerView.NO_POSITION || current >= items.size()) return;
-        MusicUnified.UnifiedTrack clicked = items.get(current);
+        if (!items.get(current).isPlayable()) return;
         List<MusicTrack> queue = new ArrayList<>();
-        if (!clicked.isPlayable()) {
-            queue.add(clicked.toPlayableTrack());
-            listener.onTrackClick(queue, 0);
-            return;
-        }
         int position = 0;
         for (int i = 0; i < items.size(); i++) {
             MusicUnified.UnifiedTrack track = items.get(i);
@@ -214,9 +181,9 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
             // 来源徽标限宽省略，状态徽标与行尾时长不被挤掉（360dp 窄屏保一行）。
             badge.setMaxWidth((int) (104 * density));
             GradientDrawable bg = new GradientDrawable();
-            // 首枚状态徽标（可播/仅试听）底色更实，与来源小标签区分；其余半透明黑底白字，
+            // 首枚状态徽标（可播·N源）底色更实，与来源小标签区分；其余半透明黑底白字，
             // 浅/深壁纸上都可读，卡片底仍是透壁纸玻璃不硬编码。
-            boolean status = !compactBadges && i == 0 && (item.isPlayable() || item.isPreviewOnly());
+            boolean status = !compactBadges && i == 0 && item.isPlayable();
             bg.setColor(status ? 0xCC000000 : 0x66000000);
             bg.setCornerRadius(10 * density);
             badge.setBackground(bg);
@@ -243,15 +210,14 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     }
 
     /**
-     * 聚合搜索徽标一行封顶两枚：首枚状态（可播·N源 / 仅试听30秒），
-     * 次枚一枚来源——实际可播源优先（最高音质候选，如 易听 320K /
-     * 洛雪·网易云 自动），无可播源（仅试听）才显 Apple 区合并标签
-     * （如「Apple美区·港区」）。多源数量已在状态徽标 N源 里，不再逐源堆徽标。
+     * 聚合搜索徽标一行封顶两枚：首枚状态（可播·N源），次枚一枚来源——
+     * 实际可播源优先（最高音质候选，如 易听 320K / 洛雪·网易云 自动），
+     * 来源标签为空时才显 Apple 区合并标签（如「Apple美区·港区」）。
+     * 多源数量已在状态徽标 N源 里，不再逐源堆徽标。
      */
     static List<String> searchBadgeLabels(MusicUnified.UnifiedTrack item) {
         List<String> labels = new ArrayList<>();
         if (item.isPlayable()) labels.add("可播·" + item.playableSourceCount() + "源");
-        else if (item.isPreviewOnly()) labels.add("仅试听30秒");
         List<String> sources = sourceBadgeLabels(item);
         if (!sources.isEmpty()) {
             labels.add(sources.get(0));

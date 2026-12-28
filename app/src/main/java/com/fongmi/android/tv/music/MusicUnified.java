@@ -72,8 +72,9 @@ public final class MusicUnified {
     private static final int MAX_SEARCH_TRACKS_PER_PLATFORM = 30;
     private static final int MAX_CANDIDATES_PER_TRACK = 12;
     /**
-     * 聚合搜索补搜上限（仅试听 → 可播）：首批结果先上屏，全部主源结束后才补搜，
-     * 只补相关性序前 {@link #MAX_BACKFILL_TRACKS} 首仅试听；一阶段「歌名+歌手」
+     * 聚合搜索补搜上限（Apple 未匹配 → 可播）：首批结果先上屏，全部主源结束后
+     * 才补搜，只补相关性序前 {@link #MAX_BACKFILL_TRACKS} 首未匹配条目；
+     * 一阶段「歌名+歌手」
      * 搜全部已启用 T4 站 + 洛雪五平台，二阶段（仍未匹配才跑）「歌名」/
      * 「歌名+原歌手」只搜五平台。专用 4 线程池限并发，软截止
      * {@link #BACKFILL_DEADLINE_MS} 从首个单元实际启动起算（不在提交时定死，
@@ -134,7 +135,7 @@ public final class MusicUnified {
 
     /**
      * 合并卡是否被成人屏蔽：卡名/歌手/专辑命中，或任一候选命中。
-     * 展示/外部播放/补搜目标的整卡判定用它；要保留卡内干净候选时走
+     * 展示/补搜目标的整卡判定用它；要保留卡内干净候选时走
      * pruneAdultTrack 先剔除 explicit 候选，不要整卡丢弃干净版。
      */
     public static boolean isAdultBlockedTrack(UnifiedTrack track) {
@@ -152,8 +153,8 @@ public final class MusicUnified {
     /**
      * 旧快照/缓存卡的成人修剪：卡名/专辑本身是 explicit 版整卡丢弃；
      * 卡名干净但混有 explicit 候选时只剔除那些候选，干净候选独立保留可播。
-     * 剔除过候选时连带丢弃 Apple 试听/徽标（试听来源版本无从核对，
-     * 防国内源停用降级时播到 explicit 试听）；无干净候选且无可信试听返回 null。
+     * 剔除过候选时连带丢弃 Apple 徽标（Apple 条目版本无从核对）；
+     * 无干净候选返回 null，整卡不上屏。
      * 屏蔽关闭原样返回，关屏蔽后重新搜索 explicit 版照常出现。
      */
     private static UnifiedTrack pruneAdultTrack(UnifiedTrack track) {
@@ -169,7 +170,7 @@ public final class MusicUnified {
         if (kept.size() == track.candidates.size()) return track;
         if (kept.isEmpty()) return null;
         return new UnifiedTrack(track.key, track.name, track.singer, track.album,
-                track.cover, track.durationMs, kept, new ArrayList<>(), "", "", "",
+                track.cover, track.durationMs, kept, new ArrayList<>(),
                 track.sourceOrder);
     }
 
@@ -556,9 +557,10 @@ public final class MusicUnified {
 
     /**
      * 统一搜索合并后的一首歌：多源候选按音质降序，toPlayableTrack() 给播放队列用。
-     * 聚合搜索（手机 opt-in）另带 Apple 信息：匹配上国内源的只挂 appleLabels 徽标，
-     * 未匹配的 candidates 为空、只有 previewUrl 30 秒试听（isPreviewOnly）。
-     * TV/首页热歌不走 Apple，三字段恒为空，行为不变。
+     * 聚合搜索（手机 opt-in）另带 Apple 信息：匹配上国内源的只挂 appleLabels 徽标；
+     * 未匹配的 candidates 为空（isAppleOnly），只作内部补搜目标、不进上屏结果，
+     * 补搜到国内源转成可播卡才显示，转不了不显示。
+     * TV/首页热歌不走 Apple，appleLabels 恒为空，行为不变。
      */
     public static final class UnifiedTrack {
         public final String key;
@@ -570,12 +572,6 @@ public final class MusicUnified {
         public final List<Candidate> candidates;
         /** Apple 区徽标（Apple美区/Apple港区/Apple中国区，去重）；无 Apple 结果为空表。 */
         public final List<String> appleLabels;
-        /** Apple 30 秒试听地址；仅试听卡点播用，匹配上国内源时不参与播放。 */
-        public final String previewUrl;
-        /** Apple 商店页地址（trackViewUrl），仅试听卡「外部播放」打开官方页、分享也用它。 */
-        public final String appleTrackUrl;
-        /** Apple 代表条目 id（apple:区:trackId），仅试听转可播放 track 时用。 */
-        public final String appleId;
         /**
          * 来源原始序（各候选/Apple 条目里最靠前的序号，越小越靠前）：
          * 聚合搜索相关性同档时作 tiebreak，保留源自己的相关性序
@@ -586,19 +582,18 @@ public final class MusicUnified {
         UnifiedTrack(String key, String name, String singer, String album, String cover,
                      long durationMs, List<Candidate> candidates) {
             this(key, name, singer, album, cover, durationMs, candidates,
-                    new ArrayList<>(), "", "", "");
+                    new ArrayList<>());
         }
 
         UnifiedTrack(String key, String name, String singer, String album, String cover,
-                     long durationMs, List<Candidate> candidates, List<String> appleLabels,
-                     String previewUrl, String appleTrackUrl, String appleId) {
+                     long durationMs, List<Candidate> candidates, List<String> appleLabels) {
             this(key, name, singer, album, cover, durationMs, candidates, appleLabels,
-                    previewUrl, appleTrackUrl, appleId, Integer.MAX_VALUE);
+                    Integer.MAX_VALUE);
         }
 
         UnifiedTrack(String key, String name, String singer, String album, String cover,
                      long durationMs, List<Candidate> candidates, List<String> appleLabels,
-                     String previewUrl, String appleTrackUrl, String appleId, int sourceOrder) {
+                     int sourceOrder) {
             this.key = key;
             this.name = name;
             this.singer = singer;
@@ -607,9 +602,6 @@ public final class MusicUnified {
             this.durationMs = durationMs;
             this.candidates = candidates == null ? new ArrayList<>() : candidates;
             this.appleLabels = appleLabels == null ? new ArrayList<>() : appleLabels;
-            this.previewUrl = previewUrl == null ? "" : previewUrl;
-            this.appleTrackUrl = appleTrackUrl == null ? "" : appleTrackUrl;
-            this.appleId = appleId == null ? "" : appleId;
             this.sourceOrder = sourceOrder;
         }
 
@@ -618,9 +610,9 @@ public final class MusicUnified {
             return !candidates.isEmpty();
         }
 
-        /** 只有 Apple 试听、无国内源候选。 */
-        public boolean isPreviewOnly() {
-            return candidates.isEmpty() && !previewUrl.isEmpty();
+        /** 只有 Apple 元数据、无国内源候选：内部补搜目标，不上屏、不可播。 */
+        public boolean isAppleOnly() {
+            return candidates.isEmpty();
         }
 
         /** 可直接播放的来源数（徽标「可直接播放 · N源」的 N，按来源去重）。 */
@@ -647,21 +639,17 @@ public final class MusicUnified {
          */
         public MusicTrack toPlayableTrack() {
             if (candidates.isEmpty()) {
-                // 仅试听：代表 track 只带 preview，解析层直出试听地址；
-                // 无试听地址的空卡不该出现，仍返回空 track 兜底不崩。
-                MusicTrack preview = new MusicTrack();
-                preview.id = appleId;
-                preview.name = name;
-                preview.singer = singer;
-                preview.album = album;
-                preview.cover = cover;
-                preview.durationMs = durationMs;
-                preview.source = "apple";
-                preview.sourceLabel = appleLabels.isEmpty() ? "Apple" : appleLabels.get(0);
-                preview.qualityLabel = "仅试听30秒";
-                preview.previewUrl = previewUrl;
-                preview.appleTrackUrl = appleTrackUrl;
-                return preview;
+                // Apple 未匹配条目不上屏、不该被点播；仍返回元数据 track 兜底不崩，
+                // 队列入口与解析层都会拦下（isAppleOnly），不会播出任何声音。
+                MusicTrack appleOnly = new MusicTrack();
+                appleOnly.name = name;
+                appleOnly.singer = singer;
+                appleOnly.album = album;
+                appleOnly.cover = cover;
+                appleOnly.durationMs = durationMs;
+                appleOnly.source = "apple";
+                appleOnly.sourceLabel = appleLabels.isEmpty() ? "Apple" : appleLabels.get(0);
+                return appleOnly;
             }
             MusicTrack playable = candidates.get(0).track.copy();
             if (!TextUtils.isEmpty(name)) playable.name = name;
@@ -690,18 +678,26 @@ public final class MusicUnified {
         public final int doneSources;
         public final int totalSources;
         public final boolean complete;
-        /** 聚合搜索补搜进行中（主源已全到、仅试听正在补可播源）；complete 此时为 false。 */
+        /** 聚合搜索补搜进行中（主源已全到、未匹配条目正在补可播源）；complete 此时为 false。 */
         public final boolean backfilling;
+        /**
+         * Apple 未匹配条目（相关性序）：只供内部补搜选目标，不进 tracks 上屏；
+         * 补搜转可播后以国内卡形态出现在后续快照 tracks 里。
+         */
+        final List<UnifiedTrack> appleOnlyTargets;
 
         SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
                      int doneSources, int totalSources, boolean complete) {
-            this(keyword, tracks, failedSources, doneSources, totalSources, complete, false);
+            this(keyword, tracks, failedSources, doneSources, totalSources, complete, false,
+                    new ArrayList<>());
         }
 
         SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
-                     int doneSources, int totalSources, boolean complete, boolean backfilling) {
+                     int doneSources, int totalSources, boolean complete, boolean backfilling,
+                     List<UnifiedTrack> appleOnlyTargets) {
             this.keyword = keyword;
             this.tracks = tracks;
+            this.appleOnlyTargets = appleOnlyTargets == null ? new ArrayList<>() : appleOnlyTargets;
             this.failedSources = failedSources;
             this.doneSources = doneSources;
             this.totalSources = totalSources;
@@ -877,8 +873,8 @@ public final class MusicUnified {
         for (Candidate candidate : track.candidates) {
             if (isCandidateEnabled(candidate, keys, lxEnabled)) kept.add(candidate);
         }
-        // 国内候选全停用但带 Apple 试听：降级为仅试听卡保留，不整卡消失。
-        if (kept.isEmpty() && track.previewUrl.isEmpty()) return null;
+        // 国内候选全停用：整卡不上屏（Apple 元数据不能单独成卡播放）。
+        if (kept.isEmpty()) return null;
         if (kept.size() == track.candidates.size()) return track;
         String cover = track.cover;
         for (Candidate candidate : kept) {
@@ -888,8 +884,7 @@ public final class MusicUnified {
             }
         }
         return new UnifiedTrack(track.key, track.name, track.singer, track.album,
-                cover, track.durationMs, kept, track.appleLabels,
-                track.previewUrl, track.appleTrackUrl, track.appleId, track.sourceOrder);
+                cover, track.durationMs, kept, track.appleLabels, track.sourceOrder);
     }
 
     /** 批量修剪合并歌曲列表（首页热歌缓存恢复/上屏前用）。 */
@@ -908,8 +903,8 @@ public final class MusicUnified {
     private static boolean isTrackSourceEnabled(MusicTrack track, Set<String> keys, boolean lxEnabled) {
         if (track == null) return false;
         if (track.isLocal()) return true;
-        // Apple 试听不绑任何站/洛雪启停，修剪队列时恒保留。
-        if (track.isPreviewOnly()) return true;
+        // 无可播源的 Apple 条目（旧队列/收藏/最近）修剪时直接剔除。
+        if (track.isAppleOnly()) return false;
         return track.isT4() ? keys.contains(track.t4SiteKey) : lxEnabled;
     }
 
@@ -1810,15 +1805,14 @@ public final class MusicUnified {
 
     /**
      * 聚合搜索（手机先行，includeApple=true 时调用）：在统一搜索基础上并发
-     * Apple iTunes 三区（US/HK/CN）元数据，匹配上国内源的挂 Apple 徽标、
-     * 未匹配的以「仅试听30秒」成卡。排序以相关性为主（见 relevanceKey 字典序），
-     * 可播只在同档内排前，试听不顶到更相关歌曲前面；首卡即排序第一
-     * （同档有可播时它必然在试听前作首卡，跨档则最相关的试听仍作首卡，
-     * 靠「外部播放」打开官方页，不拿次相关可播硬换）。
-     * 主源全部到达后对前几首仅试听补搜国内源（见 MAX_BACKFILL_TRACKS），
-     * 首批结果先上屏、补搜命中再更新，补搜期间 snapshot.backfilling=true。
+     * Apple iTunes 三区（US/HK/CN）元数据，匹配上国内源的挂 Apple 徽标；
+     * 未匹配的不上屏，只作补搜目标。排序以相关性为主（见 relevanceKey 字典序），
+     * 可播只在同档内排前；首卡即上屏排序第一。
+     * 主源全部到达后对前几首未匹配条目补搜国内源（见 MAX_BACKFILL_TRACKS），
+     * 首批可播结果先上屏、补搜转可播再更新上屏，转不了的不显示，
+     * 补搜期间 snapshot.backfilling=true。
      * Apple 单区超时/失败静默降级（不记 failedSources、不报错）；
-     * 国内源全无时仍可只搜 Apple 出试听卡。
+     * 国内源全无时只剩补搜目标、无国内源可补，结果为空。
      * 迟到回调与国内源共用同一 Token，页面切走/新搜即丢弃，不自动打开播放。
      */
     public static Token search(String keyword, SearchCallback callback, boolean includeApple) {
@@ -1910,7 +1904,7 @@ public final class MusicUnified {
     /**
      * Apple 单区搜索：成人过滤口径与洛雪平台歌曲一致（明确成人词），不绕过屏蔽；
      * 另加 Apple 自带 explicit 标记（track/collectionExplicitness），屏蔽开启时
-     * explicit 条目整条丢弃（不挂徽标、不成试听卡），关闭时保留。
+     * explicit 条目整条丢弃（不挂徽标、不作补搜目标），关闭时保留。
      * 收藏/最近的既有条目不走这里；explicit 版在解析层另有守卫（见 resolveSync）。
      */
     private static List<MusicTrack> searchApple(String country, String query) throws IOException {
@@ -2009,7 +2003,7 @@ public final class MusicUnified {
 
     private static final class SearchState {
         final List<Candidate> candidates = new ArrayList<>();
-        /** Apple 三区原始条目（聚合搜索才有）；快照时与国内合并结果匹配挂徽标/成试听卡。 */
+        /** Apple 三区原始条目（聚合搜索才有）；快照时与国内合并结果匹配挂徽标，未匹配作补搜目标。 */
         final List<MusicTrack> appleTracks = new ArrayList<>();
         /** 失败源按 siteKey（洛雪为 lx:平台）记，快照时停用的源不再报失败名。 */
         final Map<String, String> failures = new LinkedHashMap<>();
@@ -2058,14 +2052,23 @@ public final class MusicUnified {
             }
             List<UnifiedTrack> merged = pruneDisabledTracks(merge(visible, query, aggregate));
             if (!appleTracks.isEmpty()) merged = attachApple(merged, appleTracks, query);
-            return new SearchResult(query, merged,
-                    visibleFailures, done, total, done >= total && !backfilling, backfilling);
+            // 上屏只给可播卡；Apple 未匹配条目单独留作补搜目标（相关性序不变），
+            // 补搜转可播后以国内卡形态进后续快照，转不了始终不显示、不留空卡。
+            List<UnifiedTrack> playable = new ArrayList<>();
+            List<UnifiedTrack> appleOnly = new ArrayList<>();
+            for (UnifiedTrack track : merged) {
+                if (track.isPlayable()) playable.add(track);
+                else appleOnly.add(track);
+            }
+            return new SearchResult(query, playable,
+                    visibleFailures, done, total, done >= total && !backfilling, backfilling,
+                    appleOnly);
         }
     }
 
-    // ---------- 聚合搜索补搜（仅试听 → 可播） ----------
+    // ---------- 聚合搜索补搜（Apple 未匹配 → 可播） ----------
 
-    /** 一个补搜单元：某首仅试听 × 一个查询词 × 一个国内源（T4 站或洛雪平台二选一）。 */
+    /** 一个补搜单元：某首未匹配条目 × 一个查询词 × 一个国内源（T4 站或洛雪平台二选一）。 */
     private static final class BackfillUnit {
         final UnifiedTrack target;
         final String query;
@@ -2088,7 +2091,7 @@ public final class MusicUnified {
 
     /**
      * 主源每到一份结果后调用（调用方持有 state 锁）：全部主源到达、且是聚合搜索时，
-     * 取相关性序前 {@link #MAX_BACKFILL_TRACKS} 首仅试听启动补搜，返回带
+     * 取相关性序前 {@link #MAX_BACKFILL_TRACKS} 首未匹配条目启动补搜，返回带
      * backfilling=true 的快照（complete 暂缓，UI 显示补搜中）；无可补目标、
      * 无国内源、Token 已取消或已启动过则原样返回快照。首批结果已先上屏，
      * 补搜命中后由 runBackfillUnit 再推新快照更新，不拖慢首屏。
@@ -2099,7 +2102,7 @@ public final class MusicUnified {
         if (!state.aggregate || state.backfillStarted || state.done < state.total
                 || token.isCancelled()) return snapshot;
         if (state.sites.isEmpty() && state.platforms.isEmpty()) return snapshot;
-        List<UnifiedTrack> targets = previewTargets(snapshot.tracks);
+        List<UnifiedTrack> targets = backfillTargets(snapshot.appleOnlyTargets);
         if (targets.isEmpty()) return snapshot;
         state.backfillTargets = targets;
         // 截止不在提交时定死：首个单元实际启动时才起算（见 claimBackfillDeadline），
@@ -2120,12 +2123,12 @@ public final class MusicUnified {
         return state.snapshot(query);
     }
 
-    /** 补搜目标：相关性序前 N 首仅试听；成人屏蔽开启时明确成人词条目不补搜。 */
-    private static List<UnifiedTrack> previewTargets(List<UnifiedTrack> tracks) {
+    /** 补搜目标：相关性序前 N 首 Apple 未匹配条目；成人屏蔽开启时明确成人词条目不补搜。 */
+    private static List<UnifiedTrack> backfillTargets(List<UnifiedTrack> tracks) {
         List<UnifiedTrack> targets = new ArrayList<>();
         for (UnifiedTrack track : tracks) {
             if (targets.size() >= MAX_BACKFILL_TRACKS) break;
-            if (!track.isPreviewOnly()) continue;
+            if (!track.isAppleOnly()) continue;
             if (isAdultBlockedTrack(track)) continue;
             targets.add(track);
         }
@@ -2274,12 +2277,13 @@ public final class MusicUnified {
             if (state.backfillPending <= 0) {
                 boolean advanced = false;
                 if (!late && state.backfillPhase == 1) {
-                    // 一阶段结束：仍是仅试听的目标才进二阶段换查询组合补搜。
+                    // 一阶段结束：仍未匹配的目标才进二阶段换查询组合补搜
+                    // （已转可播的以国内卡进 tracks、不再在未匹配名单里）。
                     SearchResult current = state.snapshot(query);
                     List<UnifiedTrack> remaining = new ArrayList<>();
                     for (UnifiedTrack target : state.backfillTargets) {
-                        for (UnifiedTrack track : current.tracks) {
-                            if (track.key.equals(target.key) && track.isPreviewOnly()) {
+                        for (UnifiedTrack track : current.appleOnlyTargets) {
+                            if (track.key.equals(target.key)) {
                                 remaining.add(track);
                                 break;
                             }
@@ -2314,7 +2318,7 @@ public final class MusicUnified {
      * 补搜候选与目标同歌判定：sameSongMatch + 成人复查 + 双未知守卫
      * （歌手/时长都无从核对时不收，防同名不同歌）；带歌手名的强上下文查询且歌名强匹配时，候选歌手未知可回填目标歌手再收——
      * 与 parseSingerPrefix 同理用搜索上下文归属歌手，否则 attachApple
-     * 双未知守卫会让它与试听卡并存成两张卡，转不成可播。
+     * 双未知守卫会让它与未匹配条目并存、匹配不上，转不成可播。
      */
     private static boolean isBackfillMatch(Candidate candidate, BackfillUnit unit) {
         MusicTrack track = candidate.track;
@@ -2405,10 +2409,10 @@ public final class MusicUnified {
      * 变体名相等（如「晴天 (From "…")」↔「晴天」，Live/伴奏等版本括号保留不剥）；
      * 歌手按别名主名比对（国内歌手未知时放行，变体名匹配则必须歌手强一致）；
      * 时长差 ≤3 秒直接过，3–5 秒仅歌名+歌手强匹配才过，>5 秒视为不同版本。
-     * 匹配上只挂 Apple 徽标与试听/商店地址，播放仍走国内候选；未匹配且有
-     * 试听地址的单独成「仅试听30秒」卡，无试听地址的丢弃（不出点不动的卡）。
-     * 歌手与时长双未知（两边都无从核对、只剩歌名相同）时不匹配，宁可多一张
-     * 试听卡，也不误挂徽标/封面、或在国内源停用降级时播错试听；单未知照旧放行。
+     * 匹配上只挂 Apple 徽标，播放仍走国内候选；未匹配的成无候选条目，
+     * 只作内部补搜目标、不上屏（见 SearchState.snapshot 分流）。
+     * 歌手与时长双未知（两边都无从核对、只剩歌名相同）时不匹配，宁可留作
+     * 补搜目标，也不误挂徽标/封面；单未知照旧放行。
      * 排序：相关性主排序（sortByRelevance），可播只在同档内排前。
      * <p>本方法在 SearchState 锁内被调用：每条 Apple/国内卡的 matchKey/singerKey
      * 只预计算一次，比较全用缓存值，不在锁内反复跑正则或分配 sourceLabels；
@@ -2441,7 +2445,7 @@ public final class MusicUnified {
             domesticVariantKeys.add(variantKey(track.name));
             domesticSingerKeys.add(knownSingerKey(track));
         }
-        // 三区去重：同歌保留首现条目（定序后即美区优先），徽标/试听/商店地址补齐。
+        // 三区去重：同歌保留首现条目（定序后即美区优先），徽标/封面补齐。
         // 原始序取定序后序号：区内即 Apple 相关性序，跨区美区优先（与代表条目口径一致），
         // 三区同歌合并时保留最靠前的一份，同档 tiebreak 不丢 Apple 原序。
         List<AppleEntry> deduped = new ArrayList<>();
@@ -2466,12 +2470,6 @@ public final class MusicUnified {
                 hit.sourceOrder = Math.min(hit.sourceOrder, order);
                 if (!TextUtils.isEmpty(apple.sourceLabel) && !hit.labels.contains(apple.sourceLabel)) {
                     hit.labels.add(apple.sourceLabel);
-                }
-                if (TextUtils.isEmpty(hit.track.previewUrl) && !TextUtils.isEmpty(apple.previewUrl)) {
-                    hit.track.previewUrl = apple.previewUrl;
-                }
-                if (TextUtils.isEmpty(hit.track.appleTrackUrl) && !TextUtils.isEmpty(apple.appleTrackUrl)) {
-                    hit.track.appleTrackUrl = apple.appleTrackUrl;
                 }
                 if (TextUtils.isEmpty(hit.track.cover) && !TextUtils.isEmpty(apple.cover)) {
                     hit.track.cover = apple.cover;
@@ -2511,14 +2509,14 @@ public final class MusicUnified {
                 }
                 matchedApple.putIfAbsent(best, apple);
                 matchedOrder.merge(best, entry.sourceOrder, Math::min);
-            } else if (!TextUtils.isEmpty(apple.previewUrl)) {
+            } else {
+                // 未匹配：无候选条目只作补搜目标，snapshot 分流后不上屏。
                 result.add(new UnifiedTrack(
                         "apple|" + entry.nameKey + "|" + entry.singerKey,
                         apple.name, apple.singer == null ? "" : apple.singer,
                         apple.album == null ? "" : apple.album,
                         apple.cover == null ? "" : apple.cover, apple.durationMs,
-                        new ArrayList<>(), entry.labels,
-                        apple.previewUrl, apple.appleTrackUrl, apple.id, entry.sourceOrder));
+                        new ArrayList<>(), entry.labels, entry.sourceOrder));
             }
         }
         for (Map.Entry<Integer, MusicTrack> entry : matchedApple.entrySet()) {
@@ -2531,7 +2529,6 @@ public final class MusicUnified {
                     TextUtils.isEmpty(track.cover) ? apple.cover : track.cover,
                     track.durationMs > 0 ? track.durationMs : apple.durationMs,
                     track.candidates, labels,
-                    apple.previewUrl, apple.appleTrackUrl, apple.id,
                     Math.min(track.sourceOrder,
                             matchedOrder.getOrDefault(index, Integer.MAX_VALUE))));
         }
@@ -3117,7 +3114,7 @@ public final class MusicUnified {
             if (displaySinger.isEmpty() && !sorted.isEmpty()) displaySinger = sorted.get(0).track.singer;
             return new UnifiedTrack(nameKey + "|" + singerKey, name,
                     displaySinger == null ? "" : displaySinger, album, cover, durationMs, sorted,
-                    new ArrayList<>(), "", "", "", sourceOrder);
+                    new ArrayList<>(), sourceOrder);
         }
     }
 
@@ -3201,11 +3198,10 @@ public final class MusicUnified {
     }
 
     private static ResolvedTrack resolveCandidate(MusicTrack candidate, String label) throws Exception {
-        // Apple 仅试听：直出 30 秒 preview，不走洛雪/T4 解析；
-        // 匹配上国内源的卡候选里没有 Apple 条目，永远不会误播试听冒充全曲。
-        if (candidate.isPreviewOnly()) {
-            return new ResolvedTrack(new MusicT4.Resolved(candidate.previewUrl, null),
-                    candidate, TextUtils.isEmpty(label) ? "Apple" : label, "仅试听30秒");
+        // 无可播源的 Apple 条目（旧队列/收藏等漏网）：直接报错，不走洛雪/T4 解析，
+        // 容灾循环会继续试其余候选，全是这种条目时把原因报给播放页。
+        if (candidate.isAppleOnly()) {
+            throw new IOException("该歌曲暂无可播放来源");
         }
         if (candidate.isLocal() && new File(candidate.localPath).exists()) {
             return new ResolvedTrack(
@@ -3258,7 +3254,7 @@ public final class MusicUnified {
     /** 候选有效音质等级：本地最高；T4 看最高线路/音质提示；洛雪可用时按 320K 档、未导入垫底。 */
     public static int candidateRank(MusicTrack track) {
         if (track == null) return 0;
-        if (track.isPreviewOnly()) return 1;
+        if (track.isAppleOnly()) return 0;
         if (track.isLocal() && new File(track.localPath).exists()) return 1000;
         if (track.isT4()) {
             int rank = MusicT4.qualityRank(track.qualityLabel);

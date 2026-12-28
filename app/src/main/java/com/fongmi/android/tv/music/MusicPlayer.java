@@ -49,8 +49,19 @@ public final class MusicPlayer {
 
     public static synchronized void play(List<MusicTrack> tracks, int startIndex) {
         if (tracks == null || tracks.isEmpty()) return;
-        queue = new ArrayList<>(tracks);
-        index = Math.max(0, Math.min(startIndex, queue.size() - 1));
+        // 无可播源的 Apple 条目（旧队列/旧收藏等）不进队列、不播；
+        // 起始下标换算到过滤后位置，被滤掉时落到其前最近一首可播曲。
+        List<MusicTrack> playable = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i < tracks.size(); i++) {
+            MusicTrack track = tracks.get(i);
+            if (track == null || track.isAppleOnly()) continue;
+            if (i <= startIndex) start = playable.size();
+            playable.add(track);
+        }
+        if (playable.isEmpty()) return;
+        queue = playable;
+        index = Math.max(0, Math.min(start, queue.size() - 1));
         prepareTrackChange();
         send(MusicService.ACTION_PLAY);
     }

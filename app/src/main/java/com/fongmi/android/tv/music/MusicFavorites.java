@@ -26,7 +26,11 @@ public final class MusicFavorites {
         if (TextUtils.isEmpty(json)) return new ArrayList<>();
         try {
             List<MusicTrack> list = new Gson().fromJson(json, LIST_TYPE);
-            return list == null ? new ArrayList<>() : list;
+            if (list == null) return new ArrayList<>();
+            // 旧版存下的无可播源 Apple 条目不展示（存储不主动清，
+            // 下次收藏写入时随过滤后的列表一并清除）。
+            list.removeIf(track -> track == null || track.isAppleOnly());
+            return list;
         } catch (Exception e) {
             return new ArrayList<>();
         }
@@ -40,7 +44,7 @@ public final class MusicFavorites {
 
     /** 切换收藏状态，返回切换后是否已收藏。 */
     public static synchronized boolean toggle(MusicTrack track) {
-        if (track == null) return false;
+        if (track == null || track.isAppleOnly()) return false;
         List<MusicTrack> list = all();
         for (int i = 0; i < list.size(); i++) {
             if (same(list.get(i), track)) {

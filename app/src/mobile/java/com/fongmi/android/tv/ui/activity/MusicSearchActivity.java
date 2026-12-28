@@ -24,7 +24,6 @@ import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
-import com.fongmi.android.tv.ui.custom.MusicExternalPlay;
 import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 
@@ -34,13 +33,11 @@ import java.util.List;
 /**
  * 聚合搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台 + Apple iTunes 三区，
  * 同名同歌手同时长合并去重（一首歌一张卡），结果陆续到达陆续上屏；
- * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可播·N源」/
- * 「仅试听30秒」与一枚来源标签；排序相关性为主、可播只在同档内排前，
- * 首卡即排序第一。点歌直接播（队列带多源候选自动容灾）并进播放页；
- * 仅试听卡点播 30 秒 preview，另有「外部播放·需VPN」（点按出选择：
- * YouTube/Spotify 免费版优先、Apple Music 官方页保留，长按直达 YouTube，
- * 限制标注见 MusicExternalPlay）。歌手名可点进歌手全部歌曲页。
- * 主源到齐后仅试听自动补搜国内源转可播，summary 显示补搜中。
+ * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可播·N源」
+ * 与一枚来源标签；排序相关性为主，首卡即排序第一。
+ * 点歌直接播（队列带多源候选自动容灾）并进播放页。
+ * 歌手名可点进歌手全部歌曲页。Apple 未匹配条目不上屏，
+ * 主源到齐后自动补搜国内源、转可播才上屏，summary 显示补搜中。
  * 洛雪导入/管理只走顶部「全部源」药丸（底部常驻洛雪卡已删，免得键盘收起后
  * 在结果页底部冒出被误看成导入选框/误触半宽按钮真弹 sheet），导入后自动重搜并入。
  * 数据走 MusicUnified.search(includeApple)（主线程回调、Token 切页/新搜取消、
@@ -76,16 +73,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             @Override
             public void onTrackClick(List<MusicTrack> queue, int position) {
                 playAndOpen(queue, position);
-            }
-
-            @Override
-            public void onExternalClick(MusicUnified.UnifiedTrack track) {
-                MusicExternalPlay.showChooser(MusicSearchActivity.this, track);
-            }
-
-            @Override
-            public void onExternalLongClick(MusicUnified.UnifiedTrack track) {
-                MusicExternalPlay.openYouTube(MusicSearchActivity.this, track);
             }
 
             @Override
@@ -205,14 +192,9 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
                 lastSnapshotDone = snapshot.doneSources;
                 // 陆续到达陆续上屏：每份快照都是已合并去重的全量结果。
                 adapter.setItems(snapshot.tracks);
-                int previewOnly = 0;
-                for (MusicUnified.UnifiedTrack track : snapshot.tracks) {
-                    if (track.isPreviewOnly()) previewOnly++;
-                }
                 StringBuilder summary = new StringBuilder()
                         .append("已搜 ").append(snapshot.doneSources).append('/').append(snapshot.totalSources)
                         .append(" 源（含Apple三区）· 合并去重 · ").append(snapshot.tracks.size()).append(" 首");
-                if (previewOnly > 0) summary.append(" · 仅试听 ").append(previewOnly).append(" 首");
                 if (snapshot.backfilling) summary.append(" · 正在补搜可播源…");
                 if (!snapshot.failedSources.isEmpty()) {
                     summary.append(" · ").append(snapshot.failedSources.size()).append(" 源失败");
@@ -237,7 +219,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         }, true);
     }
 
-    /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质，仅试听播 preview。 */
+    /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质。 */
     private void playAndOpen(List<MusicTrack> queue, int position) {
         if (queue == null || queue.isEmpty() || position < 0 || position >= queue.size()) return;
         MusicPlayer.play(queue, position);

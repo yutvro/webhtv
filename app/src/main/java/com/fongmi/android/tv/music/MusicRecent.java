@@ -23,7 +23,7 @@ public final class MusicRecent {
     }
 
     public static synchronized void record(MusicTrack track) {
-        if (track == null || TextUtils.isEmpty(track.id)) return;
+        if (track == null || TextUtils.isEmpty(track.id) || track.isAppleOnly()) return;
         List<MusicTrack> list = all();
         for (int i = 0; i < list.size(); i++) {
             if (same(list.get(i), track)) {
@@ -41,7 +41,11 @@ public final class MusicRecent {
         if (TextUtils.isEmpty(json)) return new ArrayList<>();
         try {
             List<MusicTrack> list = new Gson().fromJson(json, LIST_TYPE);
-            return list == null ? new ArrayList<>() : list;
+            if (list == null) return new ArrayList<>();
+            // 旧版存下的无可播源 Apple 条目不展示（存储不主动清，
+            // 下次记录写入时随过滤后的列表一并清除）。
+            list.removeIf(track -> track == null || track.isAppleOnly());
+            return list;
         } catch (Exception e) {
             return new ArrayList<>();
         }

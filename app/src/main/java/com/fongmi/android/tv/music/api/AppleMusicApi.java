@@ -21,9 +21,9 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * Apple iTunes Search 公开接口（免费、无 key）：只取元数据 + 30 秒试听地址，
- * 不提供全曲播放/下载。聚合搜索的国外目录层：与国内源同名同歌手同时长匹配上
- * 的只挂 Apple 徽标，未匹配的以「仅试听30秒」单独成卡（见 MusicUnified）。
+ * Apple iTunes Search 公开接口（免费、无 key）：只取元数据，不提供播放/下载。
+ * 聚合搜索的国外目录层：与国内源同名同歌手同时长匹配上的只挂 Apple 徽标，
+ * 未匹配的只作补搜目标（补搜到国内源才上屏，转不了不显示，见 MusicUnified）。
  * 三区 country=US/HK/CN 并发由调用方调度；单区超时/失败抛 IOException，
  * 调用方静默降级，不拖垮国内源搜索。
  */
@@ -48,10 +48,8 @@ public final class AppleMusicApi {
     }
 
     /**
-     * 搜单个区（后台线程调用）：返回已填 source="apple"、sourceLabel 区徽标、
-     * previewUrl 试听地址、appleTrackUrl 商店页的 MusicTrack 列表（相关性序）。
-     * 无试听地址的结果也保留（匹配上国内源时仍可挂徽标；未匹配且无试听的
-     * 由合并层丢弃，不出点不动的卡）。
+     * 搜单个区（后台线程调用）：返回已填 source="apple"、sourceLabel 区徽标
+     * 的 MusicTrack 元数据列表（相关性序），供匹配挂徽标/补搜目标用。
      */
     public static List<MusicTrack> search(String keyword, String country) throws IOException {
         String url = "https://itunes.apple.com/search?term=" + encode(keyword)
@@ -88,9 +86,6 @@ public final class AppleMusicApi {
                 track.durationMs = number(item, "trackTimeMillis");
                 track.source = "apple";
                 track.sourceLabel = labelOf(country);
-                track.qualityLabel = "仅试听30秒";
-                track.previewUrl = string(item, "previewUrl");
-                track.appleTrackUrl = string(item, "trackViewUrl");
                 // explicit 标记：曲目或专辑任一为 "explicit" 即算（"cleaned"/"notExplicit" 不算），
                 // 成人屏蔽开启时由 MusicUnified.searchApple 丢弃，关闭时保留。
                 track.explicit = "explicit".equalsIgnoreCase(string(item, "trackExplicitness"))

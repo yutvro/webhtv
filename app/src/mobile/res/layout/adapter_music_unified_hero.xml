@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 聚合搜索首卡：与普通行同结构（封面左、歌名两行/歌手一行占满剩余宽、
-     徽标小号横排一行在歌手下方），封面略大 72dp、底部播放按钮 + 外部播放一行；
+     徽标小号横排一行在歌手下方），封面略大 72dp、底部一行播放按钮；
      背景玻璃卡透壁纸随主题，文字带阴影保浅/深壁纸可读。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -86,7 +86,7 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- 底部一行：播放按钮左、外部播放右（仅试听显，可播隐藏不占位） -->
+        <!-- 底部一行：播放按钮 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -102,30 +102,6 @@
                 android:contentDescription="播放"
                 android:padding="10dp"
                 android:src="@drawable/ic_music_play" />
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <com.google.android.material.textview.MaterialTextView
-                android:id="@+id/external"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/shape_music_search_input"
-                android:gravity="center"
-                android:paddingStart="12dp"
-                android:paddingTop="6dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="6dp"
-                android:shadowColor="@color/black_70"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="3"
-                android:text="外部播放·需VPN"
-                android:textColor="@color/white"
-                android:textSize="11sp"
-                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
