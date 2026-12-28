@@ -14,6 +14,7 @@ import com.fongmi.android.tv.databinding.AdapterMusicUnifiedHeroBinding;
 import com.fongmi.android.tv.databinding.AdapterMusicUnifiedTrackBinding;
 import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicTrack;
+import com.fongmi.android.tv.ui.custom.MusicSingerNames;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.google.android.flexbox.FlexboxLayout;
 
@@ -27,7 +28,12 @@ import java.util.Set;
  * （如 易听 320K / 洛雪·网易云 自动）。紧凑模式（首页热歌榜）只显一个平台徽标、不显时长。
  * 聚合搜索模式（heroFirst）：第一条大封面横卡（封面左、信息右、播放按钮醒目），
  * 其余紧凑列表；徽标首枚「可直接播放 · N源」或「仅试听30秒」，再跟各源/Apple 区标签
- * （合计封顶，见 searchBadgeLabels），仅试听卡另显分享小按钮。
+ * （合计封顶，见 searchBadgeLabels）。仅试听卡另显「外部播放·需VPN」+「分享」小按钮：
+ * 外部播放点按出选择（YouTube/Spotify 免费版优先、Apple Music 官方页保留，
+ * 限制标注见 MusicExternalPlay），长按直达 YouTube 搜索；分享 Apple 商店页链接。
+ * 歌手名可点（setSingerClickable，搜索/歌手页开、首页热歌关）进歌手全部歌曲页，
+ * 多歌手逐个可点，与整卡点播不冲突（只歌手名区域拦截）。
+ * 排序由 MusicUnified 相关性主排序决定，首卡即排序第一（同档可播压试听）。
  * 队列口径：点可直接播放的歌，队列只含可直接播放曲（不自动连播试听）；
  * 点仅试听卡，只播该首试听（单曲队列）。toPlayableTrack 带全部候选，
  * MusicService 自动容灾/直出试听。
@@ -39,6 +45,18 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
 
         /** 仅试听卡分享按钮（分享 Apple 商店页）；首页热歌不显此按钮，默认无操作。 */
         default void onShareClick(MusicUnified.UnifiedTrack track) {
+        }
+
+        /** 仅试听卡「外部播放·需VPN」点按：出 YouTube/Spotify 免费版/Apple 选择；首页热歌不显。 */
+        default void onExternalClick(MusicUnified.UnifiedTrack track) {
+        }
+
+        /** 长按「外部播放·需VPN」：直达 YouTube 搜索；默认无操作。 */
+        default void onExternalLongClick(MusicUnified.UnifiedTrack track) {
+        }
+
+        /** 歌手名点击进歌手全部歌曲页；未开 setSingerClickable 时不触发。 */
+        default void onSingerClick(String singer) {
         }
     }
 
@@ -52,6 +70,7 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     private final List<MusicUnified.UnifiedTrack> items = new ArrayList<>();
     private boolean compactBadges;
     private boolean heroFirst;
+    private boolean singerClickable;
 
     public MusicUnifiedTrackAdapter(Listener listener) {
         this.listener = listener;
@@ -65,6 +84,11 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
     /** 聚合搜索 C 大封面版：第一条大封面横卡，其余紧凑列表。 */
     public void setHeroFirst(boolean heroFirst) {
         this.heroFirst = heroFirst;
+    }
+
+    /** 歌手名可点进歌手页（搜索/歌手页开；首页热歌不开，避免下划线点了没反应）。 */
+    public void setSingerClickable(boolean singerClickable) {
+        this.singerClickable = singerClickable;
     }
 
     public void setItems(List<MusicUnified.UnifiedTrack> list) {
@@ -97,48 +121,57 @@ public class MusicUnifiedTrackAdapter extends RecyclerView.Adapter<RecyclerView.
 
     private void bindTrack(Holder holder, MusicUnified.UnifiedTrack item) {
         holder.binding.title.setText(item.name);
-        String sub = subtitle(item);
-        holder.binding.subtitle.setText(sub);
-        holder.binding.subtitle.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
+        bindSubtitle(holder.binding.subtitle, item);
         holder.binding.duration.setText(!compactBadges && item.durationMs > 0
                 ? MusicTrackAdapter.format(item.durationMs) : "");
         holder.binding.duration.setVisibility(compactBadges ? View.GONE : View.VISIBLE);
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         bindBadges(holder.itemView, holder.binding.badges, item, false);
-        bindShare(holder.binding.share, item);
+        bindPreviewActions(null, holder.binding.share, holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
     }
 
     private void bindHero(HeroHolder holder, MusicUnified.UnifiedTrack item) {
         holder.binding.title.setText(item.name);
-        String sub = subtitle(item);
-        holder.binding.subtitle.setText(sub);
-        holder.binding.subtitle.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
+        bindSubtitle(holder.binding.subtitle, item);
         holder.binding.duration.setText(item.durationMs > 0
                 ? MusicTrackAdapter.format(item.durationMs) : "");
         ImgUtil.load(item.name, item.cover, holder.binding.cover);
         bindBadges(holder.itemView, holder.binding.badges, item, true);
-        bindShare(holder.binding.share, item);
+        bindPreviewActions(holder.binding.previewActions, holder.binding.share, holder.binding.external, item);
         holder.itemView.setOnClickListener(view -> playFrom(holder));
         holder.binding.play.setOnClickListener(view -> playFrom(holder));
     }
 
-    private static String subtitle(MusicUnified.UnifiedTrack item) {
-        StringBuilder sub = new StringBuilder();
-        if (!TextUtils.isEmpty(item.singer)) sub.append(item.singer);
+    /** 副标题：歌手名（可点时逐个 span）+「 · 专辑」不可点后缀；来源名冒充歌手时不可点。 */
+    private void bindSubtitle(TextView subtitle, MusicUnified.UnifiedTrack item) {
+        String singer = item.singer == null ? "" : item.singer;
+        String suffix = "";
         if (!TextUtils.isEmpty(item.album) && !item.album.equals(item.name)) {
-            if (sub.length() > 0) sub.append(" · ");
-            sub.append(item.album);
+            suffix = singer.isEmpty() ? item.album : " · " + item.album;
         }
-        return sub.toString();
+        MusicSingerNames.apply(subtitle, singer, suffix, item.sourceLabels(),
+                singerClickable ? listener::onSingerClick : null);
+        subtitle.setVisibility(singer.isEmpty() && suffix.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    /** 分享按钮只在仅试听卡出现（分享 Apple 商店页）；可播卡不占位。 */
-    private void bindShare(View share, MusicUnified.UnifiedTrack item) {
-        boolean show = !compactBadges && item.isPreviewOnly()
-                && !TextUtils.isEmpty(item.appleTrackUrl);
-        share.setVisibility(show ? View.VISIBLE : View.GONE);
-        share.setOnClickListener(show ? view -> listener.onShareClick(item) : null);
+    /**
+     * 「外部播放·需VPN」+「分享」只在仅试听卡出现；可播卡/首页热歌不占位。
+     * 外部播放点按出选择（YouTube/Spotify 免费版/Apple）、长按直达 YouTube，
+     * 只开官方入口不抽流媒体；无 Apple 商店地址时分享隐藏，外部播放照常。
+     */
+    private void bindPreviewActions(View row, View share, View external, MusicUnified.UnifiedTrack item) {
+        boolean preview = !compactBadges && item.isPreviewOnly();
+        if (row != null) row.setVisibility(preview ? View.VISIBLE : View.GONE);
+        boolean showShare = preview && !TextUtils.isEmpty(item.appleTrackUrl);
+        share.setVisibility(showShare ? View.VISIBLE : View.GONE);
+        share.setOnClickListener(showShare ? view -> listener.onShareClick(item) : null);
+        external.setVisibility(preview ? View.VISIBLE : View.GONE);
+        external.setOnClickListener(preview ? view -> listener.onExternalClick(item) : null);
+        external.setOnLongClickListener(preview ? view -> {
+            listener.onExternalLongClick(item);
+            return true;
+        } : null);
     }
 
     /**

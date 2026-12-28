@@ -85,6 +85,33 @@
                 android:layout_width="0dp"
                 android:layout_height="1dp"
                 android:layout_weight="1" />
+        </LinearLayout>
+
+        <!-- 仅试听首卡第二行：外部播放 + 分享（小屏不与播放按钮挤一行）；可播首卡整行按钮隐藏 -->
+        <LinearLayout
+            android:id="@+id/previewActions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <!-- 仅试听首卡的外部播放（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；可播首卡隐藏 -->
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/external"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/shape_music_search_input"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingTop="7dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="7dp"
+                android:text="外部播放·需VPN"
+                android:textColor="@color/white"
+                android:textSize="13sp"
+                android:visibility="gone" />
 
             <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/share"

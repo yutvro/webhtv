@@ -39,6 +39,7 @@ import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicLyricAdapter;
 import com.fongmi.android.tv.ui.adapter.MusicTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.custom.MusicSingerNames;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.GlideException;
@@ -59,6 +60,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -517,7 +519,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                 : Math.min(Math.max(index + 1, 1), total) + " / " + total);
         if (track == null) {
             binding.title.setText("暂无播放歌曲");
-            binding.artist.setText("");
+            bindArtist("");
             binding.play.setImageResource(R.drawable.ic_music_play);
             binding.playLoading.setVisibility(View.GONE);
             binding.favorite.setImageResource(R.drawable.ic_music_favorite);
@@ -545,9 +547,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             singer = cut > 0 ? songTitle.substring(0, cut).trim() : "";
         }
         binding.title.setText(songTitle);
-        binding.artist.setText(singer);
+        bindArtist(singer);
         binding.titleCover.setText(songTitle);
-        binding.artistCover.setText(singer);
         if (MusicPlayer.isPlaying()) resetFailureState();
         boolean loading = MusicPlayer.isLoading();
         binding.playLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
@@ -569,6 +570,22 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         refreshMode();
         refreshProgress();
         updateRotation();
+    }
+
+    /**
+     * 歌手名可点进歌手全部歌曲页（黑胶/唱机顶部行与封面模式底部行共用）：
+     * 数据来自 MusicPlayer.current() 的 MusicTrack.singer，队列/收藏/最近/下载
+     * 等入口播的歌都在同一队列里，本地下载歌同样可点；多歌手逐个可点，
+     * 空/未知/佚名与来源名兜底不可点无下划线（见 MusicSingerNames）。
+     * 返回播放页时播放不中断（歌手页独立 Activity 叠在上面）。
+     */
+    private void bindArtist(String singer) {
+        MusicTrack track = MusicPlayer.current();
+        List<String> excluded = track == null || TextUtils.isEmpty(track.sourceLabel)
+                ? Collections.emptyList() : Collections.singletonList(track.sourceLabel);
+        MusicSingerNames.Listener listener = name -> MusicArtistActivity.start(this, name);
+        MusicSingerNames.apply(binding.artist, singer, "", excluded, listener);
+        MusicSingerNames.apply(binding.artistCover, singer, "", excluded, listener);
     }
 
     private void resetFailureState() {

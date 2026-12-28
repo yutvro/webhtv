@@ -74,6 +74,24 @@
             android:textColor="@color/white_70"
             android:textSize="12sp" />
 
+        <!-- 仅试听卡的外部播放小按钮（点按出 YouTube/Spotify 免费版/Apple 选择、长按直达 YouTube）；可播/首页热歌行隐藏 -->
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/external"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/shape_music_search_input"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="5dp"
+            android:text="外部播放·需VPN"
+            android:textColor="@color/white"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
         <!-- 仅试听卡的分享小按钮（分享 Apple 商店页）；可播/首页热歌行隐藏 -->
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/share"

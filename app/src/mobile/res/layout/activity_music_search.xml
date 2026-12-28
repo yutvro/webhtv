@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 统一搜索：搜全部源合并去重；背景同主程序首页（根透明透壁纸），卡片/搜索半透明白玻璃，白字 -->
+<!-- 统一搜索：搜全部源合并去重；背景同主程序首页（根透明透壁纸），卡片/搜索半透明白玻璃，白字。
+     洛雪导入/管理只走顶部全部源药丸，底部不放常驻洛雪卡（键盘收起后冒出易被误看/误触）；
+     顶栏与搜索行间距拉开防误触药丸。列表直接接迷你播放条。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -46,7 +48,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="20dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="18dp"
         android:layout_marginEnd="20dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
@@ -112,81 +114,6 @@
         android:clipToPadding="false"
         android:paddingTop="6dp"
         android:paddingBottom="6dp" />
-
-    <!-- 洛雪音源卡：导入/管理，导入后并入本页搜索 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
-        android:layout_marginEnd="16dp"
-        android:layout_marginBottom="12dp"
-        android:background="@drawable/shape_music_lx_card"
-        android:orientation="vertical"
-        android:padding="16dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.google.android.material.textview.MaterialTextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="洛雪音源"
-                android:textColor="@color/white"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <com.google.android.material.textview.MaterialTextView
-                android:id="@+id/lxStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/white_70"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <com.google.android.material.textview.MaterialTextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="链接 / 本地 .js 导入，网易·QQ·酷我·酷狗·咪咕"
-            android:textColor="@color/white_70"
-            android:textSize="13sp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/lxImport"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:backgroundTint="@color/white_20"
-                android:text="＋ 导入洛雪源"
-                android:textAllCaps="false"
-                android:textColor="@color/white"
-                android:textSize="14sp"
-                app:cornerRadius="22dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/lxManage"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="12dp"
-                android:layout_weight="1"
-                android:backgroundTint="@color/white_20"
-                android:text="管理音源"
-                android:textAllCaps="false"
-                android:textColor="@color/white"
-                android:textSize="14sp"
-                app:cornerRadius="22dp" />
-        </LinearLayout>
-    </LinearLayout>
 
     <include
         android:id="@+id/mini"

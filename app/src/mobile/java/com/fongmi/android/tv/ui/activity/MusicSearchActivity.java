@@ -24,6 +24,7 @@ import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.ui.adapter.MusicUnifiedTrackAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.custom.MusicExternalPlay;
 import com.fongmi.android.tv.ui.custom.MusicLxSourceSheet;
 import com.fongmi.android.tv.ui.custom.MusicMiniBar;
 
@@ -34,9 +35,14 @@ import java.util.List;
  * 聚合搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台 + Apple iTunes 三区，
  * 同名同歌手同时长合并去重（一首歌一张卡），结果陆续到达陆续上屏；
  * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可直接播放 · N源」/
- * 「仅试听30秒」与各源/Apple 区标签。点歌直接播（队列带多源候选自动容灾，
- * 仅试听播 30 秒 preview 并可分享 Apple 商店页）并进播放页。
- * 底部洛雪卡可导入/管理音源，导入后自动重搜并入。
+ * 「仅试听30秒」与各源/Apple 区标签；排序相关性为主、可播只在同档内排前，
+ * 首卡即排序第一。点歌直接播（队列带多源候选自动容灾）并进播放页；
+ * 仅试听卡点播 30 秒 preview，另有「外部播放·需VPN」（点按出选择：
+ * YouTube/Spotify 免费版优先、Apple Music 官方页保留，长按直达 YouTube，
+ * 限制标注见 MusicExternalPlay）与分享按钮。歌手名可点进歌手全部歌曲页。
+ * 主源到齐后仅试听自动补搜国内源转可播，summary 显示补搜中。
+ * 洛雪导入/管理只走顶部「全部源」药丸（底部常驻洛雪卡已删，免得键盘收起后
+ * 在结果页底部冒出被误看成导入选框/误触半宽按钮真弹 sheet），导入后自动重搜并入。
  * 数据走 MusicUnified.search(includeApple)（主线程回调、Token 切页/新搜取消、
  * 迟到结果丢弃不自动打开播放、成人过滤不绕过、Apple 失败静默降级）。
  */
@@ -74,13 +80,28 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             public void onShareClick(MusicUnified.UnifiedTrack track) {
                 shareAppleTrack(track);
             }
+
+            @Override
+            public void onExternalClick(MusicUnified.UnifiedTrack track) {
+                MusicExternalPlay.showChooser(MusicSearchActivity.this, track);
+            }
+
+            @Override
+            public void onExternalLongClick(MusicUnified.UnifiedTrack track) {
+                MusicExternalPlay.openYouTube(MusicSearchActivity.this, track);
+            }
+
+            @Override
+            public void onSingerClick(String singer) {
+                MusicArtistActivity.start(MusicSearchActivity.this, singer);
+            }
         });
         adapter.setHeroFirst(true);
+        adapter.setSingerClickable(true);
         binding.recycler.setLayoutManager(new LinearLayoutManager(this));
         binding.recycler.setAdapter(adapter);
         miniBar = new MusicMiniBar(binding.mini);
         refreshSourcePill();
-        refreshLxStatus();
         String keyword = getIntent() == null ? "" : getIntent().getStringExtra(EXTRA_KEYWORD);
         if (!TextUtils.isEmpty(keyword)) {
             binding.keyword.setText(keyword);
@@ -101,9 +122,8 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
             }
             return false;
         });
+        // 洛雪导入/管理唯一入口：顶部「全部源」药丸（与搜索行已拉开间距防误触）。
         binding.source.setOnClickListener(view -> MusicLxSourceSheet.show(this));
-        binding.lxImport.setOnClickListener(view -> MusicLxSourceSheet.show(this));
-        binding.lxManage.setOnClickListener(view -> MusicLxSourceSheet.show(this));
     }
 
     @Override
@@ -111,7 +131,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         super.onResume();
         if (binding != null) {
             refreshSourcePill();
-            refreshLxStatus();
             // 在别处（首页全部源等）停用/启用过源：旧搜索结果含停用源候选，
             // 有关键词就重搜一遍（search 先清旧列表），无关键词只更新签名。
             if (!sourceSignature.equals(currentSourceSignature())) {
@@ -156,7 +175,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
     @Override
     public void onSourcesChanged() {
         refreshSourcePill();
-        refreshLxStatus();
         // 导入/启停后并入搜索：已有关键词就自动重搜一遍。
         if (!TextUtils.isEmpty(lastKeyword)) search();
     }
@@ -164,13 +182,6 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
     private void refreshSourcePill() {
         int count = MusicLxSourceSheet.allSourceCount(MusicLxSourceSheet.enabledSiteCount());
         binding.source.setText("全部源 · " + count);
-    }
-
-    private void refreshLxStatus() {
-        int total = MusicSourceManager.getSources().size();
-        int enabled = MusicSourceManager.enabledSources().size();
-        binding.lxStatus.setText(total == 0 ? "未导入 · 导入后并入搜索"
-                : "已导入 " + total + " 个 · 启用 " + enabled + " · 自动容灾");
     }
 
     // ---------- 统一搜索 ----------
@@ -201,6 +212,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
                         .append("已搜 ").append(snapshot.doneSources).append('/').append(snapshot.totalSources)
                         .append(" 源（含Apple三区）· 合并去重 · ").append(snapshot.tracks.size()).append(" 首");
                 if (previewOnly > 0) summary.append(" · 仅试听 ").append(previewOnly).append(" 首");
+                if (snapshot.backfilling) summary.append(" · 正在补搜可播源…");
                 if (!snapshot.failedSources.isEmpty()) {
                     summary.append(" · ").append(snapshot.failedSources.size()).append(" 源失败");
                 }

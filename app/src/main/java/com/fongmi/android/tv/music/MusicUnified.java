@@ -35,6 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 音乐统一逻辑层（手机 + TV 共用，UI 只负责展示与颜色）：
@@ -64,6 +66,19 @@ public final class MusicUnified {
     private static final int MAX_SEARCH_TRACKS_PER_SITE = 60;
     private static final int MAX_SEARCH_TRACKS_PER_PLATFORM = 30;
     private static final int MAX_CANDIDATES_PER_TRACK = 12;
+    /**
+     * 聚合搜索补搜上限（仅试听 → 可播）：首批结果先上屏，全部主源结束后才补搜，
+     * 只补相关性序前 {@link #MAX_BACKFILL_TRACKS} 首仅试听；一阶段「歌名+歌手」
+     * 搜全部已启用 T4 站 + 洛雪五平台，二阶段（仍未匹配才跑）「歌名」/
+     * 「歌名+原歌手」只搜五平台。专用 4 线程池限并发，软截止
+     * {@link #BACKFILL_DEADLINE_MS} 从首个单元实际启动起算（不在提交时定死，
+     * 否则连搜两次时第二次的单元在池队列里排队即过期、整轮补搜被跳过）：
+     * 截止后未启动的单元直接跳过、迟到结果丢弃，看门狗到点推 complete 快照
+     * （歌手页空结果/重试靠它解锁，不等在途单元全部回来），
+     * 在途 HTTP 不强中断（平台接口自带 20 秒超时），失败静默不记 failedSources。
+     */
+    private static final int MAX_BACKFILL_TRACKS = 6;
+    private static final long BACKFILL_DEADLINE_MS = 25_000;
     /** 首页每平台带入混排的歌单/榜单上限（分类页再拉全量），防五平台整段霸屏。 */
     private static final int MAX_HOME_PLAYLISTS_PER_PLATFORM = 15;
     private static final int MAX_HOME_CHARTS_PER_PLATFORM = 5;
@@ -86,6 +101,121 @@ public final class MusicUnified {
     });
     /** 同一站点的 SiteApi 调用串行化（脚本站 spider 非线程安全），不同站点并行。 */
     private static final Map<String, Object> SITE_LOCKS = new ConcurrentHashMap<>();
+    /** 补搜专用池：并发封顶 4，不挤占主池的搜索/解析；队列里的过期单元靠截止检查跳过。 */
+    private static final ExecutorService BACKFILL_EXECUTOR = Executors.newFixedThreadPool(4, runnable -> {
+        Thread thread = new Thread(runnable, "music-backfill");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
+     * 繁→简常用字（歌手名/歌名高频字，港区 Apple 与国内源对齐用；只在聚合搜索的
+     * 相关性/匹配规范化里用，不动全局 {@link #normalize}，TV/热歌合并口径不变）。
+     * 形如「繁简」成对，新增直接往串里加一对即可。
+     */
+    private static final Map<Character, Character> TRAD_TO_SIMP = new HashMap<>();
+    /** 歌手别名：规范化别名 → 规范化主名（跨语言/繁简/艺名，见 registerAliases）。 */
+    private static final Map<String, String> SINGER_ALIAS_TO_CANONICAL = new HashMap<>();
+    /** 规范化主名 → 全部别名展示名（中文名在前，补搜查询优先用中文名）。 */
+    private static final Map<String, List<String>> SINGER_CANONICAL_TO_ALIASES = new HashMap<>();
+
+    static {
+        String pairs = "倫伦傑杰鄧邓陳陈張张學学劉刘華华國国榮荣艷艳譚谭詠咏歡欢樂乐愛爱夢梦雲云飛飞"
+                + "鳥鸟魚鱼馬马龍龙鳳凤麗丽靜静寧宁遠远邊边還还這这個个們们為为與与於于麼么嗎吗來来"
+                + "時时會会說说對对開开關关門门間间聽听見见觀观覺觉讓让過过進进達达運运選选鄉乡裡里後后"
+                + "從从當当將将應应該该實实現现發发點点頭头臉脸淚泪傷伤憶忆懷怀戀恋憂忧聲声詞词調调韻韵"
+                + "節节臺台湾湾廣广東东語语粵粤閩闽戲戏劇剧場场視视頻频錄录製制專专輯辑單单純纯電电題题"
+                + "孫孙蕭萧蘇苏楊杨羅罗謝谢鄭郑馮冯韓韩呂吕蔣蒋龔龚範范葉叶餘余盧卢賈贾韋韦鄒邹湯汤"
+                + "畢毕鄔邬齊齐顧顾黃黄鍾钟駱骆藍蓝閔闵顏颜萬万繆缪幹干應应賁贲郁郁諸诸龐庞紀纪項项"
+                + "阮阮婁娄喬乔陰阴鬱郁蒼苍雙双聞闻黨党貢贡勞劳酈郦璩璩濮濮壽寿農农溫温莊庄閻阎連连"
+                + "習习魚鱼廖廖終终滿满廣广祿禄闕阙東东歐欧師师鞏巩聶聂闞阚簡简饒饶養养須须豐丰關关"
+                + "紅红遊游權权蓋盖帥帅緱缑況况歸归晉晋閆闫鄢鄢塗涂欽钦謙谦瀧泷瑋玮鋒锋兒儿綺绮貞贞"
+                + "嶽岳賢贤費费麗丽瑩莹穎颖詩诗穎颖";
+        for (int i = 0; i + 1 < pairs.length(); i += 2) {
+            TRAD_TO_SIMP.put(pairs.charAt(i), pairs.charAt(i + 1));
+        }
+        // 歌手别名表（可扩展：每行一位歌手，中文名在前、英文/艺名在后）：
+        // Apple 美区多为英文名、港区多为繁体名，国内源多为简体名，三边靠此表对齐。
+        registerAliases("周杰伦", "周杰倫", "Jay Chou");
+        registerAliases("林俊杰", "林俊傑", "JJ Lin");
+        registerAliases("邓紫棋", "鄧紫棋", "G.E.M.", "Gem Tang", "邓诗颖");
+        registerAliases("陈奕迅", "陳奕迅", "Eason Chan");
+        registerAliases("五月天", "Mayday");
+        registerAliases("蔡依林", "Jolin Tsai");
+        registerAliases("王力宏", "Leehom Wang", "Wang Leehom");
+        registerAliases("张学友", "張學友", "Jacky Cheung");
+        registerAliases("刘德华", "劉德華", "Andy Lau");
+        // Beyond 是乐队名，不与成员黄家驹等同：成员个人作品不并入乐队、反之亦然。
+        registerAliases("Beyond");
+        registerAliases("孙燕姿", "孫燕姿", "Stefanie Sun");
+        registerAliases("张惠妹", "張惠妹", "A-Mei", "阿妹");
+        registerAliases("陶喆", "陶喆", "David Tao");
+        registerAliases("王菲", "Faye Wong");
+        registerAliases("李荣浩", "李榮浩", "Ronghao Li");
+        registerAliases("薛之谦", "薛之謙", "Joker Xue");
+        registerAliases("汪苏泷", "汪蘇瀧", "Silence Wang");
+        registerAliases("许嵩", "許嵩", "Vae Xu");
+        registerAliases("华晨宇", "華晨宇", "Hua Chenyu");
+        registerAliases("毛不易", "Mao Buyi");
+        registerAliases("周深", "Zhou Shen", "Charlie Zhou");
+        registerAliases("林宥嘉", "Yoga Lin");
+        registerAliases("杨丞琳", "楊丞琳", "Rainie Yang");
+        registerAliases("萧敬腾", "蕭敬騰", "Jam Hsiao");
+        registerAliases("田馥甄", "Hebe Tien");
+        registerAliases("梁静茹", "梁靜茹", "Fish Leong");
+        registerAliases("潘玮柏", "潘瑋柏", "Wilber Pan");
+        registerAliases("罗志祥", "羅志祥", "Show Lo");
+        registerAliases("郭富城", "Aaron Kwok");
+        registerAliases("黎明", "Leon Lai");
+        registerAliases("张国荣", "張國榮", "Leslie Cheung");
+        registerAliases("梅艳芳", "梅艷芳", "Anita Mui");
+        registerAliases("谭咏麟", "譚詠麟", "Alan Tam");
+        registerAliases("李克勤", "Hacken Lee");
+        registerAliases("谢霆锋", "謝霆鋒", "Nicholas Tse");
+        registerAliases("容祖儿", "容祖兒", "Joey Yung");
+        registerAliases("杨千嬅", "楊千嬅", "Miriam Yeung");
+        registerAliases("郑秀文", "鄭秀文", "Sammi Cheng");
+        registerAliases("苏打绿", "蘇打綠", "Sodagreen");
+        registerAliases("告五人", "Accusefive");
+        registerAliases("茄子蛋", "EggPlantEgg");
+        registerAliases("蔡健雅", "Tanya Chua");
+        registerAliases("黄丽玲", "黃麗玲", "A-Lin");
+        registerAliases("徐佳莹", "徐佳瑩", "LaLa Hsu");
+        registerAliases("魏如萱", "Waa Wei");
+        registerAliases("陈绮贞", "陳綺貞", "Cheer Chen");
+        registerAliases("张震岳", "張震嶽", "A-Yue");
+        registerAliases("周华健", "周華健", "Wakin Chau");
+        registerAliases("任贤齐", "任賢齊", "Richie Jen");
+        registerAliases("刘若英", "劉若英", "Rene Liu");
+        registerAliases("莫文蔚", "Karen Mok");
+        registerAliases("李宗盛", "Jonathan Lee");
+        registerAliases("罗大佑", "羅大佑", "Lo Ta-yu");
+        registerAliases("伍佰", "Wu Bai");
+        registerAliases("谢安琪", "謝安琪", "Kay Tse");
+        registerAliases("方大同", "Khalil Fong");
+        registerAliases("邓丽君", "鄧麗君", "Teresa Teng");
+        registerAliases("蔡琴", "Tsai Chin");
+        registerAliases("费玉清", "費玉清", "Fei Yu-ching");
+        registerAliases("张宇", "張宇", "Phil Chang");
+        registerAliases("动力火车", "動力火車", "Power Station");
+        registerAliases("飞儿乐团", "飛兒樂團", "F.I.R.");
+        registerAliases("信乐团", "信樂團", "Shin");
+    }
+
+    /** 登记一位歌手的全部别名：首个为中文主名，其余为繁体/英文/艺名。 */
+    private static void registerAliases(String... names) {
+        if (names == null || names.length == 0) return;
+        String canonical = relevanceNormalize(names[0]);
+        if (canonical.isEmpty()) return;
+        List<String> aliases = SINGER_CANONICAL_TO_ALIASES
+                .computeIfAbsent(canonical, key -> new ArrayList<>());
+        for (String name : names) {
+            String norm = relevanceNormalize(name);
+            if (norm.isEmpty()) continue;
+            SINGER_ALIAS_TO_CANONICAL.put(norm, canonical);
+            if (!aliases.contains(name)) aliases.add(name);
+        }
+    }
 
     private MusicUnified() {
     }
@@ -351,7 +481,7 @@ public final class MusicUnified {
         public final List<String> appleLabels;
         /** Apple 30 秒试听地址；仅试听卡点播用，匹配上国内源时不参与播放。 */
         public final String previewUrl;
-        /** Apple 商店页地址（trackViewUrl），仅试听卡分享用。 */
+        /** Apple 商店页地址（trackViewUrl），仅试听卡「外部播放」打开官方页、分享也用它。 */
         public final String appleTrackUrl;
         /** Apple 代表条目 id（apple:区:trackId），仅试听转可播放 track 时用。 */
         public final String appleId;
@@ -455,15 +585,23 @@ public final class MusicUnified {
         public final int doneSources;
         public final int totalSources;
         public final boolean complete;
+        /** 聚合搜索补搜进行中（主源已全到、仅试听正在补可播源）；complete 此时为 false。 */
+        public final boolean backfilling;
 
         SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
                      int doneSources, int totalSources, boolean complete) {
+            this(keyword, tracks, failedSources, doneSources, totalSources, complete, false);
+        }
+
+        SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
+                     int doneSources, int totalSources, boolean complete, boolean backfilling) {
             this.keyword = keyword;
             this.tracks = tracks;
             this.failedSources = failedSources;
             this.doneSources = doneSources;
             this.totalSources = totalSources;
             this.complete = complete;
+            this.backfilling = backfilling;
         }
     }
 
@@ -1543,8 +1681,14 @@ public final class MusicUnified {
     /**
      * 聚合搜索（手机先行，includeApple=true 时调用）：在统一搜索基础上并发
      * Apple iTunes 三区（US/HK/CN）元数据，匹配上国内源的挂 Apple 徽标、
-     * 未匹配的以「仅试听30秒」成卡，可播排前。Apple 单区超时/失败静默降级
-     * （不记 failedSources、不报错）；国内源全无时仍可只搜 Apple 出试听卡。
+     * 未匹配的以「仅试听30秒」成卡。排序以相关性为主（见 relevanceScore 评分表），
+     * 可播只在同档内排前，试听不顶到更相关歌曲前面；首卡即排序第一
+     * （同档有可播时它必然在试听前作首卡，跨档则最相关的试听仍作首卡，
+     * 靠「外部播放」打开官方页，不拿次相关可播硬换）。
+     * 主源全部到达后对前几首仅试听补搜国内源（见 MAX_BACKFILL_TRACKS），
+     * 首批结果先上屏、补搜命中再更新，补搜期间 snapshot.backfilling=true。
+     * Apple 单区超时/失败静默降级（不记 failedSources、不报错）；
+     * 国内源全无时仍可只搜 Apple 出试听卡。
      * 迟到回调与国内源共用同一 Token，页面切走/新搜即丢弃，不自动打开播放。
      */
     public static Token search(String keyword, SearchCallback callback, boolean includeApple) {
@@ -1562,7 +1706,8 @@ public final class MusicUnified {
             return token;
         }
         int appleRegions = includeApple ? AppleMusicApi.COUNTRIES.length : 0;
-        SearchState state = new SearchState(sites.size() + platforms.size() + appleRegions);
+        SearchState state = new SearchState(sites.size() + platforms.size() + appleRegions,
+                includeApple, sites, platforms);
         for (Site site : sites) {
             EXECUTOR.execute(() -> {
                 List<Candidate> found = new ArrayList<>();
@@ -1579,7 +1724,7 @@ public final class MusicUnified {
                     state.candidates.addAll(found);
                     if (failure != null) state.failures.put(site.getKey(), failure);
                     state.done++;
-                    snapshot = state.snapshot(query);
+                    snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
                 }
                 post(token, () -> callback.onUpdate(snapshot));
             });
@@ -1602,7 +1747,7 @@ public final class MusicUnified {
                     state.candidates.addAll(found);
                     if (failure != null) state.failures.put(LX_SITE_PREFIX + platform.id, failure);
                     state.done++;
-                    snapshot = state.snapshot(query);
+                    snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
                 }
                 post(token, () -> callback.onUpdate(snapshot));
             });
@@ -1620,7 +1765,7 @@ public final class MusicUnified {
                     synchronized (state) {
                         state.appleTracks.addAll(found);
                         state.done++;
-                        snapshot = state.snapshot(query);
+                        snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
                     }
                     post(token, () -> callback.onUpdate(snapshot));
                 });
@@ -1732,10 +1877,31 @@ public final class MusicUnified {
         /** 失败源按 siteKey（洛雪为 lx:平台）记，快照时停用的源不再报失败名。 */
         final Map<String, String> failures = new LinkedHashMap<>();
         final int total;
+        /** 聚合搜索（手机）才走新相关性排序/别名合并/补搜；TV 统一搜索口径不变。 */
+        final boolean aggregate;
+        /** 补搜可用的国内源（与主搜同一批已启用站/平台，执行时再现读启停）。 */
+        final List<Site> sites;
+        final List<MusicPlatforms.Platform> platforms;
         int done;
+        // ---- 补搜状态（全部在 this 锁内读写）----
+        boolean backfillStarted;
+        boolean backfilling;
+        int backfillPending;
+        int backfillPhase;
+        /** 补搜软截止时刻；0=首个单元尚未实际启动（排队不计入 25 秒）。 */
+        volatile long backfillDeadlineMs;
+        /** 看门狗已推 complete：迟到单元收尾时不再重复推同一份快照。 */
+        boolean backfillWatchdogFired;
+        List<UnifiedTrack> backfillTargets = new ArrayList<>();
+        /** 补搜已加入候选的身份集，防两阶段同源同歌重复加入撑大合并。 */
+        final Set<String> backfillCandidateIds = new HashSet<>();
 
-        SearchState(int total) {
+        SearchState(int total, boolean aggregate, List<Site> sites,
+                    List<MusicPlatforms.Platform> platforms) {
             this.total = total;
+            this.aggregate = aggregate;
+            this.sites = sites == null ? new ArrayList<>() : sites;
+            this.platforms = platforms == null ? new ArrayList<>() : platforms;
         }
 
         /** 调用方须持有 this 锁。每次按已到达候选全量重合并，增量快照自洽。 */
@@ -1753,23 +1919,316 @@ public final class MusicUnified {
                         ? lxEnabled : enabledKeys.contains(entry.getKey());
                 if (sourceEnabled) visibleFailures.add(entry.getValue());
             }
-            List<UnifiedTrack> merged = pruneDisabledTracks(merge(visible, query));
+            List<UnifiedTrack> merged = pruneDisabledTracks(merge(visible, query, aggregate));
             if (!appleTracks.isEmpty()) merged = attachApple(merged, appleTracks, query);
             return new SearchResult(query, merged,
-                    visibleFailures, done, total, done >= total);
+                    visibleFailures, done, total, done >= total && !backfilling, backfilling);
         }
     }
 
-    /** 同名同歌手合并：歌手未知（T4 兜底为来源名）的候选按歌名并入已知歌手组。 */
+    // ---------- 聚合搜索补搜（仅试听 → 可播） ----------
+
+    /** 一个补搜单元：某首仅试听 × 一个查询词 × 一个国内源（T4 站或洛雪平台二选一）。 */
+    private static final class BackfillUnit {
+        final UnifiedTrack target;
+        final String query;
+        final Site site;
+        final MusicPlatforms.Platform platform;
+        final int phase;
+        /** 查询带歌手名（「歌名+歌手」）：搜索上下文本身带歌手，候选歌手未知时可回填目标歌手。 */
+        final boolean strongContext;
+
+        BackfillUnit(UnifiedTrack target, String query, Site site,
+                     MusicPlatforms.Platform platform, int phase, boolean strongContext) {
+            this.target = target;
+            this.query = query;
+            this.site = site;
+            this.platform = platform;
+            this.phase = phase;
+            this.strongContext = strongContext;
+        }
+    }
+
+    /**
+     * 主源每到一份结果后调用（调用方持有 state 锁）：全部主源到达、且是聚合搜索时，
+     * 取相关性序前 {@link #MAX_BACKFILL_TRACKS} 首仅试听启动补搜，返回带
+     * backfilling=true 的快照（complete 暂缓，UI 显示补搜中）；无可补目标、
+     * 无国内源、Token 已取消或已启动过则原样返回快照。首批结果已先上屏，
+     * 补搜命中后由 runBackfillUnit 再推新快照更新，不拖慢首屏。
+     */
+    private static SearchResult afterPrimaryLocked(Token token, SearchState state,
+                                                   SearchCallback callback, String query,
+                                                   SearchResult snapshot) {
+        if (!state.aggregate || state.backfillStarted || state.done < state.total
+                || token.isCancelled()) return snapshot;
+        if (state.sites.isEmpty() && state.platforms.isEmpty()) return snapshot;
+        List<UnifiedTrack> targets = previewTargets(snapshot.tracks);
+        if (targets.isEmpty()) return snapshot;
+        state.backfillTargets = targets;
+        // 截止不在提交时定死：首个单元实际启动时才起算（见 claimBackfillDeadline），
+        // 连搜两次时第二次的单元在补搜池队列里排队不会先过期。
+        List<BackfillUnit> units = buildBackfillUnits(state, query, targets, 1);
+        int phase = 1;
+        if (units.isEmpty()) {
+            // 一阶段查询与用户原词全同（主搜已搜过）：直接进二阶段换查询组合。
+            units = buildBackfillUnits(state, query, targets, 2);
+            phase = 2;
+        }
+        if (units.isEmpty()) return snapshot;
+        state.backfillStarted = true;
+        state.backfilling = true;
+        state.backfillPhase = phase;
+        state.backfillPending = units.size();
+        submitBackfillUnits(token, state, callback, query, units);
+        return state.snapshot(query);
+    }
+
+    /** 补搜目标：相关性序前 N 首仅试听；成人屏蔽开启时明确成人词条目不补搜。 */
+    private static List<UnifiedTrack> previewTargets(List<UnifiedTrack> tracks) {
+        List<UnifiedTrack> targets = new ArrayList<>();
+        boolean blockAdult = AdultFilter.isEnabled();
+        for (UnifiedTrack track : tracks) {
+            if (targets.size() >= MAX_BACKFILL_TRACKS) break;
+            if (!track.isPreviewOnly()) continue;
+            if (blockAdult && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
+                continue;
+            }
+            targets.add(track);
+        }
+        return targets;
+    }
+
+    /**
+     * 组补搜单元：一阶段「变体歌名 + 歌手中文名」×（全部已启用 T4 站 + 五平台）；
+     * 二阶段「变体歌名」「变体歌名 + 原歌手」只 × 五平台（T4 详情展开贵，不重复扫）。
+     * 与用户原查询规范化相同的查询跳过（主搜已用它搜过全部源，不重复请求）。
+     * 上限粗算（6 首、3 站为例）：一阶段 ≤6×8=48 单元，二阶段 ≤6×2×5=60 单元，
+     * 实际被原词跳过/已匹配剔除/25 秒截止三重收窄，并发封顶 4。
+     */
+    private static List<BackfillUnit> buildBackfillUnits(SearchState state, String query,
+                                                         List<UnifiedTrack> targets, int phase) {
+        List<BackfillUnit> units = new ArrayList<>();
+        String queryNorm = relevanceNormalize(query);
+        for (UnifiedTrack target : targets) {
+            String name = variantName(target.name);
+            if (name.isEmpty()) name = target.name == null ? "" : target.name.trim();
+            if (name.isEmpty()) continue;
+            String preferred = preferredSingerName(target.singer);
+            List<String> queries = new ArrayList<>();
+            List<Boolean> withSinger = new ArrayList<>();
+            if (phase == 1) {
+                queries.add(preferred.isEmpty() ? name : name + " " + preferred);
+                withSinger.add(!preferred.isEmpty());
+            } else {
+                queries.add(name);
+                withSinger.add(false);
+                String original = target.singer == null ? ""
+                        : target.singer.split("[/、&，,;；|]")[0].trim();
+                if (!original.isEmpty() && !original.equals(preferred)) {
+                    queries.add(name + " " + original);
+                    withSinger.add(true);
+                }
+            }
+            for (int i = 0; i < queries.size(); i++) {
+                String backfillQuery = queries.get(i);
+                if (relevanceNormalize(backfillQuery).equals(queryNorm)) continue;
+                if (phase == 1) {
+                    for (Site site : state.sites) {
+                        units.add(new BackfillUnit(target, backfillQuery, site, null, phase,
+                                withSinger.get(i)));
+                    }
+                }
+                for (MusicPlatforms.Platform platform : state.platforms) {
+                    units.add(new BackfillUnit(target, backfillQuery, null, platform, phase,
+                            withSinger.get(i)));
+                }
+            }
+        }
+        return units;
+    }
+
+    private static void submitBackfillUnits(Token token, SearchState state,
+                                            SearchCallback callback, String query,
+                                            List<BackfillUnit> units) {
+        for (BackfillUnit unit : units) {
+            BACKFILL_EXECUTOR.execute(() -> runBackfillUnit(token, state, callback, query, unit));
+        }
+    }
+
+    /**
+     * 补搜软截止起算：首个实际启动的单元在锁内定死截止时刻并挂看门狗，
+     * 其余单元直接读已定截止。排队时间不计入 25 秒，连搜两次时第二次
+     * 仍有完整补搜窗口。看门狗到点（主线程延时，不占补搜池）若补搜还没
+     * 自然结束，就置 backfilling=false 推 complete 快照——歌手页空结果/
+     * 重试只认 complete，不能等在途/排队单元全部回来才解锁；此后迟到
+     * 单元的结果本就按过截止丢弃，收尾时也不再重复推 complete。
+     */
+    private static long claimBackfillDeadline(Token token, SearchState state,
+                                              SearchCallback callback, String query) {
+        synchronized (state) {
+            if (state.backfillDeadlineMs == 0) {
+                state.backfillDeadlineMs = System.currentTimeMillis() + BACKFILL_DEADLINE_MS;
+                if (!token.isCancelled()) {
+                    // 主线程只做延时触发，快照合并仍放主池算，不卡 UI、不占补搜池。
+                    App.post(() -> EXECUTOR.execute(() -> {
+                        SearchResult snapshot;
+                        synchronized (state) {
+                            if (!state.backfilling || token.isCancelled()
+                                    || System.currentTimeMillis() < state.backfillDeadlineMs) {
+                                return;
+                            }
+                            state.backfilling = false;
+                            state.backfillWatchdogFired = true;
+                            snapshot = state.snapshot(query);
+                        }
+                        SearchResult update = snapshot;
+                        post(token, () -> callback.onUpdate(update));
+                    }), BACKFILL_DEADLINE_MS);
+                }
+            }
+            return state.backfillDeadlineMs;
+        }
+    }
+
+    /**
+     * 执行一个补搜单元（补搜池线程）：Token 取消/过截止/目标命中成人屏蔽直接跳过；
+     * 搜索失败静默（不记 failedSources、不重试，避免空失败反复打源）。
+     * 候选只保留与目标同歌（sameSongMatch + 双未知守卫，带歌手查询的强上下文除外）
+     * 且过成人复查的，不把补搜结果整表塞进列表扩容无关歌曲。
+     * 结束时在 state 锁内入账：一阶段全部结束仍有未转可播目标则启动二阶段；
+     * 有新候选或全部结束才推快照，迟到回调共用同一 Token 被 post 抑制。
+     */
+    private static void runBackfillUnit(Token token, SearchState state,
+                                        SearchCallback callback, String query,
+                                        BackfillUnit unit) {
+        long deadlineMs = claimBackfillDeadline(token, state, callback, query);
+        List<Candidate> matched = new ArrayList<>();
+        boolean expired = token.isCancelled()
+                || System.currentTimeMillis() > deadlineMs;
+        if (!expired && !(AdultFilter.isEnabled() && AdultFilter.matchesExplicit(
+                unit.target.name, unit.target.singer, unit.target.album))) {
+            try {
+                List<Candidate> found = new ArrayList<>();
+                if (unit.site != null) {
+                    if (MusicT4.isSiteEnabled(unit.site)) {
+                        found.addAll(searchSite(unit.site, unit.query));
+                    }
+                } else if (unit.platform != null && MusicSourceManager.hasEnabledSources()) {
+                    found.addAll(searchPlatform(unit.platform, unit.query));
+                }
+                for (Candidate candidate : found) {
+                    if (isBackfillMatch(candidate, unit)) matched.add(candidate);
+                }
+            } catch (Exception ignored) {
+                // 补搜是增强：单源失败静默，不报错、不重试、不影响已有结果。
+            }
+        }
+        SearchResult snapshot = null;
+        synchronized (state) {
+            state.backfillPending--;
+            boolean late = token.isCancelled()
+                    || System.currentTimeMillis() > state.backfillDeadlineMs;
+            int added = 0;
+            if (!late) {
+                for (Candidate candidate : matched) {
+                    String identity = candidate.kind + "|" + candidate.track.source + "|"
+                            + candidate.track.t4SiteKey + "|" + candidate.track.id;
+                    if (state.backfillCandidateIds.add(identity)) {
+                        state.candidates.add(candidate);
+                        added++;
+                    }
+                }
+            }
+            if (state.backfillPending <= 0) {
+                boolean advanced = false;
+                if (!late && state.backfillPhase == 1) {
+                    // 一阶段结束：仍是仅试听的目标才进二阶段换查询组合补搜。
+                    SearchResult current = state.snapshot(query);
+                    List<UnifiedTrack> remaining = new ArrayList<>();
+                    for (UnifiedTrack target : state.backfillTargets) {
+                        for (UnifiedTrack track : current.tracks) {
+                            if (track.key.equals(target.key) && track.isPreviewOnly()) {
+                                remaining.add(track);
+                                break;
+                            }
+                        }
+                    }
+                    List<BackfillUnit> units = remaining.isEmpty()
+                            ? new ArrayList<>()
+                            : buildBackfillUnits(state, query, remaining, 2);
+                    if (!units.isEmpty()) {
+                        state.backfillPhase = 2;
+                        state.backfillPending = units.size();
+                        submitBackfillUnits(token, state, callback, query, units);
+                        advanced = true;
+                    }
+                }
+                if (!advanced) state.backfilling = false;
+                // 看门狗已推过 complete 且迟到结果已丢弃，不再重复推同一份快照。
+                if (!state.backfillWatchdogFired) snapshot = state.snapshot(query);
+            } else if (added > 0) {
+                snapshot = state.snapshot(query);
+            }
+        }
+        if (snapshot != null) {
+            SearchResult update = snapshot;
+            post(token, () -> callback.onUpdate(update));
+        }
+    }
+
+    /**
+     * 补搜候选与目标同歌判定：sameSongMatch + 成人复查 + 双未知守卫
+     * （歌手/时长都无从核对时不收，防同名不同歌）；带歌手名的强上下文查询且歌名强匹配时，候选歌手未知可回填目标歌手再收——
+     * 与 parseSingerPrefix 同理用搜索上下文归属歌手，否则 attachApple
+     * 双未知守卫会让它与试听卡并存成两张卡，转不成可播。
+     */
+    private static boolean isBackfillMatch(Candidate candidate, BackfillUnit unit) {
+        MusicTrack track = candidate.track;
+        if (track == null || TextUtils.isEmpty(track.name)) return false;
+        if (AdultFilter.isEnabled()
+                && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) return false;
+        UnifiedTrack target = unit.target;
+        String candidateSingerKey = aggregateSingerKey(track, candidate.sourceLabel);
+        String targetSingerKey = matchSingerKey(target.singer);
+        boolean singerVerifiable = !candidateSingerKey.isEmpty() && !targetSingerKey.isEmpty();
+        boolean durationVerifiable = track.durationMs > 0 && target.durationMs > 0;
+        if (!singerVerifiable && !durationVerifiable) {
+            if (!unit.strongContext || !matchKey(track.name).equals(matchKey(target.name))) {
+                return false;
+            }
+            if (TextUtils.isEmpty(track.singer) || track.singer.equals(candidate.sourceLabel)) {
+                track.singer = preferredSingerName(target.singer);
+            }
+            candidateSingerKey = matchSingerKey(track.singer);
+        }
+        return sameSongMatch(matchKey(track.name), variantKey(track.name), candidateSingerKey,
+                track.durationMs, matchKey(target.name), variantKey(target.name),
+                targetSingerKey, target.durationMs);
+    }
+
+    /** 同名同歌手合并（TV/旧口径）：歌手未知（T4 兜底为来源名）的候选按歌名并入已知歌手组。 */
     static List<UnifiedTrack> merge(List<Candidate> candidates, String query) {
+        return merge(candidates, query, false);
+    }
+
+    /**
+     * 同名同歌手合并。aggregate=true（手机聚合搜索）时分组键升级：
+     * 歌名用 matchKey（去 feat 后缀、繁简/全半角对齐），歌手用别名主名
+     * （Jay Chou 与周杰伦并成一组、源数合并）；版本括号（Live/伴奏等）保留在
+     * 分组键里，不同版本仍分开成卡。排序走相关性主排序（sortByRelevance）；
+     * aggregate=false 保持旧 relevance 口径，TV 行为不变。
+     */
+    static List<UnifiedTrack> merge(List<Candidate> candidates, String query, boolean aggregate) {
         Map<String, TrackBuilder> byExact = new LinkedHashMap<>();
         Map<String, TrackBuilder> byName = new LinkedHashMap<>();
         List<TrackBuilder> builders = new ArrayList<>();
         for (Candidate candidate : candidates) {
             MusicTrack track = candidate.track;
-            String nameKey = normalize(track.name);
+            String nameKey = aggregate ? matchKey(track.name) : normalize(track.name);
             if (nameKey.isEmpty()) continue;
-            String singerKey = singerKey(track, candidate.sourceLabel);
+            String singerKey = aggregate
+                    ? aggregateSingerKey(track, candidate.sourceLabel)
+                    : singerKey(track, candidate.sourceLabel);
             TrackBuilder builder = null;
             if (!singerKey.isEmpty()) builder = byExact.get(nameKey + "|" + singerKey);
             if (builder == null) {
@@ -1784,24 +2243,37 @@ public final class MusicUnified {
             builder.add(candidate, singerKey);
             if (!builder.singerKey.isEmpty()) byExact.put(nameKey + "|" + builder.singerKey, builder);
         }
-        String queryNorm = normalize(query);
         List<UnifiedTrack> result = new ArrayList<>();
         for (TrackBuilder builder : builders) result.add(builder.build());
-        result.sort(Comparator.comparingInt((UnifiedTrack t) -> relevance(t, queryNorm)).reversed()
-                .thenComparing(t -> t.name));
+        if (aggregate) {
+            sortByRelevance(result, query);
+        } else {
+            String queryNorm = normalize(query);
+            result.sort(Comparator.comparingInt((UnifiedTrack t) -> relevance(t, queryNorm)).reversed()
+                    .thenComparing(t -> t.name));
+        }
         return result;
+    }
+
+    /** 聚合搜索歌手分组键：未知歌手（空/来源名兜底）为空，其余归到别名主名。 */
+    private static String aggregateSingerKey(MusicTrack track, String sourceLabel) {
+        String singer = track.singer == null ? "" : track.singer.trim();
+        if (singer.isEmpty() || singer.equals(sourceLabel)) return "";
+        return canonicalSingerKey(singer);
     }
 
     /**
      * Apple 条目并入国内合并结果：一首歌一张卡。
-     * 先把三区同一首歌（规范化歌名+歌手一致、时长差 ≤3 秒）并成一条、徽标汇总；
-     * 再与国内卡匹配：规范化歌名相等、歌手一致（国内歌手未知时放行）、
-     * 两边时长都已知时差 ≤3 秒（>3 秒视为不同版本不合并）——匹配上只挂
-     * Apple 徽标与试听/商店地址，播放仍走国内候选；未匹配且有试听地址的
-     * 单独成「仅试听30秒」卡，无试听地址的丢弃（不出点不动的卡）。
+     * 先把三区同一首歌并成一条、徽标汇总（美区 Jay Chou 与港区周杰倫靠别名表对齐）；
+     * 再与国内卡匹配（sameSongMatch）：歌名规范化相等、或去非版本括号后缀的
+     * 变体名相等（如「晴天 (From "…")」↔「晴天」，Live/伴奏等版本括号保留不剥）；
+     * 歌手按别名主名比对（国内歌手未知时放行，变体名匹配则必须歌手强一致）；
+     * 时长差 ≤3 秒直接过，3–5 秒仅歌名+歌手强匹配才过，>5 秒视为不同版本。
+     * 匹配上只挂 Apple 徽标与试听/商店地址，播放仍走国内候选；未匹配且有
+     * 试听地址的单独成「仅试听30秒」卡，无试听地址的丢弃（不出点不动的卡）。
      * 歌手与时长双未知（两边都无从核对、只剩歌名相同）时不匹配，宁可多一张
      * 试听卡，也不误挂徽标/封面、或在国内源停用降级时播错试听；单未知照旧放行。
-     * 排序：可直接播放排前，其余保持相关性序（稳定排序，国内原序不乱）。
+     * 排序：相关性主排序（sortByRelevance），可播只在同档内排前。
      * <p>本方法在 SearchState 锁内被调用：每条 Apple/国内卡的 matchKey/singerKey
      * 只预计算一次，比较全用缓存值，不在锁内反复跑正则或分配 sourceLabels；
      * 三区先按 US/HK/CN 定序（区内保持相关性序），徽标序与代表条目不随到达序漂移。
@@ -1816,26 +2288,29 @@ public final class MusicUnified {
         ordered.sort(Comparator.comparingInt(MusicUnified::appleRegionRank));
         // 预计算国内卡匹配键（knownSinger 只算一次，且不分配 sourceLabels）。
         List<String> domesticNameKeys = new ArrayList<>(domestic.size());
+        List<String> domesticVariantKeys = new ArrayList<>(domestic.size());
         List<String> domesticSingerKeys = new ArrayList<>(domestic.size());
         for (UnifiedTrack track : domestic) {
             domesticNameKeys.add(matchKey(track.name));
+            domesticVariantKeys.add(variantKey(track.name));
             domesticSingerKeys.add(knownSingerKey(track));
         }
         // 三区去重：同歌保留首现条目（定序后即美区优先），徽标/试听/商店地址补齐。
         List<AppleEntry> deduped = new ArrayList<>();
         for (MusicTrack apple : ordered) {
             String nameKey = matchKey(apple.name);
+            String variantKey = variantKey(apple.name);
             String singerKey = matchSingerKey(apple.singer);
             AppleEntry hit = null;
             for (AppleEntry entry : deduped) {
-                if (sameSongKeys(entry.nameKey, entry.singerKey, entry.track.durationMs,
-                        nameKey, singerKey, apple.durationMs)) {
+                if (sameSongMatch(entry.nameKey, entry.variantKey, entry.singerKey,
+                        entry.track.durationMs, nameKey, variantKey, singerKey, apple.durationMs)) {
                     hit = entry;
                     break;
                 }
             }
             if (hit == null) {
-                AppleEntry entry = new AppleEntry(apple, nameKey, singerKey);
+                AppleEntry entry = new AppleEntry(apple, nameKey, variantKey, singerKey);
                 if (!TextUtils.isEmpty(apple.sourceLabel)) entry.labels.add(apple.sourceLabel);
                 deduped.add(entry);
             } else {
@@ -1868,8 +2343,9 @@ public final class MusicUnified {
                         && !entry.singerKey.isEmpty();
                 boolean durationVerifiable = track.durationMs > 0 && apple.durationMs > 0;
                 if (!singerVerifiable && !durationVerifiable) continue;
-                if (!sameSongKeys(domesticNameKeys.get(i), domesticSingerKeys.get(i), track.durationMs,
-                        entry.nameKey, entry.singerKey, apple.durationMs)) continue;
+                if (!sameSongMatch(domesticNameKeys.get(i), domesticVariantKeys.get(i),
+                        domesticSingerKeys.get(i), track.durationMs,
+                        entry.nameKey, entry.variantKey, entry.singerKey, apple.durationMs)) continue;
                 long diff = durationVerifiable
                         ? Math.abs(track.durationMs - apple.durationMs) : 0;
                 if (diff < bestDiff) {
@@ -1905,14 +2381,7 @@ public final class MusicUnified {
                     track.candidates, labels,
                     apple.previewUrl, apple.appleTrackUrl, apple.id));
         }
-        // 相关性分预计算一次，排序比较只查缓存，不反复 normalize。
-        String queryNorm = normalize(query);
-        Map<UnifiedTrack, Integer> scores = new HashMap<>();
-        for (UnifiedTrack track : result) scores.put(track, relevance(track, queryNorm));
-        result.sort(Comparator
-                .comparingInt((UnifiedTrack t) -> t.isPlayable() ? 0 : 1)
-                .thenComparing(Comparator.comparingInt(
-                        (UnifiedTrack t) -> scores.getOrDefault(t, 0)).reversed()));
+        sortByRelevance(result, query);
         return result;
     }
 
@@ -1920,12 +2389,14 @@ public final class MusicUnified {
     private static final class AppleEntry {
         final MusicTrack track;
         final String nameKey;
+        final String variantKey;
         final String singerKey;
         final List<String> labels = new ArrayList<>();
 
-        AppleEntry(MusicTrack track, String nameKey, String singerKey) {
+        AppleEntry(MusicTrack track, String nameKey, String variantKey, String singerKey) {
             this.track = track;
             this.nameKey = nameKey;
+            this.variantKey = variantKey;
             this.singerKey = singerKey;
         }
     }
@@ -1960,44 +2431,326 @@ public final class MusicUnified {
     }
 
     /**
-     * 同一首歌判定（预计算键版，Apple↔国内 / Apple 三区间共用）：
-     * 规范化歌名相等；歌手两边都已知时必须一致（不同歌手同名歌不合并），
-     * 一边未知（国内 T4 歌手兜底为空/来源名）时放行靠歌名+时长；
-     * 时长两边都已知时差 >3 秒视为不同版本（Live/伴奏/加长版）不合并，
-     * 一边未知时不因时长否决（T4 集时长常为 0，歌名+歌手已足够强）。
+     * 同一首歌判定（预计算键版，Apple↔国内 / Apple 三区去重 / 补搜候选过滤共用）：
+     * <ul>
+     *   <li>歌名：matchKey 相等为强名匹配；仅 variantKey 相等（去非版本括号后缀，
+     *       如 From/OST/feat）为变体名匹配，必须歌手两边已知且别名主名一致才算，
+     *       防同名不同歌靠剥括号误合并。Live/伴奏/Remix 等版本括号不剥，
+     *       现场版与录音室版 variantKey 不同，不会误合并。</li>
+     *   <li>歌手：别名主名比对（Jay Chou=周杰伦）；两边已知且不一致不合并
+     *       （一边包含另一边如组合名/合唱串放行但不算强匹配）；
+     *       一边未知（国内 T4 歌手兜底为空/来源名）时放行靠歌名+时长。</li>
+     *   <li>时长：两边已知时差 ≤3 秒直接过；3–5 秒仅歌名+歌手强匹配
+     *       （强名或变体名 + 歌手主名一致）才过；&gt;5 秒视为不同版本不合并。
+     *       一边未知时不因时长否决（T4 集时长常为 0，歌名+歌手已足够强）。</li>
+     * </ul>
      * 双未知不匹配的守卫在 attachApple 国内匹配处单独做（三区去重不适用）。
      */
-    private static boolean sameSongKeys(String nameKeyA, String singerKeyA, long durationA,
-                                        String nameKeyB, String singerKeyB, long durationB) {
-        if (nameKeyA.isEmpty() || !nameKeyA.equals(nameKeyB)) return false;
-        if (!singerKeyA.isEmpty() && !singerKeyB.isEmpty()
-                && !singerKeyA.equals(singerKeyB)) return false;
-        return durationA <= 0 || durationB <= 0
-                || Math.abs(durationA - durationB) <= 3000;
+    private static boolean sameSongMatch(String nameKeyA, String variantKeyA, String singerKeyA,
+                                         long durationA, String nameKeyB, String variantKeyB,
+                                         String singerKeyB, long durationB) {
+        boolean exactName = !nameKeyA.isEmpty() && nameKeyA.equals(nameKeyB);
+        boolean variantName = !variantKeyA.isEmpty() && variantKeyA.equals(variantKeyB);
+        if (!exactName && !variantName) return false;
+        boolean singerKnown = !singerKeyA.isEmpty() && !singerKeyB.isEmpty();
+        boolean singerEqual = singerKnown && singerKeyA.equals(singerKeyB);
+        if (singerKnown && !singerEqual) {
+            // 组合/合唱串包含主名（如「五月天/陈绮贞」取首位已处理，仍有串连写法）放行，
+            // 但短键包含长键太弱（短歌手名易被无关长串包含）不放行，下限 3 字。
+            boolean contained = Math.min(singerKeyA.length(), singerKeyB.length()) >= 3
+                    && (singerKeyA.contains(singerKeyB) || singerKeyB.contains(singerKeyA));
+            if (!contained) return false;
+        }
+        if (!exactName && !singerEqual) return false;
+        if (durationA <= 0 || durationB <= 0) return true;
+        long diff = Math.abs(durationA - durationB);
+        if (diff <= 3000) return true;
+        return diff <= 5000 && singerEqual;
     }
 
     /**
-     * 匹配用歌名规范化：在 normalize（小写、去空格标点）基础上，
+     * 匹配用歌名规范化：在相关性规范化（小写、去空格标点、繁简/全半角对齐）基础上，
      * 去掉 feat./ft./featuring 及其后内容、含 feat 的括号段；
      * 其它括号后缀（Live/伴奏/Remix 等版本标记）保留，避免不同版本误合并。
      */
     static String matchKey(String name) {
         if (TextUtils.isEmpty(name)) return "";
-        String text = name;
-        // 去掉含 feat/ft/featuring 的括号段，如「歌名 (feat. X)」「歌名（ft. X）」。
-        text = text.replaceAll("(?i)[(（\\[【][^)）\\]】]*\\b(feat|ft|featuring)\\b[^)）\\]】]*[)）\\]】]", " ");
-        // 去掉裸 feat 后缀，如「歌名 feat. X」「歌名 - feat. X」。
-        text = text.replaceAll("(?i)[\\s\\-–—]*\\b(feat|ft|featuring)\\b.*$", " ");
-        return normalize(text);
+        return relevanceNormalize(stripFeat(name));
     }
 
-    /** 匹配用歌手规范化：取第一位歌手、去 feat 后缀，再 normalize；未知歌手返回空。 */
+    /** 变体歌名键：在 matchKey 基础上再剥非版本括号/横线后缀（From/OST/Single 等）。 */
+    static String variantKey(String name) {
+        if (TextUtils.isEmpty(name)) return "";
+        return relevanceNormalize(variantName(name));
+    }
+
+    /** 预编译正则：快照在锁内全量重算，variantName/stripFeat 每卡都跑，不反复编译。 */
+    private static final Pattern FEAT_BRACKET_PATTERN =
+            Pattern.compile("(?i)[(（\\[【][^)）\\]】]*\\b(feat|ft|featuring)\\b[^)）\\]】]*[)）\\]】]");
+    private static final Pattern FEAT_SUFFIX_PATTERN =
+            Pattern.compile("(?i)[\\s\\-–—]*\\b(feat|ft|featuring)\\b.*$");
+    private static final Pattern BRACKET_PATTERN =
+            Pattern.compile("[(（\\[【]([^)）\\]】]*)[)）\\]】]");
+    private static final Pattern DASH_SUFFIX_PATTERN = Pattern.compile(
+            "(?i)\\s*[-–—]\\s*(single|ep|from\\b.*|soundtrack|ost|theme.*|remaster(ed)?)$");
+
+    /** 去 feat 括号段与裸 feat 后缀，如「歌名 (feat. X)」「歌名 - feat. X」。 */
+    private static String stripFeat(String name) {
+        String text = FEAT_BRACKET_PATTERN.matcher(name).replaceAll(" ");
+        return FEAT_SUFFIX_PATTERN.matcher(text).replaceAll(" ");
+    }
+
+    /** 版本标记词：括号里含这些词的是不同版本，变体剥离时保留整段。 */
+    private static final String[] VERSION_MARKERS = {
+            "live", "remix", "acoustic", "instrumental", "karaoke", "demo", "sped",
+            "slowed", "nightcore", "medley", "cover", "version", "伴奏", "现场",
+            "不插电", "纯音乐", "演奏", "串烧", "翻唱", "铃声", "片段", "dj版", "夜店"
+    };
+
+    /**
+     * 变体歌名展示形（补搜查询与 variantKey 共用）：去 feat、去非版本括号段
+     * （(From "…")、（电影主题曲）、[Single]、(Remastered) 等）、去横线后缀
+     * （- Single / - From … / - EP）；含版本标记的括号段保留，
+     * 如「晴天 (Live)」仍是「晴天 (Live)」，不与录音室版混同。
+     */
+    static String variantName(String name) {
+        if (TextUtils.isEmpty(name)) return "";
+        String text = stripFeat(name);
+        Matcher matcher = BRACKET_PATTERN.matcher(text);
+        StringBuffer buffer = new StringBuffer();
+        while (matcher.find()) {
+            String inside = matcher.group(1) == null ? "" : matcher.group(1).toLowerCase(Locale.ROOT);
+            boolean version = false;
+            for (String marker : VERSION_MARKERS) {
+                if (inside.contains(marker)) {
+                    version = true;
+                    break;
+                }
+            }
+            matcher.appendReplacement(buffer, version ? Matcher.quoteReplacement(matcher.group()) : " ");
+        }
+        matcher.appendTail(buffer);
+        text = buffer.toString();
+        text = DASH_SUFFIX_PATTERN.matcher(text).replaceAll(" ");
+        return text.replaceAll("\\s+", " ").trim();
+    }
+
+    /** 匹配用歌手键：第一位歌手归到别名主名（Jay Chou/周杰倫 → 周杰伦）；未知返回空。 */
     static String matchSingerKey(String singer) {
+        return canonicalSingerKey(singer);
+    }
+
+    /** 歌手别名主名键：取第一位、去 feat/括号，再查别名表，未登记原样规范化。 */
+    static String canonicalSingerKey(String singer) {
         if (TextUtils.isEmpty(singer)) return "";
         String first = singer.split("[/、&，,;；|]")[0];
-        first = first.replaceAll("(?i)[\\s\\-–—]*\\b(feat|ft|featuring)\\b.*$", " ");
-        first = first.replaceAll("(?i)[(（\\[【][^)）\\]】]*[)）\\]】]", " ");
-        return normalize(first);
+        first = stripFeat(first);
+        first = first.replaceAll("[(（\\[【][^)）\\]】]*[)）\\]】]", " ");
+        String norm = relevanceNormalize(first);
+        String canonical = SINGER_ALIAS_TO_CANONICAL.get(norm);
+        return canonical == null ? norm : canonical;
+    }
+
+    /**
+     * 歌手是否匹配目标歌手（手机歌手页过滤用；共享代码新增纯查询方法，
+     * TV 不调用、行为不变）：多歌手逐个拆开比，别名/繁简形态归到主名
+     * （Jay Chou/周杰倫 与周杰伦互认），任一位命中即算该歌手的歌；
+     * 歌手为空/未知不命中。只做精确形态比对，不做包含猜测，避免同名噪声混入。
+     */
+    public static boolean singerMatches(String singer, String target) {
+        if (TextUtils.isEmpty(singer) || TextUtils.isEmpty(target)) return false;
+        String targetCanonical = canonicalSingerKey(target);
+        if (targetCanonical.isEmpty()) return false;
+        String targetNorm = relevanceNormalize(target);
+        for (String part : singer.split("(?i)[/、&，,;；|+]|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b")) {
+            if (targetCanonical.equals(canonicalSingerKey(part))) return true;
+            for (String form : singerForms(part)) {
+                if (form.equals(targetCanonical) || form.equals(targetNorm)) return true;
+            }
+        }
+        return targetCanonical.equals(canonicalSingerKey(singer));
+    }
+
+    /**
+     * 歌手全部规范化形态（相关性用）：原名 + 别名主名 + 全部别名，
+     * 搜「Jay Chou」能命中歌手「周杰伦」，搜「周杰伦」也能命中「Jay Chou」。
+     */
+    private static List<String> singerForms(String singer) {
+        List<String> forms = new ArrayList<>();
+        if (TextUtils.isEmpty(singer)) return forms;
+        String first = singer.split("[/、&，,;；|]")[0];
+        String norm = relevanceNormalize(stripFeat(first));
+        if (!norm.isEmpty()) forms.add(norm);
+        String full = relevanceNormalize(singer);
+        if (!full.isEmpty() && !forms.contains(full)) forms.add(full);
+        String canonical = canonicalSingerKey(singer);
+        if (!canonical.isEmpty() && !forms.contains(canonical)) forms.add(canonical);
+        List<String> aliases = SINGER_CANONICAL_TO_ALIASES.get(canonical);
+        if (aliases != null) {
+            for (String alias : aliases) {
+                String aliasNorm = relevanceNormalize(alias);
+                if (!aliasNorm.isEmpty() && !forms.contains(aliasNorm)) forms.add(aliasNorm);
+            }
+        }
+        return forms;
+    }
+
+    /**
+     * 补搜查询用歌手名：登记表主名是中文时用主名（Jay Chou → 周杰伦，国内源认中文）；
+     * 主名本身是英文艺名（如 Beyond）或未登记时用原第一位歌手，不拿成员名冒充乐队名。
+     */
+    private static String preferredSingerName(String singer) {
+        if (TextUtils.isEmpty(singer)) return "";
+        List<String> aliases = SINGER_CANONICAL_TO_ALIASES.get(canonicalSingerKey(singer));
+        if (aliases != null && !aliases.isEmpty()) {
+            String main = aliases.get(0);
+            for (int i = 0; i < main.length(); i++) {
+                char c = main.charAt(i);
+                if (c >= '一' && c <= '鿿') return main;
+            }
+        }
+        return singer.split("[/、&，,;；|]")[0].trim();
+    }
+
+    /**
+     * 相关性规范化：全角转半角、繁体转简体（常用字表），再走 {@link #normalize}
+     * （小写、去空格标点、去音质词）。只用于聚合搜索评分/匹配，不改全局口径。
+     */
+    static String relevanceNormalize(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        StringBuilder builder = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '！' && c <= '～') c = (char) (c - '！' + '!');
+            else if (c == '　') c = ' ';
+            Character simp = TRAD_TO_SIMP.get(c);
+            builder.append(simp == null ? c : simp.charValue());
+        }
+        return normalize(builder.toString());
+    }
+
+    /** 查询拆词：按空白/标点切分后逐词规范化去重（多词逐词命中加分用）。 */
+    private static List<String> queryTokens(String query) {
+        List<String> tokens = new ArrayList<>();
+        if (TextUtils.isEmpty(query)) return tokens;
+        for (String part : query.split("[\\s,，、/&+|·\\-–—_()（）\\[\\]【】]+")) {
+            String token = relevanceNormalize(part);
+            if (!token.isEmpty() && !tokens.contains(token)) tokens.add(token);
+        }
+        return tokens;
+    }
+
+    /**
+     * 相关性评分表（聚合搜索主排序，分数只表相关性，不含可播/源数/音质）：
+     * <pre>
+     * 歌名完全相等（原名或变体名 = 全查询）      1000
+     * 歌名前缀命中                              800
+     * 歌名包含全查询                            600
+     * 全查询包含歌名（多词连写如「晴天周杰伦」）  580
+     * 歌手完全相等（任一别名形态 = 全查询）      400
+     * 歌手包含全查询 / 全查询包含歌手            300
+     * 专辑完全相等 / 前缀 / 包含                 200 / 160 / 120
+     * 多词加分（&gt;1 词时）：某词 = 歌名 +150，某词 = 歌手 +80
+     * 逐词命中：歌名 +40/词、歌手 +25/词、专辑 +10/词，合计封顶 +90
+     * </pre>
+     * 档位 = 分数/100（整数除）：加分封顶 90 不跨档（专辑档最高 290 &lt; 歌手包含档 300，
+     * 歌名包含档最高 690 &lt; 前缀档 800）。例：搜「晴天」，可播的「晴天娃娃」
+     * （前缀档）排在仅试听「晴天」（完全相等档）之后；搜「周杰伦 晴天」，
+     * 周杰伦《晴天》= 查询含歌名580 + 查询含歌手300 + 词=歌名150 + 词=歌手80
+     * + 逐词65 = 1175，同名他人版 770，周杰伦其它歌 405。
+     * 排序比较（sortByRelevance）：档位降序 → 可播在前 →
+     * 分数降序 → 源数多在前 → 音质高在前 → 歌名/歌手字典序。
+     * 即试听只能被同档可播压住，绝不被低一档的可播顶掉。
+     */
+    private static int relevanceScore(UnifiedTrack track, String queryNorm, List<String> tokens) {
+        if (queryNorm.isEmpty()) return 0;
+        String nameNorm = relevanceNormalize(track.name);
+        String variantNorm = relevanceNormalize(variantName(track.name));
+        List<String> singers = singerForms(track.singer);
+        String albumNorm = relevanceNormalize(track.album);
+        int score = 0;
+        if (nameNorm.equals(queryNorm) || variantNorm.equals(queryNorm)) score += 1000;
+        else if (nameNorm.startsWith(queryNorm) || variantNorm.startsWith(queryNorm)) score += 800;
+        else if (nameNorm.contains(queryNorm) || variantNorm.contains(queryNorm)) score += 600;
+        else if (nameNorm.length() >= 2 && queryNorm.contains(nameNorm)) score += 580;
+        boolean singerExact = false;
+        boolean singerContains = false;
+        for (String form : singers) {
+            if (form.equals(queryNorm)) singerExact = true;
+            else if (form.contains(queryNorm)
+                    || (form.length() >= 2 && queryNorm.contains(form))) singerContains = true;
+        }
+        if (singerExact) score += 400;
+        else if (singerContains) score += 300;
+        if (albumNorm.equals(queryNorm) && !albumNorm.isEmpty()) score += 200;
+        else if (!albumNorm.isEmpty() && albumNorm.startsWith(queryNorm)) score += 160;
+        else if (!albumNorm.isEmpty() && albumNorm.contains(queryNorm)) score += 120;
+        if (tokens.size() > 1) {
+            for (String token : tokens) {
+                if (token.equals(nameNorm) || token.equals(variantNorm)) {
+                    score += 150;
+                    break;
+                }
+            }
+            for (String token : tokens) {
+                if (singers.contains(token)) {
+                    score += 80;
+                    break;
+                }
+            }
+        }
+        int tokenScore = 0;
+        for (String token : tokens) {
+            if (nameNorm.contains(token) || variantNorm.contains(token)) tokenScore += 40;
+            boolean singerHit = false;
+            for (String form : singers) {
+                if (form.contains(token) || token.contains(form)) {
+                    singerHit = true;
+                    break;
+                }
+            }
+            if (singerHit) tokenScore += 25;
+            if (!albumNorm.isEmpty() && albumNorm.contains(token)) tokenScore += 10;
+        }
+        return score + Math.min(tokenScore, 90);
+    }
+
+    /**
+     * 聚合搜索排序：相关性档位为主，可播只在同档内排前（见 relevanceScore 评分表）。
+     * 首卡即排序第一：同档存在可播时它必然压过试听作首卡；最高相关是试听且
+     * 次高可播低一档时不换首卡——名字最接近的最前是 Lin 的原话，
+     * 试听首卡靠「外部播放」打开官方页全曲播放。
+     * 分数/源数预计算一次，比较器只查缓存（本方法在 SearchState 锁内调用）。
+     */
+    static void sortByRelevance(List<UnifiedTrack> tracks, String query) {
+        String queryNorm = relevanceNormalize(query);
+        List<String> tokens = queryTokens(query);
+        Map<UnifiedTrack, Integer> scores = new HashMap<>();
+        Map<UnifiedTrack, Integer> sourceCounts = new HashMap<>();
+        for (UnifiedTrack track : tracks) {
+            scores.put(track, relevanceScore(track, queryNorm, tokens));
+            sourceCounts.put(track, track.playableSourceCount());
+        }
+        tracks.sort((a, b) -> {
+            int scoreA = scores.getOrDefault(a, 0);
+            int scoreB = scores.getOrDefault(b, 0);
+            int compare = Integer.compare(scoreB / 100, scoreA / 100);
+            if (compare != 0) return compare;
+            compare = Boolean.compare(b.isPlayable(), a.isPlayable());
+            if (compare != 0) return compare;
+            compare = Integer.compare(scoreB, scoreA);
+            if (compare != 0) return compare;
+            compare = Integer.compare(sourceCounts.getOrDefault(b, 0),
+                    sourceCounts.getOrDefault(a, 0));
+            if (compare != 0) return compare;
+            int qualityA = a.candidates.isEmpty() ? 0 : a.candidates.get(0).qualityRank;
+            int qualityB = b.candidates.isEmpty() ? 0 : b.candidates.get(0).qualityRank;
+            compare = Integer.compare(qualityB, qualityA);
+            if (compare != 0) return compare;
+            compare = String.valueOf(a.name).compareTo(String.valueOf(b.name));
+            if (compare != 0) return compare;
+            return String.valueOf(a.singer).compareTo(String.valueOf(b.singer));
+        });
     }
 
     private static final class TrackBuilder {
@@ -2024,7 +2777,8 @@ public final class MusicUnified {
                 singer = track.singer == null ? "" : track.singer;
             }
             if (name.isEmpty() || (track.name != null && track.name.length() < name.length()
-                    && normalize(track.name).equals(nameKey))) {
+                    && (normalize(track.name).equals(nameKey)
+                    || matchKey(track.name).equals(nameKey)))) {
                 name = track.name == null ? "" : track.name;
             }
             if (album.isEmpty() && !TextUtils.isEmpty(track.album)) album = track.album;
