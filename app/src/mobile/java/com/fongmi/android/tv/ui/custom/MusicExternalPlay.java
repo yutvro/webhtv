@@ -41,12 +41,13 @@ import okhttp3.ResponseBody;
  * 国内源匹配不上全曲时，只打开官方入口去播整首——点按出选择，YouTube 与
  * Spotify 免费版优先（Lin 无 Spotify Premium，不按 Premium 设计），
  * Apple Music 官方页保留为第三项；长按直达 YouTube 搜索。
- * Spotify：有 Apple trackId 时后台请求 song.link/i/&lt;trackId&gt; 页面，
- * 提取 open.spotify.com/track/&lt;id&gt; 单曲直达链接打开查看/播放
- * （优先 Spotify app，回退浏览器），弹窗内另有「复制 Spotify 链接」；
- * 解析失败/超时回退 song.link 精确歌曲页并提示，无 trackId 回退 Spotify 搜索。
+ * Spotify：有 Apple trackId 时后台解析出 open.spotify.com/track/&lt;id&gt;
+ * 单曲直达链接，用浏览器打开查看/播放（不走 Spotify app 的 spotify:
+ * URI，Lin 实测该方式打不开而浏览器单曲页正常），弹窗内另有
+ * 「复制 Spotify 链接」；解析失败/超时回退 Spotify 搜索页（浏览器）
+ * 并提示，无 trackId 同样回退搜索。解析来源是内部实现，用户界面不出现。
  * 只做打开查看/播放与复制链接，不在 app 内抽取流媒体/下载链，不做任何下载。
- * 限制如实标注：YouTube/Spotify/song.link 需 VPN，YouTube 结果可能是
+ * 限制如实标注：YouTube/Spotify 需 VPN，YouTube 结果可能是
  * MV/现场版需用户自己确认，Spotify 免费版可能有广告/随机播放；
  * Apple 需对应 app/网络。成人屏蔽开启时明确成人词条目不打开
  * （与搜索过滤同口径，防屏蔽后切回时旧卡残留入口）。
@@ -58,7 +59,7 @@ public final class MusicExternalPlay {
     private static final int TARGET_APPLE = 2;
     private static final int TARGET_SPOTIFY_COPY = 3;
 
-    /** song.link 整单超时（含连接/重定向/读体）：解析不出就回退精确歌曲页，不让用户干等。 */
+    /** 解析整单超时（含连接/重定向/读体）：解析不出就回退搜索页，不让用户干等。 */
     private static final long RESOLVE_TIMEOUT_MS = 10000;
     /** 响应体上限：只为找一条 track 链接，超限截断后按已读部分解析，防大页面吃内存。 */
     private static final int MAX_PAGE_BYTES = 4 * 1024 * 1024;
@@ -191,8 +192,7 @@ public final class MusicExternalPlay {
             resolveSpotify(activity, track, false);
             return;
         }
-        String keyword = ((TextUtils.isEmpty(track.name) ? "" : track.name)
-                + (TextUtils.isEmpty(track.singer) ? "" : " " + track.singer)).trim();
+        String keyword = searchKeyword(track);
         if (keyword.isEmpty()) {
             Notify.show("歌曲信息不完整，无法打开外部播放");
             return;
@@ -201,13 +201,28 @@ public final class MusicExternalPlay {
             openUrl(activity, "https://www.youtube.com/results?search_query="
                     + Uri.encode(keyword), true);
         } else {
-            openUrl(activity, "https://open.spotify.com/search/" + Uri.encode(keyword), false);
+            openSpotifySearch(activity, track);
         }
+    }
+
+    private static String searchKeyword(MusicUnified.UnifiedTrack track) {
+        return ((TextUtils.isEmpty(track.name) ? "" : track.name)
+                + (TextUtils.isEmpty(track.singer) ? "" : " " + track.singer)).trim();
+    }
+
+    /** Spotify 搜索页：浏览器打开（与单曲直达同一打开方式）。 */
+    private static void openSpotifySearch(Activity activity, MusicUnified.UnifiedTrack track) {
+        String keyword = searchKeyword(track);
+        if (keyword.isEmpty()) {
+            Notify.show("歌曲信息不完整，无法打开 Spotify 搜索");
+            return;
+        }
+        openUrl(activity, "https://open.spotify.com/search/" + Uri.encode(keyword), false);
     }
 
     /**
      * 解析 Spotify 单曲直达链接（打开或复制）：命中缓存直接交付；
-     * 未命中后台请求 song.link 页面提取，回调切主线程交付。
+     * 未命中后台请求解析页面提取，回调切主线程交付。
      * 迟到回调只认弱引用且页面已 finishing/destroyed 直接丢弃，
      * 不在已销毁页面上弹窗/打开；同一首歌解析中重复点击只提示不重发。
      */
@@ -250,7 +265,7 @@ public final class MusicExternalPlay {
                 if (current == null || current.isFinishing() || current.isDestroyed()) return;
                 if (blocked(track)) return;
                 if (result.isEmpty()) {
-                    onResolveFailed(current, appleId, copyOnly);
+                    onResolveFailed(current, track, copyOnly);
                 } else {
                     deliverSpotify(current, result, copyOnly);
                 }
@@ -258,17 +273,21 @@ public final class MusicExternalPlay {
         });
     }
 
-    /** 解析失败：打开走 song.link 精确歌曲页回退；复制则不复制任何链接，避免复制错。 */
-    private static void onResolveFailed(Activity activity, String appleId, boolean copyOnly) {
+    /**
+     * 解析失败：打开回退 Spotify 搜索页（浏览器），不打扰地让用户还能
+     * 自己点到这首歌；复制则不复制任何链接，避免复制错。
+     */
+    private static void onResolveFailed(Activity activity, MusicUnified.UnifiedTrack track,
+                                        boolean copyOnly) {
         if (copyOnly) {
             Notify.show("Spotify 链接解析失败，未复制链接，请检查 VPN 后重试");
             return;
         }
-        Notify.show("Spotify 单曲链接解析失败，已打开精确歌曲页，请检查 VPN");
-        openUrl(activity, "https://song.link/i/" + Uri.encode(appleId), false);
+        Notify.show("Spotify 单曲链接解析失败，已打开 Spotify 搜索页，请检查 VPN");
+        openSpotifySearch(activity, track);
     }
 
-    /** 交付直达链接：复制到剪贴板，或优先 Spotify app 打开、回退浏览器 https 链接。 */
+    /** 交付直达链接：复制到剪贴板，或用浏览器打开 https 单曲链接。 */
     private static void deliverSpotify(Activity activity, String spotifyId, boolean copyOnly) {
         String url = "https://open.spotify.com/track/" + spotifyId;
         if (copyOnly) {
@@ -282,13 +301,9 @@ public final class MusicExternalPlay {
             Notify.show("已复制 Spotify 链接");
             return;
         }
-        try {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("spotify:track:" + spotifyId)).setPackage("com.spotify.music"));
-        } catch (ActivityNotFoundException | SecurityException ignored) {
-            // 没装 Spotify app（或不接受该 intent）：浏览器打开同一条直达链接。
-            openUrl(activity, url, false);
-        }
+        // Lin 实测 spotify:track: app URI 打不开、浏览器单曲页正常：
+        // 直接 ACTION_VIEW https 链接交浏览器，不指定 Spotify 包名。
+        openUrl(activity, url, false);
     }
 
     /**
@@ -346,22 +361,27 @@ public final class MusicExternalPlay {
         return best;
     }
 
-    /** YouTube 优先 app 打开（指定包名），装不了/没装回退浏览器；其余直接系统 VIEW。 */
+    /**
+     * YouTube 优先 app 打开（指定包名），装不了/没装回退浏览器；其余
+     * https 链接交浏览器打开（CATEGORY_BROWSABLE，不指定包名）。
+     * 无浏览器/被系统拦截时提示，不崩。
+     */
     private static void openUrl(Activity activity, String url, boolean youtubeAppFirst) {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
         if (youtubeAppFirst) {
             try {
                 activity.startActivity(new Intent(intent)
                         .setPackage("com.google.android.youtube"));
                 return;
-            } catch (ActivityNotFoundException ignored) {
+            } catch (ActivityNotFoundException | SecurityException ignored) {
                 // 没装 YouTube app：回退浏览器打开同一搜索页。
             }
         }
         try {
             activity.startActivity(intent);
-        } catch (ActivityNotFoundException e) {
-            Notify.show("未找到可打开的应用");
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Notify.show("未找到可打开链接的浏览器");
         }
     }
 }
