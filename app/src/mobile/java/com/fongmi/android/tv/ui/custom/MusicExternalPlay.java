@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.text.TextUtils;
 
@@ -30,6 +31,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -74,13 +78,15 @@ public final class MusicExternalPlay {
      * 同一首歌在页面里重复出现也是同一 id）。
      */
     private static final Pattern[] SPOTIFY_PATTERNS = {
-            Pattern.compile("open\\.spotify\\.com(?:/|\\\\/|%2F|\\\\u002F)track"
-                    + "(?:/|\\\\/|%2F|\\\\u002F)([A-Za-z0-9]{22})(?![A-Za-z0-9_-])",
+            Pattern.compile("open\\.spotify\\.com/(?:intl-[A-Za-z-]+/)?(?:embed/)?track/"
+                    + "([A-Za-z0-9]{22})(?![A-Za-z0-9_-])", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("spotify:track:([A-Za-z0-9]{22})(?![A-Za-z0-9_-])",
                     Pattern.CASE_INSENSITIVE),
-            Pattern.compile("spotify(?::|%3A|\\\\u003A)track"
-                    + "(?::|%3A|\\\\u003A)([A-Za-z0-9]{22})(?![A-Za-z0-9_-])",
+            Pattern.compile("spotify\\|(?:song|track)\\|([A-Za-z0-9]{22})(?![A-Za-z0-9_-])",
                     Pattern.CASE_INSENSITIVE)
     };
+    /** MusicBrainz 限流约 1 请求/秒：全局节流时间戳，搜索与详情两次请求间隔。 */
+    private static long lastMusicBrainzAt;
 
     /**
      * 解析成功缓存：Apple trackId → Spotify track id，仅内存、进程内有效，
@@ -217,7 +223,7 @@ public final class MusicExternalPlay {
             Notify.show("歌曲信息不完整，无法打开 Spotify 搜索");
             return;
         }
-        openUrl(activity, "https://open.spotify.com/search/" + Uri.encode(keyword), false);
+        openUrl(activity, "https://open.spotify.com/search/" + Uri.encode(keyword), false, true);
     }
 
     /**
@@ -247,25 +253,26 @@ public final class MusicExternalPlay {
         Notify.show("正在解析 Spotify 单曲链接…");
         WeakReference<Activity> reference = new WeakReference<>(activity);
         EXECUTOR.execute(() -> {
-            String spotifyId = "";
+            ResolveResult resolved;
             try {
-                spotifyId = fetchSpotifyTrackId(appleId);
-            } catch (Throwable ignored) {
-                // 超时/断网/页面异常统一走失败回退，不把异常抛给用户看；
-                // 捕获 Throwable 保 RESOLVING 标记必被回调清掉，不卡住后续点击。
+                resolved = fetchSpotifyTrackId(track, appleId);
+            } catch (Throwable e) {
+                resolved = new ResolveResult("", "网络异常(" + e.getClass().getSimpleName() + ")");
             }
+            String spotifyId = resolved.id;
             if (!spotifyId.isEmpty()) {
                 if (SPOTIFY_CACHE.size() > 256) SPOTIFY_CACHE.clear();
                 SPOTIFY_CACHE.put(appleId, spotifyId);
             }
             String result = spotifyId;
+            String error = resolved.error;
             App.post(() -> {
                 RESOLVING.remove(appleId);
                 Activity current = reference.get();
                 if (current == null || current.isFinishing() || current.isDestroyed()) return;
                 if (blocked(track)) return;
                 if (result.isEmpty()) {
-                    onResolveFailed(current, track, copyOnly);
+                    onResolveFailed(current, track, copyOnly, error);
                 } else {
                     deliverSpotify(current, result, copyOnly);
                 }
@@ -278,12 +285,13 @@ public final class MusicExternalPlay {
      * 自己点到这首歌；复制则不复制任何链接，避免复制错。
      */
     private static void onResolveFailed(Activity activity, MusicUnified.UnifiedTrack track,
-                                        boolean copyOnly) {
+                                        boolean copyOnly, String error) {
+        String reason = error == null || error.isEmpty() ? "未找到对应单曲" : error;
         if (copyOnly) {
-            Notify.show("Spotify 链接解析失败，未复制链接，请检查 VPN 后重试");
+            Notify.show("Spotify 链接解析失败（" + reason + "），未复制链接");
             return;
         }
-        Notify.show("Spotify 单曲链接解析失败，已打开 Spotify 搜索页，请检查 VPN");
+        Notify.show("Spotify 单曲链接解析失败（" + reason + "），已打开 Spotify 搜索页");
         openSpotifySearch(activity, track);
     }
 
@@ -303,7 +311,7 @@ public final class MusicExternalPlay {
         }
         // Lin 实测 spotify:track: app URI 打不开、浏览器单曲页正常：
         // 直接 ACTION_VIEW https 链接交浏览器，不指定 Spotify 包名。
-        openUrl(activity, url, false);
+        openUrl(activity, url, false, true);
     }
 
     /**
@@ -311,48 +319,191 @@ public final class MusicExternalPlay {
      * 失败/超时/页面无链接返回空。appleId 已校验纯数字，域名固定 song.link。
      * song.link 可达性（需 VPN）与页面结构无法在此验证，靠真机确认。
      */
-    private static String fetchSpotifyTrackId(String appleId) throws Exception {
-        Request request = new Request.Builder()
-                .url("https://song.link/i/" + Uri.encode(appleId))
-                .header("User-Agent", UA)
-                .header("Accept", "text/html,application/xhtml+xml")
-                .build();
-        // 同 AppleMusicApi 先例：callTimeout 封整单（含连接/重定向/读体）。
-        OkHttpClient client = OkHttp.client().newBuilder()
+    private static final class ResolveResult {
+        final String id;
+        final String error;
+        ResolveResult(String id, String error) { this.id = id; this.error = error; }
+    }
+
+    /**
+     * 解析顺序：先 MusicBrainz（按歌名+歌手搜 recording，核对标题/歌手后
+     * 取其 URL 关系里的 Spotify 单曲链接；2026-12-28 实测 song.link
+     * 落地页 SSR 里 Spotify 项只有占位、无 url，正则提取恒空），
+     * 再 song.link 页面正则兜底（结构恢复时自动兼容）。
+     */
+    private static ResolveResult fetchSpotifyTrackId(MusicUnified.UnifiedTrack track,
+                                                     String appleId) {
+        ResolveResult result = fetchFromMusicBrainz(track);
+        if (!result.id.isEmpty()) return result;
+        ResolveResult page = fetchFromSongLink(appleId);
+        if (!page.id.isEmpty()) return page;
+        // 两条都失败时报 MusicBrainz 的原因（更可区分），页面原因附后。
+        return new ResolveResult("", result.error + "；备用页" + page.error);
+    }
+
+    private static OkHttpClient resolveClient() {
+        return OkHttp.client().newBuilder()
                 .callTimeout(RESOLVE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build();
-        try (Response response = client.newCall(request).execute()) {
-            if (!response.isSuccessful()) return "";
-            // 重定向后的最终地址也参与匹配（万一直接跳到 Spotify 链接）。
-            StringBuilder text = new StringBuilder(response.request().url().toString());
-            ResponseBody body = response.body();
-            if (body != null) {
-                try (InputStream input = body.byteStream()) {
-                    ByteArrayOutputStream output = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[8192];
-                    int read;
-                    while ((read = input.read(buffer)) != -1) {
-                        int room = MAX_PAGE_BYTES - output.size();
-                        if (room <= 0) break;
-                        output.write(buffer, 0, Math.min(read, room));
-                        if (read > room) break;
-                    }
-                    text.append('\n').append(new String(output.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    private static synchronized void throttleMusicBrainz() throws InterruptedException {
+        long wait = lastMusicBrainzAt + 1100 - System.currentTimeMillis();
+        if (wait > 0) Thread.sleep(wait);
+        lastMusicBrainzAt = System.currentTimeMillis();
+    }
+
+    private static ResolveResult fetchFromMusicBrainz(MusicUnified.UnifiedTrack track) {
+        String title = cleanForSearch(track.name);
+        String singer = cleanForSearch(firstSinger(track.singer));
+        if (title.isEmpty()) return new ResolveResult("", "歌名为空无法匹配");
+        String query = "recording:\"" + title.replace("\"", "") + "\""
+                + (singer.isEmpty() ? "" : " AND artist:\"" + singer.replace("\"", "") + "\"");
+        try {
+            throttleMusicBrainz();
+            JSONObject search = getJson("https://musicbrainz.org/ws/2/recording/?query="
+                    + Uri.encode(query) + "&fmt=json&limit=10");
+            if (search == null) return new ResolveResult("", "曲库请求失败");
+            JSONArray recordings = search.optJSONArray("recordings");
+            if (recordings == null || recordings.length() == 0)
+                return new ResolveResult("", "曲库无此歌");
+            // 候选按时长接近度排序（时长只作排序不作硬拒：同录音不同
+            // 版本时长可差很多），逐个查链接，最多 3 个防限流拖太久。
+            List<String[]> candidates = new ArrayList<>();
+            for (int i = 0; i < recordings.length(); i++) {
+                JSONObject item = recordings.optJSONObject(i);
+                if (item == null || item.optInt("score", 0) < 70) continue;
+                if (!titleMatches(title, item.optString("title"))) continue;
+                if (!singer.isEmpty() && !artistMatches(singer, item)) continue;
+                long length = item.optLong("length", 0);
+                long diff = track.durationMs > 0 && length > 0
+                        ? Math.abs(length - track.durationMs) : Long.MAX_VALUE / 2;
+                candidates.add(new String[]{item.optString("id"), String.valueOf(diff)});
+            }
+            if (candidates.isEmpty()) return new ResolveResult("", "曲库无可信匹配");
+            candidates.sort((a, b) -> Long.compare(Long.parseLong(a[1]), Long.parseLong(b[1])));
+            for (int c = 0; c < Math.min(3, candidates.size()); c++) {
+                throttleMusicBrainz();
+                JSONObject detail = getJson("https://musicbrainz.org/ws/2/recording/"
+                        + Uri.encode(candidates.get(c)[0]) + "?inc=url-rels&fmt=json");
+                if (detail == null) continue;
+                JSONArray relations = detail.optJSONArray("relations");
+                if (relations == null) continue;
+                for (int i = 0; i < relations.length(); i++) {
+                    JSONObject rel = relations.optJSONObject(i);
+                    JSONObject url = rel == null ? null : rel.optJSONObject("url");
+                    String resource = url == null ? "" : url.optString("resource");
+                    String id = extractSpotifyTrackId(resource);
+                    if (!id.isEmpty()) return new ResolveResult(id, "");
                 }
             }
-            return extractSpotifyTrackId(text.toString());
+            return new ResolveResult("", "曲库条目无 Spotify 链接");
+        } catch (Exception e) {
+            return new ResolveResult("", "曲库网络异常(" + e.getClass().getSimpleName() + ")");
         }
     }
 
-    /** 多模式提取，多条取文档中最靠前的一条；无匹配返回空。 */
+    private static JSONObject getJson(String url) throws Exception {
+        Request request = new Request.Builder().url(url)
+                .header("User-Agent", "Yingshi/1.0 (personal music search)")
+                .header("Accept", "application/json")
+                .build();
+        try (Response response = resolveClient().newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) return null;
+            return new JSONObject(response.body().string());
+        }
+    }
+
+    private static String firstSinger(String singer) {
+        if (singer == null) return "";
+        String[] parts = singer.split("[/、,&]| feat\\.? | featuring ", 2);
+        return parts.length == 0 ? "" : parts[0].trim();
+    }
+
+    private static String cleanForSearch(String text) {
+        if (text == null) return "";
+        return text.replaceAll("\\([^)]*\\)|\\[[^]]*\\]", " ")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    private static String normalize(String text) {
+        return cleanForSearch(text).toLowerCase()
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    private static boolean titleMatches(String query, String candidate) {
+        String a = normalize(query);
+        String b = normalize(candidate);
+        return !a.isEmpty() && !b.isEmpty() && (a.equals(b) || a.contains(b) || b.contains(a));
+    }
+
+    private static boolean artistMatches(String singer, JSONObject item) {
+        JSONArray credits = item.optJSONArray("artist-credit");
+        if (credits == null) return false;
+        String want = normalize(singer);
+        for (int i = 0; i < credits.length(); i++) {
+            JSONObject credit = credits.optJSONObject(i);
+            if (credit == null) continue;
+            JSONObject artist = credit.optJSONObject("artist");
+            String name = artist == null ? credit.optString("name") : artist.optString("name");
+            String got = normalize(name);
+            if (!got.isEmpty() && (got.equals(want) || got.contains(want) || want.contains(got)))
+                return true;
+        }
+        return false;
+    }
+
+    private static ResolveResult fetchFromSongLink(String appleId) {
+        try {
+            Request request = new Request.Builder()
+                    .url("https://song.link/i/" + Uri.encode(appleId))
+                    .header("User-Agent", UA)
+                    .header("Accept", "text/html,application/xhtml+xml")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build();
+            try (Response response = resolveClient().newCall(request).execute()) {
+                if (!response.isSuccessful())
+                    return new ResolveResult("", "HTTP " + response.code());
+                String id = extractSpotifyTrackId(response.request().url().toString());
+                if (!id.isEmpty()) return new ResolveResult(id, "");
+                ResponseBody body = response.body();
+                if (body == null) return new ResolveResult("", "页面为空");
+                StringBuilder text = new StringBuilder();
+                try (InputStream input = body.byteStream()) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    int total = 0;
+                    while ((read = input.read(buffer)) != -1) {
+                        total += read;
+                        if (total > MAX_PAGE_BYTES) break;
+                        text.append(new String(buffer, 0, read, StandardCharsets.UTF_8));
+                        // 流式早停：命中即返回，不等读完整页拖过超时。
+                        id = extractSpotifyTrackId(text.toString());
+                        if (!id.isEmpty()) return new ResolveResult(id, "");
+                    }
+                }
+                return new ResolveResult("", "页面无 Spotify 链接");
+            }
+        } catch (Exception e) {
+            return new ResolveResult("", "网络异常(" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    /** 归一化转义后多模式提取，多条取文档中最靠前的一条；无匹配返回空。 */
     private static String extractSpotifyTrackId(String text) {
         if (text == null || text.isEmpty()) return "";
+        String normalized = text.replace("\\/", "/")
+                .replaceAll("(?i)\\\\u002f", "/")
+                .replaceAll("(?i)%2f", "/")
+                .replaceAll("(?i)\\\\u003a", ":")
+                .replaceAll("(?i)%3a", ":")
+                .replace("&amp;", "&");
         String best = "";
         int bestIndex = Integer.MAX_VALUE;
         for (Pattern pattern : SPOTIFY_PATTERNS) {
-            Matcher matcher = pattern.matcher(text);
+            Matcher matcher = pattern.matcher(normalized);
             if (matcher.find() && matcher.start() < bestIndex) {
                 bestIndex = matcher.start();
                 best = matcher.group(1);
@@ -367,6 +518,11 @@ public final class MusicExternalPlay {
      * 无浏览器/被系统拦截时提示，不崩。
      */
     private static void openUrl(Activity activity, String url, boolean youtubeAppFirst) {
+        openUrl(activity, url, youtubeAppFirst, false);
+    }
+
+    private static void openUrl(Activity activity, String url, boolean youtubeAppFirst,
+                                boolean forceBrowser) {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addCategory(Intent.CATEGORY_BROWSABLE);
         if (youtubeAppFirst) {
@@ -378,10 +534,41 @@ public final class MusicExternalPlay {
                 // 没装 YouTube app：回退浏览器打开同一搜索页。
             }
         }
+        if (forceBrowser) {
+            // open.spotify.com 的 App Links 会被 Spotify app 拦截（搜索词
+            // 被丢弃落到 /search/recent）：显式指定非 Spotify 的浏览器包名。
+            String browser = pickBrowserPackage(activity, intent);
+            if (browser != null) intent.setPackage(browser);
+        }
         try {
             activity.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException e) {
             Notify.show("未找到可打开链接的浏览器");
+        }
+    }
+
+    /** 找一个能打开 https 链接的浏览器包名（排除 Spotify 与本应用）。 */
+    private static String pickBrowserPackage(Activity activity, Intent intent) {
+        try {
+            List<ResolveInfo> handlers = activity.getPackageManager()
+                    .queryIntentActivities(intent, 0);
+            String fallback = null;
+            for (ResolveInfo handler : handlers) {
+                if (handler.activityInfo == null) continue;
+                String pkg = handler.activityInfo.packageName;
+                if (pkg == null || "com.spotify.music".equals(pkg)
+                        || pkg.equals(activity.getPackageName())) continue;
+                if (fallback == null) fallback = pkg;
+                // 常见浏览器优先，避免落到其它能处理链接的应用。
+                String lower = pkg.toLowerCase();
+                if (lower.contains("browser") || lower.contains("chrome")
+                        || lower.contains("firefox") || lower.contains("edge")
+                        || lower.contains("opera") || lower.contains("via")
+                        || lower.contains("soul") || lower.contains("夸克")) return pkg;
+            }
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }
