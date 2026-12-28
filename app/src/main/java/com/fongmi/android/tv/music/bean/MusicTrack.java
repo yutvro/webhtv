@@ -37,6 +37,12 @@ public class MusicTrack implements Serializable {
     public String sourceLabel = "";
     /** 已知音质提示（如无损FLAC/高品质320K），未知为空，播放页/搜索徽标用；不保证解析后一致。 */
     public String qualityLabel = "";
+    /** Apple 30 秒试听地址（source="apple" 时有效）；只是试听，绝不冒充全曲下载。 */
+    public String previewUrl = "";
+    /** Apple 商店页地址（trackViewUrl），仅试听卡的分享按钮用。 */
+    public String appleTrackUrl = "";
+    /** Apple explicit 标记（trackExplicitness/collectionExplicitness="explicit"）；成人屏蔽开启时聚合搜索丢弃。 */
+    public boolean explicit;
     /**
      * 统一搜索合并出的多源候选（同一首歌在各 T4 站/洛雪平台的 MusicTrack，含自身）。
      * 播放解析按音质排序逐个容灾（MusicUnified.resolveSync）；候选自身的此字段为空防嵌套膨胀。
@@ -74,6 +80,9 @@ public class MusicTrack implements Serializable {
         track.localPath = localPath;
         track.sourceLabel = sourceLabel;
         track.qualityLabel = qualityLabel;
+        track.previewUrl = previewUrl;
+        track.appleTrackUrl = appleTrackUrl;
+        track.explicit = explicit;
         track.unifiedCandidates = new ArrayList<>(candidates());
         return track;
     }
@@ -86,6 +95,12 @@ public class MusicTrack implements Serializable {
 
     public boolean isLocal() {
         return localPath != null && !localPath.isEmpty();
+    }
+
+    /** Apple 仅试听：无国内源候选、只有 30 秒 preview；下载必须置灰，不下试听冒充全曲。 */
+    public boolean isPreviewOnly() {
+        return "apple".equals(source) && previewUrl != null && !previewUrl.isEmpty()
+                && candidates().isEmpty() && !isLocal();
     }
 
     public boolean isT4() {

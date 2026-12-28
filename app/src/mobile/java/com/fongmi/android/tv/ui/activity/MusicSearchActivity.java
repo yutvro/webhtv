@@ -31,10 +31,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 统一搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台，同名同歌手合并去重，
- * 结果陆续到达陆续上屏，每行带各源音质徽标；点歌直接播（队列带多源候选自动容灾）
- * 并进播放页。底部洛雪卡可导入/管理音源，导入后自动重搜并入。
- * 数据走 MusicUnified.search（主线程回调、Token 切页/新搜取消、成人过滤不绕过）。
+ * 聚合搜索页（手机）：并行搜全部真音乐站 + 洛雪五平台 + Apple iTunes 三区，
+ * 同名同歌手同时长合并去重（一首歌一张卡），结果陆续到达陆续上屏；
+ * 第一条大封面横卡（C 版），其余紧凑列表，徽标标「可直接播放 · N源」/
+ * 「仅试听30秒」与各源/Apple 区标签。点歌直接播（队列带多源候选自动容灾，
+ * 仅试听播 30 秒 preview 并可分享 Apple 商店页）并进播放页。
+ * 底部洛雪卡可导入/管理音源，导入后自动重搜并入。
+ * 数据走 MusicUnified.search(includeApple)（主线程回调、Token 切页/新搜取消、
+ * 迟到结果丢弃不自动打开播放、成人过滤不绕过、Apple 失败静默降级）。
  */
 public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSheet.Host {
 
@@ -60,7 +64,18 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
 
     @Override
     protected void initView(Bundle savedInstanceState) {
-        adapter = new MusicUnifiedTrackAdapter(this::playAndOpen);
+        adapter = new MusicUnifiedTrackAdapter(new MusicUnifiedTrackAdapter.Listener() {
+            @Override
+            public void onTrackClick(List<MusicTrack> queue, int position) {
+                playAndOpen(queue, position);
+            }
+
+            @Override
+            public void onShareClick(MusicUnified.UnifiedTrack track) {
+                shareAppleTrack(track);
+            }
+        });
+        adapter.setHeroFirst(true);
         binding.recycler.setLayoutManager(new LinearLayoutManager(this));
         binding.recycler.setAdapter(adapter);
         miniBar = new MusicMiniBar(binding.mini);
@@ -172,14 +187,20 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
         setStatus(""); // 加载中不显示「正在加载…」文字，靠 summary 报已搜源数
         setSummary("正在搜全部源…");
         searchToken = MusicUnified.search(keyword, new MusicUnified.SearchCallback() {
+            // 聚合搜索：含 Apple 三区（手机先行，TV 不走此入口）。
             @Override
             public void onUpdate(MusicUnified.SearchResult snapshot) {
                 if (binding == null || !keyword.equals(lastKeyword)) return;
                 // 陆续到达陆续上屏：每份快照都是已合并去重的全量结果。
                 adapter.setItems(snapshot.tracks);
+                int previewOnly = 0;
+                for (MusicUnified.UnifiedTrack track : snapshot.tracks) {
+                    if (track.isPreviewOnly()) previewOnly++;
+                }
                 StringBuilder summary = new StringBuilder()
                         .append("已搜 ").append(snapshot.doneSources).append('/').append(snapshot.totalSources)
-                        .append(" 源 · 合并去重 · ").append(snapshot.tracks.size()).append(" 首");
+                        .append(" 源（含Apple三区）· 合并去重 · ").append(snapshot.tracks.size()).append(" 首");
+                if (previewOnly > 0) summary.append(" · 仅试听 ").append(previewOnly).append(" 首");
                 if (!snapshot.failedSources.isEmpty()) {
                     summary.append(" · ").append(snapshot.failedSources.size()).append(" 源失败");
                 }
@@ -200,10 +221,27 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
                 setSummary("");
                 setStatus("搜索失败：" + message);
             }
-        });
+        }, true);
     }
 
-    /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质。 */
+    /** 仅试听卡分享：系统分享面板分享 Apple 商店页（trackViewUrl），不分享试听直链。 */
+    private void shareAppleTrack(MusicUnified.UnifiedTrack track) {
+        if (track == null || TextUtils.isEmpty(track.appleTrackUrl)) return;
+        StringBuilder text = new StringBuilder();
+        if (!TextUtils.isEmpty(track.name)) text.append(track.name);
+        if (!TextUtils.isEmpty(track.singer)) {
+            if (text.length() > 0) text.append(" - ");
+            text.append(track.singer);
+        }
+        if (text.length() > 0) text.append('\n');
+        text.append(track.appleTrackUrl);
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT, text.toString());
+        startActivity(Intent.createChooser(intent, "分享歌曲"));
+    }
+
+    /** 点歌直接播并进播放页；队列每首带全部候选，解析失败自动换源/换音质，仅试听播 preview。 */
     private void playAndOpen(List<MusicTrack> queue, int position) {
         if (queue == null || queue.isEmpty() || position < 0 || position >= queue.size()) return;
         MusicPlayer.play(queue, position);

@@ -682,7 +682,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     /** 跳过片头片尾：新歌自动跳片头，进片尾区间自动下一首（播放页存活期间生效）。 */
     private void handleSkipIntroOutro(long position, long duration) {
         MusicTrack track = MusicPlayer.current();
-        if (track == null || !MusicPlayer.isPlaying() || duration <= 0) return;
+        // Apple 仅试听豁免：30 秒 preview 跳片头会跳过头、跳片尾会误切歌，整首原样播。
+        if (track == null || track.isPreviewOnly()
+                || !MusicPlayer.isPlaying() || duration <= 0) return;
         int intro = MusicSheets.skipIntroSec();
         if (intro > 0 && !track.id.equals(skipHandledTrackId)
                 && position > 0 && position < intro * 1000L && duration > intro * 1000L + 5000) {
@@ -792,6 +794,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void refreshQuality() {
         MusicTrack current = MusicPlayer.current();
+        if (current != null && current.isPreviewOnly()) {
+            binding.quality.setText("仅试听30秒");
+            return;
+        }
         if (current != null && current.isT4()) {
             String label = "音质";
             // 优先 playerContent 返回的真音质名，其次才是详情线路名。
@@ -950,6 +956,10 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void showQualityDialog() {
         MusicTrack track = MusicPlayer.current();
+        if (track != null && track.isPreviewOnly()) {
+            Notify.show("仅试听30秒，无音质可切换");
+            return;
+        }
         if (track != null && track.isT4()) {
             showT4QualityDialog(track);
             return;
@@ -994,7 +1004,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             return;
         }
         String key = downloadTrackKey(track);
-        boolean local = !value(track.localPath).isEmpty();
+        // Apple 仅试听：下载置灰，绝不下载 30 秒 preview 冒充全曲。
+        boolean local = !value(track.localPath).isEmpty() || track.isPreviewOnly();
         if (!key.equals(downloadStateKey)) {
             downloadStateKey = key;
             currentDownloaded = local;
@@ -1063,6 +1074,11 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private void downloadCurrent() {
         MusicTrack track = MusicPlayer.current();
         if (track == null || downloading) return;
+        // Apple 仅试听不下载（按钮已置灰，这里再兜底防误触/状态竞态）。
+        if (track.isPreviewOnly()) {
+            Notify.show("仅试听30秒，暂无可下载的全曲来源");
+            return;
+        }
         if (!value(track.localPath).isEmpty()
                 || (currentDownloaded && downloadTrackKey(track).equals(downloadStateKey))) {
             refreshDownloadButton(track);
@@ -1228,6 +1244,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         binding.lyricLine.setText("");
         lyricAdapter.setItems(null);
         applyLyricsVisibility();
+        // Apple 仅试听不查歌词：id 是 apple:区:trackId，拿去查网易云等平台
+        // 只会错配/白等；试听页歌词区保持空（lyricTrackId 已更新，迟到回调自弃）。
+        if (track.isPreviewOnly()) return;
         // T4/本地歌曲站源无歌词字段，按歌名+歌手去公开接口匹配并缓存。
         Task.execute(() -> {
             try {
