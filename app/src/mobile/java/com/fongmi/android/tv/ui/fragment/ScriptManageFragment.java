@@ -2,6 +2,9 @@ package com.fongmi.android.tv.ui.fragment;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -133,7 +136,9 @@ public class ScriptManageFragment extends Fragment {
     private MaterialTextView countView;
     private MaterialTextView batchCountView;
     private boolean dismissed;
+    private boolean importing;
     private final Set<String> registeredTasks = new HashSet<>();
+    private final Set<String> warnedTasks = new HashSet<>();
 
     private boolean attached() {
         return !dismissed && isAdded() && getContext() != null;
@@ -150,13 +155,32 @@ public class ScriptManageFragment extends Fragment {
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) return;
         List<String> paths = FileChooser.getPathsFromIntent(result.getData());
         if (paths.isEmpty()) return;
-        try {
-            int count = PySourceSetting.importAny(Path.local(paths.get(0)));
-            Notify.show(getString(R.string.script_import_done, count));
-            onChanged();
-        } catch (Throwable e) {
-            Notify.show(message(e));
+        // 整包 zip 解压/登记放后台线程，不卡 UI；导入中重复选文件直接提示，
+        // 不并发导入同一包。页面销毁后迟到回调只丢弃提示/刷新，导入本身照常完成登记。
+        if (importing) {
+            Notify.show(R.string.script_import_doing);
+            return;
         }
+        importing = true;
+        Notify.show(R.string.script_import_doing);
+        File source = Path.local(paths.get(0));
+        Task.execute(() -> {
+            try {
+                int count = PySourceSetting.importAny(source);
+                App.post(() -> {
+                    importing = false;
+                    if (!attached()) return;
+                    Notify.show(getString(R.string.script_import_done, count));
+                    onChanged();
+                });
+            } catch (Throwable e) {
+                App.post(() -> {
+                    importing = false;
+                    if (!attached()) return;
+                    Notify.show(message(e));
+                });
+            }
+        });
     });
 
     private final ActivityResultLauncher<Intent> folderLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -178,16 +202,36 @@ public class ScriptManageFragment extends Fragment {
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         dismissed = false;
         Localizer.setListener(task -> App.post(() -> {
-            if (!attached()) return;
+            // 页面已销毁也照常登记/重载当前包，只丢弃弹窗与列表刷新
             if (task.state == Localizer.State.DONE && !TextUtils.isEmpty(task.configFile)
                     && registeredTasks.add(task.id)) {
                 try {
-                    PySourceSetting.registerLocalized(task.name, task.configFile, task.url, task.proxy);
-                    Notify.show(getString(R.string.script_localize_done, Math.max(1, task.doneFiles)));
+                    PySourceSetting.Item item = PySourceSetting.registerLocalized(
+                            task.name, task.configFile, task.url, task.proxy);
                     VodConfig.get().refreshScriptSites();
+                    // 完成弹窗：设为当前 / 稍后；已是当前（更新当前包）则重新
+                    // 加载当前接口让新包立即生效，不重复弹窗
+                    if (PySourceSetting.isLocalizedCurrent(item.getId())) {
+                        if (attached()) Notify.show(getString(R.string.script_localize_done, Math.max(1, task.doneFiles)));
+                        reloadLocalizedCurrent(item);
+                    } else if (attached()) {
+                        String msg = task.missing > 0
+                                ? getString(R.string.script_localize_done_missing_msg, item.getDisplayName(), task.missing)
+                                : getString(R.string.script_localize_done_msg, item.getDisplayName());
+                        textDialog(getString(R.string.script_localize_done_title), msg,
+                                getString(R.string.script_localize_set_current),
+                                () -> setLocalizedCurrent(item),
+                                getString(R.string.script_localize_later), null);
+                    }
                 } catch (Throwable e) {
                     Notify.show(message(e));
                 }
+            }
+            // 防降级拒绝等失败用弹窗明示警告，短提示容易被截断看不清
+            if (attached() && task.state == Localizer.State.FAILED && warnedTasks.add(task.id)
+                    && !TextUtils.isEmpty(task.message)) {
+                textDialog(getString(R.string.script_localize_warning_title), task.message,
+                        getString(R.string.dialog_positive), null, null, null);
             }
             if (tab == TAB_LOCALIZE) refreshList();
         }));
@@ -1728,25 +1772,51 @@ public class ScriptManageFragment extends Fragment {
             any = true;
         }
         if (!any) listPanel.addView(textView(getString(R.string.script_localize_empty), 13, wallMuted()), topMargin(12));
-        // 已本地化包：增量更新 / 体检补全
+        // 已本地化包：完整性状态（manifest/config 现算）+ 设为当前/更新/体检/
+        // 报告/导出/复制路径/回滚/删除；成人红标保留，不绕过屏蔽
         List<PySourceSetting.Item> packages = PySourceSetting.localizedItems();
         if (!packages.isEmpty()) {
             listPanel.addView(sectionTitle(getString(R.string.script_localize_local_packages)), topMargin(12));
             for (PySourceSetting.Item item : packages) {
-                LinearLayout row = cardRow();
-                LinearLayout texts = new LinearLayout(requireContext());
-                texts.setOrientation(LinearLayout.VERTICAL);
-                MaterialTextView name = textView(item.getDisplayName(), 14, ink());
+                File packageDir = PySourceSetting.localizedPackageDir(item.getId());
+                Localizer.Report report = packageDir == null ? null : Localizer.report(packageDir);
+                boolean current = PySourceSetting.isLocalizedCurrent(item.getId());
+                LinearLayout row = new LinearLayout(requireContext());
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(ResUtil.dp2px(10), ResUtil.dp2px(8), ResUtil.dp2px(10), ResUtil.dp2px(8));
+                GradientDrawable rowBg = new GradientDrawable();
+                rowBg.setColor(card());
+                rowBg.setCornerRadius(ResUtil.dp2px(12));
+                rowBg.setStroke(ResUtil.dp2px(1), stroke());
+                row.setBackground(rowBg);
+                MaterialTextView name = textView(item.getDisplayName()
+                        + (current ? " · " + getString(R.string.script_localize_is_current) : ""), 14, ink());
                 name.setTypeface(Typeface.DEFAULT_BOLD);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
-                texts.addView(name, matchWrap());
+                row.addView(name, matchWrap());
+                if (report != null) {
+                    MaterialTextView status = textView(report.summary, 12,
+                            report.complete ? GREEN : ADULT_RED);
+                    status.setSingleLine(true);
+                    status.setEllipsize(TextUtils.TruncateAt.END);
+                    row.addView(status, matchWrap());
+                }
                 MaterialTextView path = textView(item.getLocalPath(), 11, muted());
                 path.setSingleLine(true);
                 path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                texts.addView(path, matchWrap());
-                if (AdultFilter.isEnabled() && AdultFilter.matches(item.getDisplayName(), item.getName(), item.getOrigin())) addAdultBadge(texts);
-                row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                row.addView(path, matchWrap());
+                if (AdultFilter.isEnabled() && AdultFilter.matches(item.getDisplayName(), item.getName(), item.getOrigin())) {
+                    addAdultBadge(row);
+                }
+                LinearLayout actions = new LinearLayout(requireContext());
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                MaterialButton enable = chip(current
+                        ? getString(R.string.script_localize_is_current)
+                        : getString(R.string.script_localize_set_current), current);
+                enable.setEnabled(!current);
+                enable.setOnClickListener(v -> setLocalizedCurrent(item));
+                actions.addView(enable, wrapWrap());
                 MaterialButton update = chip(getString(R.string.script_localize_update), false);
                 update.setOnClickListener(v -> {
                     if (!TextUtils.isEmpty(item.getOrigin())) {
@@ -1755,14 +1825,32 @@ public class ScriptManageFragment extends Fragment {
                         refreshList();
                     }
                 });
-                LinearLayout.LayoutParams updateParams = wrapWrap();
-                updateParams.leftMargin = ResUtil.dp2px(6);
-                row.addView(update, updateParams);
+                actions.addView(update, chipParams());
                 MaterialButton check = chip(getString(R.string.script_localize_check), false);
                 check.setOnClickListener(v -> checkLocalized(item.getId()));
-                LinearLayout.LayoutParams checkParams = wrapWrap();
-                checkParams.leftMargin = ResUtil.dp2px(6);
-                row.addView(check, checkParams);
+                actions.addView(check, chipParams());
+                MaterialButton reportButton = chip(getString(R.string.script_localize_report), false);
+                reportButton.setOnClickListener(v -> showLocalizeReport(item));
+                actions.addView(reportButton, chipParams());
+                MaterialButton export = chip(getString(R.string.script_localize_export), false);
+                export.setOnClickListener(v -> exportLocalized(item));
+                actions.addView(export, chipParams());
+                MaterialButton copy = chip(getString(R.string.script_localize_copy_path), false);
+                copy.setOnClickListener(v -> copyPackagePath(item));
+                actions.addView(copy, chipParams());
+                if (packageDir != null && Localizer.hasBackup(packageDir)) {
+                    MaterialButton rollback = chip(getString(R.string.script_localize_rollback), false);
+                    rollback.setOnClickListener(v -> confirmRollback(item));
+                    actions.addView(rollback, chipParams());
+                }
+                MaterialButton delete = chip(getString(R.string.script_localize_delete), false);
+                delete.setOnClickListener(v -> confirmDeleteLocalized(item));
+                actions.addView(delete, chipParams());
+                LinearLayout.LayoutParams actionsParams = matchWrap();
+                actionsParams.topMargin = ResUtil.dp2px(6);
+                row.addView(scrollRow(actions), actionsParams);
+                // 点行打开完整性报告（按钮各自消费点击）
+                row.setOnClickListener(v -> showLocalizeReport(item));
                 listPanel.addView(row, topMargin(6));
             }
         }
@@ -1831,15 +1919,32 @@ public class ScriptManageFragment extends Fragment {
     }
 
     private void checkLocalized(String id) {
+        boolean wasCurrent = PySourceSetting.isLocalizedCurrent(id);
         setLocalizeStatus(getString(R.string.script_localize_doing));
         Task.execute(() -> {
             try {
-                int fixed = PySourceSetting.checkLocalized(id);
+                Localizer.RepairResult result = PySourceSetting.checkLocalized(id);
                 App.post(() -> {
+                    // 体检补全改了当前包文件：页面已销毁也重新加载，UI 才丢弃
+                    if (wasCurrent && result.repaired > 0) {
+                        PySourceSetting.Item current = PySourceSetting.findItem(id);
+                        if (current != null) reloadLocalizedCurrent(current);
+                    }
                     if (!attached()) return;
                     setLocalizeStatus("");
-                    Notify.show(getString(R.string.script_localize_check_done, fixed));
                     refreshList();
+                    if (result.remaining > 0) {
+                        Notify.show(getString(R.string.script_localize_check_done_remaining,
+                                result.repaired, result.remaining));
+                        PySourceSetting.Item item = PySourceSetting.findItem(id);
+                        textDialog(getString(R.string.script_localize_check_remaining_title),
+                                String.join("\n", result.remainingLines),
+                                getString(R.string.script_localize_view_report),
+                                item == null ? null : () -> showLocalizeReport(item),
+                                getString(R.string.dialog_negative), null);
+                    } else {
+                        Notify.show(getString(R.string.script_localize_check_done, result.repaired));
+                    }
                 });
             } catch (Throwable e) {
                 App.post(() -> {
@@ -1849,6 +1954,195 @@ public class ScriptManageFragment extends Fragment {
                 });
             }
         });
+    }
+
+    /** 当前包内容已更新/回滚/补全：重新加载当前接口，旧站点/jar 不残留。 */
+    private void reloadLocalizedCurrent(PySourceSetting.Item item) {
+        Notify.show(R.string.script_localize_reloaded_current);
+        setLocalizedCurrent(item);
+    }
+
+    /** 已本地化包设为当前：走接口管理的加载路径，站点管理随之显示本地包站点。 */
+    private void setLocalizedCurrent(PySourceSetting.Item item) {
+        for (PySourceSetting.InterfaceEntry entry : PySourceSetting.listInterfaces()) {
+            if (item.getId().equals(entry.getItemId())) {
+                loadInterface(entry, true);
+                return;
+            }
+        }
+        if (attached()) Notify.show(message(new IllegalStateException()));
+    }
+
+    /** 完整性报告弹窗：后台深扫包内 JSON，迟到回调在页面销毁后丢弃。 */
+    private void showLocalizeReport(PySourceSetting.Item item) {
+        File packageDir = PySourceSetting.localizedPackageDir(item.getId());
+        if (packageDir == null) return;
+        Task.execute(() -> {
+            Localizer.Report report = Localizer.report(packageDir, true);
+            App.post(() -> {
+                if (!attached()) return;
+                textDialog(item.getDisplayName() + " · " + getString(R.string.script_localize_report),
+                        String.join("\n", report.lines),
+                        getString(R.string.dialog_positive), null, null, null);
+            });
+        });
+    }
+
+    /** 导出整包 zip 到 Download/影视/导出/ 并调系统分享（FileProvider 授权）。 */
+    private void exportLocalized(PySourceSetting.Item item) {
+        setLocalizeStatus(getString(R.string.script_localize_doing));
+        Task.execute(() -> {
+            try {
+                File zip = PySourceSetting.exportLocalized(item.getId());
+                App.post(() -> {
+                    if (!attached()) return;
+                    setLocalizeStatus("");
+                    Notify.show(getString(R.string.script_localize_export_done, zip.getAbsolutePath()));
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_SEND);
+                        Uri uri = FileProvider.getUriForFile(requireContext(),
+                                requireContext().getPackageName() + ".provider", zip);
+                        intent.setType("application/zip");
+                        intent.putExtra(Intent.EXTRA_STREAM, uri);
+                        intent.putExtra(Intent.EXTRA_SUBJECT, item.getDisplayName());
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(intent,
+                                getString(R.string.script_localize_share_title)));
+                    } catch (Throwable e) {
+                        Notify.show(message(e));
+                    }
+                });
+            } catch (Throwable e) {
+                App.post(() -> {
+                    if (!attached()) return;
+                    setLocalizeStatus("");
+                    Notify.show(message(e));
+                });
+            }
+        });
+    }
+
+    private void copyPackagePath(PySourceSetting.Item item) {
+        File packageDir = PySourceSetting.localizedPackageDir(item.getId());
+        String path = packageDir == null ? item.getLocalPath() : packageDir.getAbsolutePath();
+        ClipboardManager manager = (ClipboardManager) requireContext()
+                .getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager != null) {
+            manager.setPrimaryClip(ClipData.newPlainText(
+                    getString(R.string.script_localize_copy_path), path));
+            Notify.show(R.string.script_localize_path_copied);
+        }
+    }
+
+    private void confirmRollback(PySourceSetting.Item item) {
+        textDialog(getString(R.string.script_localize_rollback),
+                getString(R.string.script_localize_rollback_confirm, item.getDisplayName()),
+                getString(R.string.dialog_positive), () -> {
+                    boolean wasCurrent = PySourceSetting.isLocalizedCurrent(item.getId());
+                    Task.execute(() -> {
+                    try {
+                        PySourceSetting.rollbackLocalized(item.getId());
+                        App.post(() -> {
+                            if (attached()) {
+                                Notify.show(R.string.script_localize_rollback_done);
+                                refreshList();
+                            }
+                            // 回滚的是当前包：页面已销毁也重新加载，首页切回上一版
+                            if (wasCurrent) reloadLocalizedCurrent(item);
+                        });
+                    } catch (Throwable e) {
+                        App.post(() -> {
+                            if (attached()) Notify.show(message(e));
+                        });
+                    }
+                    });
+                }, getString(R.string.dialog_negative), null);
+    }
+
+    private void confirmDeleteLocalized(PySourceSetting.Item item) {
+        boolean current = PySourceSetting.isLocalizedCurrent(item.getId());
+        String body = getString(R.string.script_localize_delete_confirm, item.getDisplayName());
+        if (current) body = body + "\n\n" + getString(R.string.script_localize_delete_current_warning);
+        textDialog(getString(R.string.script_localize_delete), body,
+                getString(R.string.dialog_positive), () -> {
+                    boolean wasCurrent = PySourceSetting.isLocalizedCurrent(item.getId());
+                    String deletedUrl = TextUtils.isEmpty(item.getLocalPath())
+                            ? "" : "file://" + item.getLocalPath();
+                    Task.execute(() -> {
+                        try {
+                            // 只删该条目登记与它自己的包目录/备份，守卫在引擎层；
+                            // currentInterfaceId 清理在 PySourceSetting.delete
+                            PySourceSetting.delete(item.getId());
+                            App.post(() -> {
+                                if (attached()) Notify.show(R.string.script_localize_delete_done);
+                                // 删的是当前包：页面已销毁也切走已删 config，不留死源
+                                if (wasCurrent) switchAwayFromDeleted(deletedUrl);
+                                else onChanged();
+                            });
+                        } catch (Throwable e) {
+                            App.post(() -> {
+                                if (attached()) Notify.show(message(e));
+                            });
+                        }
+                    });
+                }, getString(R.string.dialog_negative), null);
+    }
+
+    /**
+     * 删除当前包后切走：删掉指向已删包的 config 记录，优先回上一个配置，
+     * 否则用最近的其它配置；一个都没有则清为空配置（重启不再读已删文件）。
+     */
+    private void switchAwayFromDeleted(String deletedUrl) {
+        try {
+            if (!TextUtils.isEmpty(deletedUrl)) Config.delete(deletedUrl, 0);
+            String previous = PySourceSetting.previousConfigUrl();
+            Config target = !TextUtils.isEmpty(previous) && !previous.equals(deletedUrl)
+                    ? Config.find(previous, PySourceSetting.previousConfigName(), 0)
+                    : Config.vod();
+            if (TextUtils.isEmpty(target.getUrl()) || target.getUrl().equals(deletedUrl)) {
+                VodConfig.get().clear().config(target);
+                PySourceSetting.setSourceActive(false);
+                onChanged();
+                return;
+            }
+            PySourceSetting.setSourceActive(false);
+            VodConfig.load(target, loadCallback(target.getDesc()));
+            refreshList();
+        } catch (Throwable e) {
+            Notify.show(message(e));
+            onChanged();
+        }
+    }
+
+    /** 主题面文本弹窗（LightDialog 随主程序主题，不硬编码黑底），长文可滚动。 */
+    private void textDialog(String title, String body, String positive, Runnable onPositive,
+                            String negative, Runnable onNegative) {
+        if (!attached()) return;
+        MaterialTextView text = new MaterialTextView(requireContext());
+        text.setText(body);
+        text.setTextSize(13);
+        text.setTextColor(ResUtil.colorOnSurface(requireContext()));
+        text.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(requireContext());
+        scroll.addView(text, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Dialog[] holder = new Dialog[1];
+        holder[0] = LightDialog.create(requireContext(), title, scroll,
+                positive, view -> {
+                    holder[0].dismiss();
+                    if (onPositive != null) onPositive.run();
+                },
+                negative, view -> {
+                    holder[0].dismiss();
+                    if (onNegative != null) onNegative.run();
+                });
+        holder[0].show();
+    }
+
+    private LinearLayout.LayoutParams chipParams() {
+        LinearLayout.LayoutParams params = wrapWrap();
+        params.leftMargin = ResUtil.dp2px(6);
+        return params;
     }
 
     private void localizeSettingsDialog() {

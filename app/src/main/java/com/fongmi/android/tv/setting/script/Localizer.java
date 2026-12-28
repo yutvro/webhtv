@@ -10,6 +10,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -38,6 +40,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -333,9 +339,10 @@ public final class Localizer {
     private static final Set<String> FILE_EXTS = new HashSet<>();
 
     static {
-        Collections.addAll(REF_KEYS, "spider", "api", "ext", "homePage", "jar", "logo", "wallpaper", "url");
+        Collections.addAll(REF_KEYS, "spider", "api", "ext", "homePage", "home_page", "webHome", "web_home",
+                "jar", "logo", "wallpaper", "url", "playUrl", "click", "epg", "danmaku");
         Collections.addAll(FILE_EXTS, "jar", "py", "js", "json", "html", "htm", "txt", "m3u", "xml",
-                "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "zip", "dex", "so", "css");
+                "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "zip", "dex", "so", "css", "gz");
     }
 
     // ---------- 内部模型 ----------
@@ -355,7 +362,8 @@ public final class Localizer {
         volatile String etag;
         volatile String lastModified;
         volatile String error;
-        JsonObject jsonDoc;      // 下载到的 JSON 文档（引用改写后回写）
+        JsonElement jsonDoc;     // 下载到的 JSON 文档（对象或顶层数组，引用改写后回写）
+        volatile boolean fallback; // 下载失败回退旧包副本
         boolean jsonDirty;
     }
 
@@ -397,6 +405,13 @@ public final class Localizer {
         final AtomicLong lastReportTime = new AtomicLong(System.currentTimeMillis());
         volatile long speedBps;
         boolean capped;          // 达到文件数/总量上限后不再收集
+        boolean updateMode;      // 旧包与本次同源（manifest sourceUrl 相同），才启用防降级/回退
+        int oldMissingCount = -1; // 旧包 manifest missing 数，-1 表示无旧包
+        final Map<String, String> notes = new ConcurrentHashMap<>(); // 未收集/未扫描原因 url->error，进 manifest missing
+
+        void addNote(String url, String error) {
+            if (url != null && !url.isEmpty()) notes.putIfAbsent(url, error);
+        }
 
         Engine(Settings settings, boolean proxy, Progress progress, File packageDir, File stagingDir) {
             this.settings = settings;
@@ -439,12 +454,13 @@ public final class Localizer {
         File packageDir = new File(baseDir, safeName);
         String stamp = String.valueOf(System.currentTimeMillis());
         File stagingDir = new File(baseDir, safeName + ".staging-" + stamp);
-        File backupDir = new File(baseDir, safeName + ".old-" + stamp);
+        // 上一版备份固定为同级 <源名>.backup，保留不删，供 UI 回滚
+        File backupDir = backupDirOf(packageDir);
         deleteRecursively(stagingDir);
         if (!stagingDir.mkdirs()) throw new IOException("无法创建暂存目录");
 
         Engine engine = new Engine(settings, proxy, progress, packageDir, stagingDir);
-        loadOldManifest(engine);
+        loadOldManifest(engine, url);
         try {
             // 1. 下载接口 JSON（容错注释/尾逗号）
             byte[] configBytes = downloadBytes(url, proxy, settings, MAX_FILE_BYTES);
@@ -503,8 +519,21 @@ public final class Localizer {
             // 7. 复验暂存包
             verifyStaging(engine);
 
-            // 8. 发布：旧包改名备份 → 暂存改名就位 → 删备份；失败回滚
-            publish(packageDir, stagingDir, backupDir);
+            // 8. 防降级：同源更新时新包未本地化数多于旧包则拒绝发布，保留旧包。
+            // 下载失败但回退到旧包副本的文件已算成功，不计入；源站删库/半删时
+            // 这里挡住把完好旧包换成降级包。拒绝以异常形式带警告文案给 UI。
+            int effectiveMissing = effectiveMissing(engine);
+            if (engine.updateMode && engine.oldMissingCount >= 0
+                    && effectiveMissing > engine.oldMissingCount) {
+                throw new IOException("更新已拒绝：新包有 " + effectiveMissing
+                        + " 个文件未能本地化（旧包 " + engine.oldMissingCount
+                        + " 个），为避免降级已保留旧包，未做任何替换。"
+                        + "请检查网络或源站状态后重试更新，或先做体检补全。");
+            }
+
+            // 9. 发布：旧包改名到 .backup 保留 → 暂存改名就位；失败回滚
+            publish(packageDir, stagingDir, backupDir, engine.updateMode);
+            invalidateReportCache(packageDir);
 
             Result result = new Result();
             result.packageDir = packageDir.getAbsolutePath();
@@ -519,7 +548,7 @@ public final class Localizer {
             }
             result.files = files;
             result.reused = engine.reusedCount.get();
-            result.missing = engine.missingCount.get();
+            result.missing = effectiveMissing(engine);
             result.bytes = bytes;
             engine.report(true);
             return result;
@@ -530,16 +559,117 @@ public final class Localizer {
         }
     }
 
-    private static void publish(File packageDir, File stagingDir, File backupDir) throws IOException {
+    /**
+     * 发布暂存包。同源更新时旧包移到 .backup 并保留（可回滚，只保留上一版）；
+     * 非同源同名替换时旧包同样先移走，发布成功后删除，避免张冠李戴的回滚。
+     * 删除只动 backupDir 这一个已校验的同级目录。
+     */
+    private static void publish(File packageDir, File stagingDir, File backupDir,
+                                boolean keepBackup) throws IOException {
         boolean hadOld = packageDir.exists();
-        if (hadOld && !packageDir.renameTo(backupDir)) {
-            throw new IOException("旧包备份失败，已保留原包");
+        // 无旧包时清掉同名孤儿备份，避免新包误认上一版可回滚
+        deleteGuardedSibling(backupDir, packageDir);
+        if (hadOld) {
+            if (!packageDir.renameTo(backupDir)) {
+                throw new IOException("旧包备份失败，已保留原包");
+            }
         }
         if (!stagingDir.renameTo(packageDir)) {
             if (hadOld) backupDir.renameTo(packageDir);
             throw new IOException("发布失败，已回滚旧包");
         }
-        deleteRecursively(backupDir);
+        if (!keepBackup && hadOld) {
+            try {
+                deleteGuardedSibling(backupDir, packageDir);
+            } catch (IOException ignored) {
+                // 新包已发布成功；旧内容非本地化包时保留在 .backup 供找回，不报失败
+            }
+        }
+    }
+
+    /** 上一版备份目录：包目录同级 <包名>.backup。 */
+    public static File backupDirOf(File packageDir) {
+        if (packageDir == null) return null;
+        File parent = packageDir.getParentFile();
+        return parent == null ? new File(packageDir.getName() + ".backup")
+                : new File(parent, packageDir.getName() + ".backup");
+    }
+
+    public static boolean hasBackup(File packageDir) {
+        File backup = backupDirOf(packageDir);
+        return backup != null && hasManifest(backup);
+    }
+
+    /**
+     * 回滚到上一版：当前包与 .backup 互换（回滚后仍可再换回）。
+     * 只动包目录与它的 .backup 同级目录，两者都必须带本地化清单。
+     */
+    public static void rollback(File packageDir) throws IOException {
+        File backup = backupDirOf(packageDir);
+        if (packageDir == null || !hasManifest(packageDir) || !hasBackup(packageDir)) {
+            throw new IOException("没有可回滚的上一版备份");
+        }
+        File parent = packageDir.getCanonicalFile().getParentFile();
+        if (parent == null || !parent.equals(backup.getCanonicalFile().getParentFile())) {
+            throw new IOException("备份目录异常，已取消回滚");
+        }
+        File swap = new File(parent, packageDir.getName() + ".swap-" + System.currentTimeMillis());
+        if (!packageDir.renameTo(swap)) throw new IOException("回滚失败：当前包无法移走，未做更改");
+        if (!backup.renameTo(packageDir)) {
+            swap.renameTo(packageDir);
+            throw new IOException("回滚失败，已恢复当前包");
+        }
+        if (!swap.renameTo(backup)) {
+            throw new IOException("已回滚到上一版，但原包未能存为备份，位于：" + swap.getAbsolutePath());
+        }
+        invalidateReportCache(packageDir);
+    }
+
+    /** 只删除包目录的 .backup 同级目录（名字与父目录双校验），绝不碰其它目录。 */
+    private static void deleteGuardedSibling(File target, File packageDir) throws IOException {
+        if (target == null || !target.exists()) return;
+        File canonicalTarget = target.getCanonicalFile();
+        File canonicalPackage = packageDir.getCanonicalFile();
+        if (!canonicalTarget.getName().equals(canonicalPackage.getName() + ".backup")
+                || canonicalTarget.getParentFile() == null
+                || !canonicalTarget.getParentFile().equals(canonicalPackage.getParentFile())) {
+            throw new IOException("备份目录校验失败，已取消操作");
+        }
+        // 只删带清单的备份包或空目录；同名用户文件/目录拒绝触碰
+        if (!canonicalTarget.isDirectory()
+                || (!hasManifest(canonicalTarget)
+                && canonicalTarget.list() != null && canonicalTarget.list().length > 0)) {
+            throw new IOException("同名备份位置已有非本地化内容，已取消操作，请先移走："
+                    + canonicalTarget.getAbsolutePath());
+        }
+        deleteRecursively(canonicalTarget);
+    }
+
+    /**
+     * 删除本地化包及其 .backup：只动带清单的包目录本身与它的备份目录，
+     * 父目录/根目录/无清单目录一律拒绝，防误删用户其它文件。
+     */
+    public static void deletePackage(File packageDir) throws IOException {
+        if (packageDir == null) return;
+        File canonical = packageDir.getCanonicalFile();
+        if (!hasManifest(canonical) || canonical.getParentFile() == null
+                || canonical.getCanonicalPath().length() <= 8) {
+            throw new IOException("不是本地化包目录，已取消删除");
+        }
+        deleteRecursively(canonical);
+        deleteGuardedSibling(backupDirOf(canonical), canonical);
+        invalidateReportCache(canonical);
+    }
+
+    /** 未本地化总数：下载失败项 + 未收集/未扫描备注（与失败项同 URL 的不重复计）。 */
+    private static int effectiveMissing(Engine engine) {
+        int count = 0;
+        for (Item item : engine.items.values()) if (!item.success) count++;
+        for (String url : engine.notes.keySet()) {
+            Item item = engine.items.get(url);
+            if (item == null || item.success) count++;
+        }
+        return count;
     }
 
     private static void verifyStaging(Engine engine) throws Exception {
@@ -559,6 +689,7 @@ public final class Localizer {
 
     private static void writeManifest(Engine engine, String name, String sourceUrl) throws IOException {
         JsonObject manifest = new JsonObject();
+        manifest.addProperty("v", 2);
         manifest.addProperty("sourceUrl", sourceUrl);
         manifest.addProperty("name", name == null ? "" : name);
         manifest.addProperty("time", System.currentTimeMillis());
@@ -583,25 +714,52 @@ public final class Localizer {
                 missing.add(entry);
             }
         }
+        // 未收集/未扫描备注也进 missing，完整性报告与防降级判定都看得见
+        for (Map.Entry<String, String> note : engine.notes.entrySet()) {
+            Item item = engine.items.get(note.getKey());
+            if (item != null && !item.success) continue; // 已作为失败项记录
+            JsonObject entry = new JsonObject();
+            entry.addProperty("url", note.getKey());
+            entry.addProperty("error", note.getValue());
+            missing.add(entry);
+        }
         manifest.add("files", files);
         manifest.add("missing", missing);
         writeFile(new File(engine.stagingDir, MANIFEST_NAME),
                 GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void loadOldManifest(Engine engine) {
+    private static void loadOldManifest(Engine engine, String sourceUrl) {
         JsonObject manifest = readManifest(engine.packageDir);
-        if (manifest == null || !manifest.has("files") || !manifest.get("files").isJsonArray()) return;
+        if (manifest == null) return;
+        engine.updateMode = sourceUrl != null && sourceUrl.equals(getString(manifest, "sourceUrl"));
+        // v2 起 missing 含未收集/未扫描备注且收集字段扩围，与旧版口径不同：
+        // 旧包首次更新不做防降级拒绝（.backup 仍保留可回滚），之后同口径再比
+        int manifestVersion = 0;
+        try {
+            if (manifest.has("v")) manifestVersion = manifest.get("v").getAsInt();
+        } catch (Throwable ignored) {
+        }
+        engine.oldMissingCount = manifestVersion < 2 ? Integer.MAX_VALUE
+                : manifest.has("missing") && manifest.get("missing").isJsonArray()
+                ? manifest.getAsJsonArray("missing").size() : 0;
+        if (!manifest.has("files") || !manifest.get("files").isJsonArray()) return;
         for (JsonElement element : manifest.getAsJsonArray("files")) {
             if (!element.isJsonObject()) continue;
             JsonObject obj = element.getAsJsonObject();
             OldEntry entry = new OldEntry();
             entry.url = getString(obj, "url");
             entry.path = getString(obj, "path");
-            entry.size = obj.has("size") ? obj.get("size").getAsLong() : 0;
+            try {
+                entry.size = obj.has("size") ? obj.get("size").getAsLong() : 0;
+            } catch (Throwable ignored) {
+                entry.size = -1;
+            }
             entry.md5 = getString(obj, "md5");
             entry.etag = getString(obj, "etag");
             entry.lastModified = getString(obj, "lastModified");
+            // 清单路径必须落在包目录内（导入包的清单也不可信），防路径穿越读写包外文件
+            if (!isSafeRelPath(engine.packageDir, entry.path)) continue;
             if (!entry.url.isEmpty()) engine.oldByUrl.put(entry.url, entry);
             if (!entry.path.isEmpty()) engine.oldByPath.put(entry.path, entry);
         }
@@ -610,29 +768,49 @@ public final class Localizer {
     // ---------- 引用收集 ----------
 
     private static void collectFromObject(Engine engine, JsonObject obj, String baseUrl, boolean isConfig) {
+        collectFromObject(engine, obj, baseUrl, isConfig, false);
+    }
+
+    /**
+     * heuristic=true 时（ext 内嵌 JSON）任意字段的文件型 URL 值也收集，
+     * 不只白名单字段；普通 config/JSON 文档不启发式，避免把图片目录等整片下下来。
+     */
+    private static void collectFromObject(Engine engine, JsonObject obj, String baseUrl,
+                                          boolean isConfig, boolean heuristic) {
         for (Map.Entry<String, JsonElement> entry : new ArrayList<>(obj.entrySet())) {
             String key = entry.getKey();
             JsonElement value = entry.getValue();
             if (isConfig && (key.equals("sites_bac") || key.equals("lives_bac"))) continue;
             if (value.isJsonObject()) {
-                collectFromObject(engine, value.getAsJsonObject(), baseUrl, false);
+                collectFromObject(engine, value.getAsJsonObject(), baseUrl, false, heuristic);
             } else if (value.isJsonArray()) {
-                collectFromArray(engine, value.getAsJsonArray(), baseUrl);
+                collectFromArray(engine, value.getAsJsonArray(), baseUrl, heuristic);
             } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
-                    && REF_KEYS.contains(key)) {
-                handleRefValue(engine, key, value.getAsString(), baseUrl,
+                    && (REF_KEYS.contains(key) || heuristic)) {
+                handleRefValue(engine, REF_KEYS.contains(key) ? key : "url",
+                        value.getAsString(), baseUrl,
                         newValue -> obj.addProperty(key, newValue));
             }
         }
     }
 
     private static void collectFromArray(Engine engine, JsonArray array, String baseUrl) {
+        collectFromArray(engine, array, baseUrl, false);
+    }
+
+    private static void collectFromArray(Engine engine, JsonArray array, String baseUrl, boolean heuristic) {
         for (int i = 0; i < array.size(); i++) {
             JsonElement value = array.get(i);
             if (value.isJsonObject()) {
-                collectFromObject(engine, value.getAsJsonObject(), baseUrl, false);
+                collectFromObject(engine, value.getAsJsonObject(), baseUrl, false, heuristic);
             } else if (value.isJsonArray()) {
-                collectFromArray(engine, value.getAsJsonArray(), baseUrl);
+                collectFromArray(engine, value.getAsJsonArray(), baseUrl, heuristic);
+            } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                // 顶层数组 JSON / ext 数组里的字符串元素：文件型引用也收集并改写，
+                // 不再静默丢弃（非文件型由 isCollectable 过滤，报告层另行列残留）
+                int index = i;
+                handleRefValue(engine, "url", value.getAsString(), baseUrl,
+                        newValue -> array.set(index, new com.google.gson.JsonPrimitive(newValue)));
             }
         }
     }
@@ -653,12 +831,12 @@ public final class Localizer {
                 JsonElement inner = JsonParser.parseString(cleanJson(value));
                 if (inner.isJsonObject()) {
                     JsonObject innerObj = inner.getAsJsonObject();
-                    collectFromObject(engine, innerObj, baseUrl, false);
+                    collectFromObject(engine, innerObj, baseUrl, false, true);
                     engine.postActions.add(() -> setter.accept(innerObj.toString()));
                     return;
                 }
                 if (inner.isJsonArray()) {
-                    collectFromArray(engine, inner.getAsJsonArray(), baseUrl);
+                    collectFromArray(engine, inner.getAsJsonArray(), baseUrl, true);
                     JsonArray innerArr = inner.getAsJsonArray();
                     engine.postActions.add(() -> setter.accept(innerArr.toString()));
                     return;
@@ -719,9 +897,21 @@ public final class Localizer {
             case "spider":
             case "jar":
             case "homePage":
+            case "home_page":
+            case "webHome":
+            case "web_home":
             case "logo":
             case "wallpaper":
                 return true;
+            case "playUrl":
+            case "click":
+                // 文件型脚本收集；解析模板（?url= / %s / 结尾=）是运行时服务，进报告不下载
+                return hasFileExt(path) && !value.contains("url=") && !value.contains("%s")
+                        && !value.endsWith("=");
+            case "epg":
+            case "danmaku":
+                // 文件型（xml/txt/json/gz 等）收集；接口型地址进报告的运行时联网清单
+                return hasFileExt(path) && !value.contains("url=");
             case "api":
                 // 只收脚本/文件型 api，采集站接口地址（.../provide/vod/）不下载
                 return hasFileExt(path) && (path.endsWith(".py") || path.endsWith(".js")
@@ -771,6 +961,7 @@ public final class Localizer {
         }
         if (engine.items.size() >= MAX_FILES) {
             engine.capped = true;
+            engine.addNote(url, "超过 " + MAX_FILES + " 个文件上限，未收集");
             return null;
         }
         Item item = new Item();
@@ -895,7 +1086,13 @@ public final class Localizer {
     private static void scanDependencies(Engine engine, Item item) {
         try {
             File file = new File(engine.stagingDir, item.relPath);
-            if (!file.isFile() || file.length() > 4L * 1024 * 1024) return;
+            if (!file.isFile()) return;
+            if (file.length() > 4L * 1024 * 1024) {
+                if (item.kind.equals("py") || item.kind.equals("js") || item.kind.equals("json")) {
+                    engine.addNote(item.url, "文件超过 4MB，未扫描子依赖（" + item.relPath + "）");
+                }
+                return;
+            }
             if (item.kind.equals("py")) {
                 String text = readText(file);
                 Matcher matcher = PY_REL_IMPORT.matcher(text);
@@ -929,17 +1126,21 @@ public final class Localizer {
                 String text = stripBom(readText(file));
                 if (looksLikeHtml(text)) return;
                 JsonElement parsed = JsonParser.parseString(cleanJson(text));
-                if (parsed.isJsonObject()) {
-                    item.jsonDoc = parsed.getAsJsonObject();
+                if (parsed.isJsonObject() || parsed.isJsonArray()) {
+                    // 顶层数组 JSON 同样登记文档，引用改写后回写，不再只收集不回写
+                    item.jsonDoc = parsed;
                     int refsBefore = engine.refs.size();
                     collectFromJsonDoc(engine, item);
                     item.jsonDirty = engine.refs.size() > refsBefore;
-                } else if (parsed.isJsonArray()) {
-                    collectFromArray(engine, parsed.getAsJsonArray(), item.url);
+                } else {
+                    engine.addNote(item.url, "JSON 顶层不是对象/数组，未扫描子依赖");
                 }
             }
-        } catch (Throwable ignored) {
-            // 依赖扫描失败不影响主文件，缺失依赖在运行时由远程/报错兜底
+        } catch (Throwable e) {
+            // 依赖扫描失败不影响主文件，但记入清单 missing，完整性报告可见
+            if (item.kind.equals("py") || item.kind.equals("js") || item.kind.equals("json")) {
+                engine.addNote(item.url, "子依赖扫描失败：" + String.valueOf(e.getMessage()));
+            }
         }
     }
 
@@ -948,7 +1149,11 @@ public final class Localizer {
      * （增量复用的旧文件）按旧清单映射回原 URL，保证依赖一并进入新包。
      */
     private static void collectFromJsonDoc(Engine engine, Item item) {
-        collectFromObject(engine, item.jsonDoc, item.url, false);
+        if (item.jsonDoc != null && item.jsonDoc.isJsonObject()) {
+            collectFromObject(engine, item.jsonDoc.getAsJsonObject(), item.url, false);
+        } else if (item.jsonDoc != null && item.jsonDoc.isJsonArray()) {
+            collectFromArray(engine, item.jsonDoc.getAsJsonArray(), item.url);
+        }
         fixupLocalRefs(engine);
     }
 
@@ -1027,6 +1232,14 @@ public final class Localizer {
                     if (attempt + 1 < attempts) Thread.sleep(Math.min(8000, 1000L << attempt));
                 }
             }
+            // 下载失败优先回退旧包副本并改写为本地引用：源站删库时旧文件继续可用，
+            // 不把引用降级回远程。仅同源更新（或体检引擎）且旧副本校验完好时回退。
+            if (old != null && (engine.updateMode || engine.stagingDir.equals(engine.packageDir))
+                    && fallbackOldCopy(engine, item, old, target)) {
+                item.error = null;
+                finishItem(engine, item, true);
+                return;
+            }
             item.error = lastError == null ? "下载失败" : String.valueOf(lastError.getMessage());
             finishItem(engine, item, false);
         } catch (InterruptedException e) {
@@ -1045,6 +1258,32 @@ public final class Localizer {
         engine.doneFiles.incrementAndGet();
         if (!success) engine.missingCount.incrementAndGet();
         engine.report(false);
+    }
+
+    /** 回退旧包副本：校验大小/md5/期望 md5 后复制进暂存包，引用改写走本地路径。 */
+    private static boolean fallbackOldCopy(Engine engine, Item item, OldEntry old, File target) {
+        try {
+            File oldFile = new File(engine.packageDir, old.path);
+            if (!oldFile.isFile() || oldFile.length() != old.size) return false;
+            if (old.md5 != null && !old.md5.isEmpty() && !old.md5.equals(md5File(oldFile))) return false;
+            if (item.expectedMd5 != null && !item.expectedMd5.equals(old.md5)) return false;
+            if (!oldFile.getCanonicalFile().equals(target.getCanonicalFile())) {
+                ensureParent(target);
+                copyFile(oldFile, target);
+            }
+            item.size = old.size;
+            item.md5 = old.md5;
+            item.etag = old.etag;
+            item.lastModified = old.lastModified;
+            item.fallback = true;
+            item.reused = true;
+            engine.reusedCount.incrementAndGet();
+            engine.doneBytes.addAndGet(item.size);
+            engine.totalBytes.addAndGet(item.size);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     private static boolean tryReuse(Engine engine, Item item, OldEntry old, File target) {
@@ -1071,8 +1310,10 @@ public final class Localizer {
                 unchanged = true;
             }
             if (!unchanged) return false;
-            ensureParent(target);
-            copyFile(oldFile, target);
+            if (!oldFile.getCanonicalFile().equals(target.getCanonicalFile())) {
+                ensureParent(target);
+                copyFile(oldFile, target);
+            }
             item.size = old.size;
             item.md5 = old.md5;
             item.etag = etag;
@@ -1274,64 +1515,77 @@ public final class Localizer {
         }
     }
 
+    /** 体检结果：修复数 + 剩余未本地化数与清单（剩余为 0 才算补全）。 */
+    public static class RepairResult {
+        public int repaired;
+        public int remaining;
+        public final List<String> remainingLines = new ArrayList<>();
+    }
+
     /**
-     * 体检：按清单查缺失/大小/md5 不符并重新下载补全，同时重试 missing 项
-     * （补上后改写 config 中对应远程引用为相对路径）。返回修复数，无清单抛异常。
+     * 体检补全：按清单查缺失/大小/md5 不符并重新下载，同时重试 missing 项；
+     * 补上的文件继续扫描子依赖并下载；全包引用改写（config.json + 下载的
+     * JSON + ext 内嵌 JSON），spider/jar 的 ;md5; 后缀同步更新；
+     * 单项失败把原因写回 manifest 的 error 字段，剩余清单随结果返回。
      */
-    public static int checkAndRepair(File packageDir, boolean proxy, Progress progress) throws Exception {
+    public static RepairResult checkAndRepair(File packageDir, boolean proxy, Progress progress) throws Exception {
         JsonObject manifest = readManifest(packageDir);
         if (manifest == null) throw new IllegalStateException("该目录没有本地化清单，无法体检");
         Settings settings = settings();
+        String sourceUrl = getString(manifest, "sourceUrl");
         JsonArray files = manifest.has("files") && manifest.get("files").isJsonArray()
                 ? manifest.getAsJsonArray("files") : new JsonArray();
         JsonArray missing = manifest.has("missing") && manifest.get("missing").isJsonArray()
                 ? manifest.getAsJsonArray("missing") : new JsonArray();
+        RepairResult result = new RepairResult();
+        Map<String, String> repairedRefs = new HashMap<>();   // url -> ./相对路径
+        Map<String, String> repairedPaths = new HashMap<>();  // 相对路径 -> 新 md5
+        List<String[]> depQueue = new ArrayList<>();          // {url, relPath} 待扫子依赖
+        int done = 0;
+        long doneBytes = 0;
+        long start = System.currentTimeMillis();
 
-        // 找出需要修复的清单项
         List<JsonObject> broken = new ArrayList<>();
         for (JsonElement element : files) {
             if (!element.isJsonObject()) continue;
             JsonObject entry = element.getAsJsonObject();
-            File file = new File(packageDir, getString(entry, "path"));
-            long size = entry.has("size") ? entry.get("size").getAsLong() : -1;
-            String md5 = getString(entry, "md5");
-            boolean ok = file.isFile() && file.length() == size
-                    && (md5.isEmpty() || md5.equals(md5File(file)));
-            if (!ok) broken.add(entry);
+            if (!manifestEntryOk(packageDir, entry)) broken.add(entry);
         }
         int total = broken.size() + missing.size();
-        int done = 0;
-        int repaired = 0;
-        long doneBytes = 0;
-        long start = System.currentTimeMillis();
         if (progress != null) progress.onProgress(total, 0, 0, 0, 0, 0, 0);
 
         for (JsonObject entry : broken) {
             awaitResumed();
             String url = getString(entry, "url");
             String path = getString(entry, "path");
+            if (!isSafeRelPath(packageDir, path)) {
+                entry.addProperty("error", "清单路径非法，已拒绝写入包外");
+                done++;
+                continue;
+            }
             try {
                 byte[] bytes = downloadBytes(url, proxy, settings, MAX_FILE_BYTES);
                 rejectHtmlIfExpected(url, bytes);
-                File target = new File(packageDir, path);
-                writeFileAtomic(target, bytes);
+                writeFileAtomic(new File(packageDir, path), bytes);
                 entry.addProperty("size", bytes.length);
                 entry.addProperty("md5", md5Hex(bytes));
-                repaired++;
+                entry.remove("error");
+                result.repaired++;
                 doneBytes += bytes.length;
+                repairedRefs.put(url, "./" + path);
+                repairedPaths.put(path, md5Hex(bytes));
+                depQueue.add(new String[]{url, path});
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw e;
-            } catch (Throwable ignored) {
-                // 单个补全失败保留原状，计入 missing 汇报
+            } catch (Throwable e) {
+                entry.addProperty("error", String.valueOf(e.getMessage()));
             }
             done++;
-            reportRepair(progress, total, done, doneBytes, start, repaired, total - repaired);
+            reportRepair(progress, total, done, doneBytes, start, result.repaired, total - result.repaired);
         }
 
-        // 重试 missing：补上后登记进 files 并改写 config 引用
         List<JsonElement> stillMissing = new ArrayList<>();
-        Map<String, String> repairedRefs = new HashMap<>();
         for (JsonElement element : missing) {
             awaitResumed();
             if (!element.isJsonObject()) continue;
@@ -1342,34 +1596,238 @@ public final class Localizer {
                 rejectHtmlIfExpected(url, bytes);
                 String relPath = localRelPath(url);
                 writeFileAtomic(new File(packageDir, relPath), bytes);
-                JsonObject fileEntry = new JsonObject();
-                fileEntry.addProperty("url", url);
+                JsonObject fileEntry = findFileEntry(files, url);
+                if (fileEntry == null) {
+                    fileEntry = new JsonObject();
+                    fileEntry.addProperty("url", url);
+                    files.add(fileEntry);
+                }
                 fileEntry.addProperty("path", relPath);
                 fileEntry.addProperty("size", bytes.length);
                 fileEntry.addProperty("md5", md5Hex(bytes));
                 fileEntry.addProperty("etag", "");
                 fileEntry.addProperty("lastModified", "");
-                files.add(fileEntry);
+                fileEntry.remove("error");
                 repairedRefs.put(url, "./" + relPath);
-                repaired++;
+                repairedPaths.put(relPath, md5Hex(bytes));
+                depQueue.add(new String[]{url, relPath});
+                result.repaired++;
                 doneBytes += bytes.length;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw e;
             } catch (Throwable e) {
+                entry.addProperty("error", String.valueOf(e.getMessage()));
                 stillMissing.add(element);
             }
             done++;
-            reportRepair(progress, total, done, doneBytes, start, repaired, total - repaired);
+            reportRepair(progress, total, done, doneBytes, start, result.repaired, total - result.repaired);
         }
         JsonArray newMissing = new JsonArray();
         for (JsonElement element : stillMissing) newMissing.add(element);
+        manifest.addProperty("v", 2);
         manifest.add("files", files);
         manifest.add("missing", newMissing);
         writeFileAtomic(new File(packageDir, MANIFEST_NAME),
                 GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
-        if (!repairedRefs.isEmpty()) rewriteConfigRefs(packageDir, repairedRefs, getString(manifest, "sourceUrl"));
-        return repaired;
+
+        // 补上的文件继续扫子依赖：复用本地化引擎（暂存目录即包目录本身，
+        // 已有文件走复用/回退，新增依赖下载进包并登记 manifest）
+        if (!depQueue.isEmpty()) {
+            Engine engine = new Engine(settings, proxy, null, packageDir, packageDir);
+            engine.updateMode = true;
+            loadOldManifest(engine, sourceUrl);
+            for (String[] dep : depQueue) {
+                Item item = itemFor(engine, dep[0], null);
+                if (item == null) continue;
+                item.relPath = dep[1];
+                item.kind = kindOf(dep[0]);
+                item.success = true;
+                item.done = true;
+                item.scanned = true;
+                scanDependencies(engine, item);
+            }
+            downloadRounds(engine);
+            synchronized (engine.refs) {
+                for (Ref ref : engine.refs) {
+                    if (ref.item.success && ref.setter != null) {
+                        String value = "./" + ref.item.relPath;
+                        if (ref.md5Suffix) value = value + ";md5;" + ref.item.md5;
+                        ref.setter.accept(value);
+                    }
+                }
+            }
+            synchronized (engine.postActions) {
+                for (Runnable action : engine.postActions) action.run();
+            }
+            Set<String> engineModified = new HashSet<>();
+            for (Item item : engine.items.values()) {
+                if (item.success && item.jsonDoc != null && item.jsonDirty) {
+                    byte[] bytes = GSON.toJson(item.jsonDoc).getBytes(StandardCharsets.UTF_8);
+                    writeFileAtomic(new File(packageDir, item.relPath), bytes);
+                    item.size = bytes.length;
+                    item.md5 = md5Hex(bytes);
+                    engineModified.add(item.relPath);
+                }
+            }
+            JsonObject reread = readManifest(packageDir);
+            if (reread != null) manifest = reread;
+            files = manifest.has("files") && manifest.get("files").isJsonArray()
+                    ? manifest.getAsJsonArray("files") : files;
+            missing = manifest.has("missing") && manifest.get("missing").isJsonArray()
+                    ? manifest.getAsJsonArray("missing") : newMissing;
+            Set<String> queuedUrls = new HashSet<>();
+            for (String[] dep : depQueue) queuedUrls.add(dep[0]);
+            for (Item item : engine.items.values()) {
+                if (queuedUrls.contains(item.url)) continue;
+                if (item.success) {
+                    JsonObject fileEntry = findFileEntry(files, item.url);
+                    boolean isNew = fileEntry == null;
+                    if (isNew) {
+                        fileEntry = new JsonObject();
+                        fileEntry.addProperty("url", item.url);
+                        files.add(fileEntry);
+                    }
+                    fileEntry.addProperty("path", item.relPath);
+                    fileEntry.addProperty("size", item.size);
+                    fileEntry.addProperty("md5", item.md5 == null ? "" : item.md5);
+                    fileEntry.addProperty("etag", item.etag == null ? "" : item.etag);
+                    fileEntry.addProperty("lastModified", item.lastModified == null ? "" : item.lastModified);
+                    fileEntry.remove("error");
+                    removeMissingEntry(missing, item.url);
+                    repairedRefs.put(item.url, "./" + item.relPath);
+                    repairedPaths.put(item.relPath, item.md5 == null ? "" : item.md5);
+                    if (isNew) result.repaired++;
+                } else if (item.done) {
+                    upsertMissingEntry(missing, item.url,
+                            item.error == null ? "子依赖下载失败" : item.error);
+                }
+            }
+            for (Map.Entry<String, String> note : engine.notes.entrySet()) {
+                Item item = engine.items.get(note.getKey());
+                if (item != null && !item.success) continue;
+                upsertMissingEntry(missing, note.getKey(), note.getValue());
+            }
+            for (JsonElement element : files) {
+                if (!element.isJsonObject()) continue;
+                JsonObject entry = element.getAsJsonObject();
+                if (engineModified.contains(getString(entry, "path"))) {
+                    File file = new File(packageDir, getString(entry, "path"));
+                    if (file.isFile()) {
+                        entry.addProperty("size", file.length());
+                        entry.addProperty("md5", md5File(file));
+                        entry.remove("error");
+                    }
+                }
+            }
+            manifest.add("files", files);
+            manifest.add("missing", missing);
+            // 子依赖全失败/只有备注时也要落盘，否则报告与剩余清单对不上
+            writeFileAtomic(new File(packageDir, MANIFEST_NAME),
+                    GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
+        }
+
+        // 全包引用改写 + spider ;md5; 后缀更新，被改写的 JSON 同步 manifest 大小/md5
+        if (!repairedRefs.isEmpty() || !repairedPaths.isEmpty()) {
+            Set<String> modified = rewriteAllRefs(packageDir, repairedRefs, repairedPaths, sourceUrl, files);
+            for (JsonElement element : files) {
+                if (!element.isJsonObject()) continue;
+                JsonObject entry = element.getAsJsonObject();
+                String path = getString(entry, "path");
+                if (modified.contains(path)) {
+                    File file = new File(packageDir, path);
+                    if (file.isFile()) {
+                        entry.addProperty("size", file.length());
+                        entry.addProperty("md5", md5File(file));
+                    }
+                }
+            }
+            manifest.add("files", files);
+            manifest.add("missing", missing);
+            writeFileAtomic(new File(packageDir, MANIFEST_NAME),
+                    GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
+        }
+
+        // 剩余清单：manifest missing + 仍损坏的文件项（同 URL 只计一次）
+        Set<String> counted = new HashSet<>();
+        for (JsonElement element : missing) {
+            if (!element.isJsonObject()) continue;
+            JsonObject entry = element.getAsJsonObject();
+            String url = getString(entry, "url");
+            if (!counted.add(url)) continue;
+            String error = getString(entry, "error");
+            result.remainingLines.add(url + (error.isEmpty() ? "" : "（" + error + "）"));
+        }
+        for (JsonElement element : files) {
+            if (!element.isJsonObject()) continue;
+            JsonObject entry = element.getAsJsonObject();
+            if (manifestEntryOk(packageDir, entry)) continue;
+            String url = getString(entry, "url");
+            if (!counted.add(url)) continue;
+            String error = getString(entry, "error");
+            result.remainingLines.add(url + "（本地文件缺失/校验不符"
+                    + (error.isEmpty() ? "" : "：" + error) + "）");
+        }
+        result.remaining = result.remainingLines.size();
+        invalidateReportCache(packageDir);
+        return result;
+    }
+
+    /** 相对路径是否安全落在包目录内（防清单/zip 路径穿越）。 */
+    private static boolean isSafeRelPath(File packageDir, String rel) {
+        if (packageDir == null || rel == null || rel.isEmpty()) return false;
+        try {
+            String root = packageDir.getCanonicalPath();
+            String target = new File(packageDir, rel).getCanonicalPath();
+            return target.startsWith(root + File.separator);
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static boolean manifestEntryOk(File packageDir, JsonObject entry) {
+        if (!isSafeRelPath(packageDir, getString(entry, "path"))) return false;
+        File file = new File(packageDir, getString(entry, "path"));
+        long size;
+        try {
+            size = entry.has("size") ? entry.get("size").getAsLong() : -1;
+        } catch (Throwable ignored) {
+            return false;
+        }
+        String md5 = getString(entry, "md5");
+        return file.isFile() && file.length() == size
+                && (md5.isEmpty() || md5.equals(md5File(file)));
+    }
+
+    private static JsonObject findFileEntry(JsonArray files, String url) {
+        for (JsonElement element : files) {
+            if (element.isJsonObject() && url.equals(getString(element.getAsJsonObject(), "url"))) {
+                return element.getAsJsonObject();
+            }
+        }
+        return null;
+    }
+
+    private static void removeMissingEntry(JsonArray missing, String url) {
+        for (int i = missing.size() - 1; i >= 0; i--) {
+            JsonElement element = missing.get(i);
+            if (element.isJsonObject() && url.equals(getString(element.getAsJsonObject(), "url"))) {
+                missing.remove(i);
+            }
+        }
+    }
+
+    private static void upsertMissingEntry(JsonArray missing, String url, String error) {
+        for (JsonElement element : missing) {
+            if (element.isJsonObject() && url.equals(getString(element.getAsJsonObject(), "url"))) {
+                element.getAsJsonObject().addProperty("error", error);
+                return;
+            }
+        }
+        JsonObject entry = new JsonObject();
+        entry.addProperty("url", url);
+        entry.addProperty("error", error);
+        missing.add(entry);
     }
 
     private static void reportRepair(Progress progress, int total, int done, long doneBytes,
@@ -1395,45 +1853,739 @@ public final class Localizer {
         }
     }
 
-    /** 把 config 中仍指向远程 URL 的引用改写为本地相对路径（体检补全后）。 */
-    private static void rewriteConfigRefs(File packageDir, Map<String, String> urlToLocal, String baseUrl) {
-        try {
-            File configFile = new File(packageDir, CONFIG_NAME);
-            if (!configFile.isFile()) return;
-            JsonElement parsed = JsonParser.parseString(cleanJson(readText(configFile)));
-            if (!parsed.isJsonObject()) return;
-            rewriteRefsInObject(parsed.getAsJsonObject(), urlToLocal, baseUrl);
-            writeFileAtomic(configFile, GSON.toJson(parsed).getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable ignored) {
+    /**
+     * 体检补全后全包引用改写：config.json + 包内下载的 JSON + ext 内嵌 JSON，
+     * 远程 URL 改本地相对路径，已本地引用更新 ;md5; 后缀。返回被改写的文件相对路径集。
+     */
+    private static Set<String> rewriteAllRefs(File packageDir, Map<String, String> urlToLocal,
+                                              Map<String, String> pathToMd5, String sourceUrl,
+                                              JsonArray manifestFiles) {
+        Set<String> modified = new HashSet<>();
+        Map<String, String> pathToUrl = new HashMap<>();
+        Map<String, String> pathMd5 = new HashMap<>(pathToMd5);
+        for (JsonElement element : manifestFiles) {
+            if (!element.isJsonObject()) continue;
+            JsonObject entry = element.getAsJsonObject();
+            pathToUrl.put(getString(entry, "path"), getString(entry, "url"));
+            if (!pathMd5.containsKey(getString(entry, "path"))) {
+                pathMd5.put(getString(entry, "path"), getString(entry, "md5"));
+            }
+        }
+        List<File> targets = new ArrayList<>();
+        File config = new File(packageDir, CONFIG_NAME);
+        if (config.isFile()) targets.add(config);
+        collectJsonFiles(new File(packageDir, "files"), targets, 1000);
+        String rootPath = packageDir.getAbsolutePath();
+        for (File target : targets) {
+            try {
+                if (target.length() > 4L * 1024 * 1024) continue;
+                JsonElement parsed = JsonParser.parseString(cleanJson(readText(target)));
+                String rel = target.getAbsolutePath().substring(rootPath.length() + 1)
+                        .replace(File.separatorChar, '/');
+                String baseUrl = pathToUrl.containsKey(rel) ? pathToUrl.get(rel) : sourceUrl;
+                int[] changed = new int[1];
+                rewriteElement(parsed, urlToLocal, pathMd5, baseUrl, false, changed);
+                if (changed[0] > 0) {
+                    writeFileAtomic(target, GSON.toJson(parsed).getBytes(StandardCharsets.UTF_8));
+                    modified.add(rel);
+                }
+            } catch (Throwable ignored) {
+                // 单个 JSON 改写失败不中断体检，残留会在完整性报告里可见
+            }
+        }
+        return modified;
+    }
+
+    private static void collectJsonFiles(File dir, List<File> out, int cap) {
+        if (dir == null || out.size() >= cap || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (out.size() >= cap) return;
+            if (child.isDirectory()) collectJsonFiles(child, out, cap);
+            else if (child.getName().toLowerCase(Locale.ROOT).endsWith(".json")) out.add(child);
         }
     }
 
-    private static void rewriteRefsInObject(JsonObject obj, Map<String, String> urlToLocal, String baseUrl) {
-        for (Map.Entry<String, JsonElement> entry : new ArrayList<>(obj.entrySet())) {
+    private static void rewriteElement(JsonElement element, Map<String, String> urlToLocal,
+                                       Map<String, String> pathMd5, String baseUrl,
+                                       boolean heuristic, int[] changed) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            JsonObject obj = element.getAsJsonObject();
+            for (Map.Entry<String, JsonElement> entry : new ArrayList<>(obj.entrySet())) {
+                String key = entry.getKey();
+                JsonElement value = entry.getValue();
+                if (value.isJsonObject() || value.isJsonArray()) {
+                    rewriteElement(value, urlToLocal, pathMd5, baseUrl, heuristic, changed);
+                } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                    String raw = value.getAsString();
+                    if (key.equals("ext") && (raw.trim().startsWith("{") || raw.trim().startsWith("["))) {
+                        try {
+                            JsonElement inner = JsonParser.parseString(cleanJson(raw.trim()));
+                            int before = changed[0];
+                            rewriteElement(inner, urlToLocal, pathMd5, baseUrl, true, changed);
+                            if (changed[0] > before) obj.addProperty(key, inner.toString());
+                        } catch (Throwable ignored) {
+                        }
+                    } else if (REF_KEYS.contains(key) || heuristic) {
+                        String rewritten = rewriteValue(key, raw, urlToLocal, pathMd5, baseUrl);
+                        if (rewritten != null && !rewritten.equals(raw)) {
+                            obj.addProperty(key, rewritten);
+                            changed[0]++;
+                        }
+                    }
+                }
+            }
+        } else if (element.isJsonArray()) {
+            JsonArray array = element.getAsJsonArray();
+            for (int i = 0; i < array.size(); i++) {
+                JsonElement value = array.get(i);
+                if (value.isJsonObject() || value.isJsonArray()) {
+                    rewriteElement(value, urlToLocal, pathMd5, baseUrl, heuristic, changed);
+                } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                    String rewritten = rewriteValue("url", value.getAsString(),
+                            urlToLocal, pathMd5, baseUrl);
+                    if (rewritten != null && !rewritten.equals(value.getAsString())) {
+                        array.set(i, new com.google.gson.JsonPrimitive(rewritten));
+                        changed[0]++;
+                    }
+                }
+            }
+        }
+    }
+
+    private static String rewriteValue(String key, String raw, Map<String, String> urlToLocal,
+                                       Map<String, String> pathMd5, String baseUrl) {
+        if (raw == null) return null;
+        String value = raw.trim();
+        String base = value;
+        boolean hadMd5 = false;
+        int semi = value.indexOf(';');
+        if (semi > 0) {
+            base = value.substring(0, semi).trim();
+            hadMd5 = value.substring(semi).toLowerCase(Locale.ROOT).contains("md5");
+        }
+        String local = urlToLocal.get(base);
+        if (local == null && baseUrl != null && !baseUrl.isEmpty()) {
+            String resolved = resolveUrl(baseUrl, base);
+            if (resolved != null) local = urlToLocal.get(resolved);
+        }
+        if (local != null) {
+            String rel = local.startsWith("./") ? local.substring(2) : local;
+            String md5 = pathMd5.get(rel);
+            if ((hadMd5 || key.equals("spider") || key.equals("jar"))
+                    && md5 != null && !md5.isEmpty()) {
+                return local + ";md5;" + md5;
+            }
+            return local;
+        }
+        // 已本地引用：只更新过期的 ;md5; 后缀
+        String rel = base.startsWith("./") ? base.substring(2) : base;
+        if (hadMd5 && pathMd5.containsKey(rel)) {
+            String md5 = pathMd5.get(rel);
+            if (md5 != null && !md5.isEmpty()) return base + ";md5;" + md5;
+        }
+        return null;
+    }
+
+    // ---------- 完整性报告 ----------
+
+    /**
+     * 完整性报告：状态由 manifest + config + 包内文件现算，重启后仍在；
+     * deep 时再扫包内 JSON 并逐文件核 md5。residualCount = 远程残留 +
+     * 本地文件缺失/损坏；已在包内未扫描备注（noteCount）分开列、不称远程
+     * 残留，但子依赖未确认，仍不算完全本地化。
+     */
+    public static class Report {
+        public boolean complete;
+        public int residualCount;
+        public int localBrokenCount;
+        public int noteCount;
+        public String summary = "";
+        public final List<String> lines = new ArrayList<>();
+    }
+
+    /** 行状态缓存：指纹含清单/config 与每个包内文件的存在/大小/mtime。 */
+    private static class CachedReport {
+        final Report report;
+        final long fingerprint;
+        volatile long checkedAt;
+
+        CachedReport(Report report, long fingerprint) {
+            this.report = report;
+            this.fingerprint = fingerprint;
+            this.checkedAt = System.currentTimeMillis();
+        }
+    }
+
+    private static final Map<String, CachedReport> REPORT_CACHE = new ConcurrentHashMap<>();
+    // 行刷新在 UI 线程：2 秒内直接用缓存，避免进度回调连刷时反复 stat 全包；
+    // 超过后只做存在/大小/mtime 轻量指纹（不读文件内容），指纹不变不重算报告。
+    private static final long REPORT_CACHE_TTL_MS = 2000;
+
+    private static void invalidateReportCache(File packageDir) {
+        if (packageDir == null) return;
+        REPORT_CACHE.remove(packageDir.getAbsolutePath());
+    }
+
+    public static Report report(File packageDir) {
+        return report(packageDir, false);
+    }
+
+    public static Report report(File packageDir, boolean deep) {
+        Report report = new Report();
+        if (packageDir == null || !hasManifest(packageDir)) {
+            report.complete = false;
+            report.residualCount = 1;
+            report.summary = "未完全本地化（无本地化清单）";
+            report.lines.add(report.summary);
+            report.lines.add("该目录没有 .localize_manifest.json，无法确认完整性。");
+            return report;
+        }
+        String cacheKey = packageDir.getAbsolutePath();
+        CachedReport cached = deep ? null : REPORT_CACHE.get(cacheKey);
+        if (cached != null
+                && System.currentTimeMillis() - cached.checkedAt < REPORT_CACHE_TTL_MS) {
+            return cached.report;
+        }
+        JsonObject manifest = readManifest(packageDir);
+        // 包内文件逐条查存在+大小（deep 再核 md5）：导入缺 jar、文件被删/
+        // 截断时不得显示完全本地化。指纹供行状态缓存判定是否重算。
+        List<String> brokenLines = new ArrayList<>();
+        Set<String> brokenPaths = new HashSet<>();
+        Set<String> brokenUrls = new HashSet<>();
+        Set<String> fileUrls = new HashSet<>();
+        long fingerprint = packageFingerprint(packageDir, manifest, deep,
+                brokenLines, brokenPaths, brokenUrls, fileUrls);
+        if (cached != null && cached.fingerprint == fingerprint) {
+            cached.checkedAt = System.currentTimeMillis();
+            return cached.report;
+        }
+        Set<String> missingUrls = new HashSet<>();
+        List<String> missingLines = new ArrayList<>();
+        List<String> noteLines = new ArrayList<>();
+        if (manifest != null && manifest.has("missing") && manifest.get("missing").isJsonArray()) {
+            for (JsonElement element : manifest.getAsJsonArray("missing")) {
+                if (!element.isJsonObject()) continue;
+                JsonObject entry = element.getAsJsonObject();
+                String url = getString(entry, "url");
+                if (!missingUrls.add(url)) continue;
+                String error = getString(entry, "error");
+                String line = "• " + url + (error.isEmpty() ? "" : "（" + error + "）");
+                // 已在包内（files 有登记）只是未扫描子依赖的备注，不称远程残留；
+                // 该文件本身缺失/损坏时已计入本地缺失，不再重复列备注
+                if (fileUrls.contains(url)) {
+                    if (!brokenUrls.contains(url)) noteLines.add(line);
+                } else {
+                    missingLines.add(line);
+                }
+            }
+        }
+        List<String> residuals = new ArrayList<>();
+        Set<String> residualSeen = new HashSet<>();
+        List<String> runtime = new ArrayList<>();
+        Set<String> runtimeSeen = new HashSet<>();
+        boolean hasBackupFields = false;
+        if (manifest == null && brokenPaths.add(MANIFEST_NAME)) {
+            brokenLines.add("• 本地文件缺失/损坏：" + MANIFEST_NAME + "（清单无法解析）");
+        }
+        try {
+            File configFile = new File(packageDir, CONFIG_NAME);
+            if (!configFile.isFile()) {
+                if (brokenPaths.add(CONFIG_NAME)) {
+                    brokenLines.add("• 本地文件缺失/损坏：" + CONFIG_NAME + "（文件不存在）");
+                }
+            } else {
+                JsonElement parsed = JsonParser.parseString(cleanJson(readText(configFile)));
+                if (parsed.isJsonObject()) {
+                    JsonObject config = parsed.getAsJsonObject();
+                    hasBackupFields = config.has("sites_bac") || config.has("lives_bac");
+                    scanConfigForReport(config, missingUrls, residuals, residualSeen, runtime, runtimeSeen);
+                } else {
+                    residuals.add("• config.json 结构异常（不是对象）");
+                    residualSeen.add("config-not-object");
+                }
+            }
+        } catch (Throwable e) {
+            residuals.add("• config.json 无法解析（" + String.valueOf(e.getMessage()) + "）");
+            residualSeen.add("config-parse-error");
+        }
+        if (deep) {
+            List<File> jsonFiles = new ArrayList<>();
+            collectJsonFiles(new File(packageDir, "files"), jsonFiles, 500);
+            for (File file : jsonFiles) {
+                try {
+                    if (file.length() > 4L * 1024 * 1024) {
+                        String line = "• 包内 JSON 超过 4MB 未扫描：" + file.getName();
+                        if (runtimeSeen.add(line)) runtime.add(line);
+                        continue;
+                    }
+                    JsonElement parsed = JsonParser.parseString(cleanJson(readText(file)));
+                    scanElementForReport(parsed, false, missingUrls,
+                            residuals, residualSeen, runtime, runtimeSeen);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        int remoteCount = missingLines.size() + residuals.size();
+        report.localBrokenCount = brokenLines.size();
+        report.noteCount = noteLines.size();
+        report.residualCount = remoteCount + report.localBrokenCount;
+        report.complete = report.residualCount == 0 && report.noteCount == 0;
+        if (report.complete) {
+            report.summary = "完全本地化";
+        } else {
+            List<String> parts = new ArrayList<>();
+            if (remoteCount > 0) parts.add(remoteCount + " 个远程残留");
+            if (report.localBrokenCount > 0) {
+                parts.add(report.localBrokenCount + " 个本地文件缺失/损坏");
+            }
+            if (report.noteCount > 0) parts.add(report.noteCount + " 个未扫描备注");
+            report.summary = "未完全本地化（" + String.join("，", parts) + "）";
+        }
+        report.lines.add(report.summary);
+        if (!brokenLines.isEmpty()) {
+            report.lines.add("【本地文件缺失/损坏】" + brokenLines.size()
+                    + " 个（体检补全可重新下载）");
+            report.lines.addAll(brokenLines);
+        }
+        if (!missingLines.isEmpty()) {
+            report.lines.add("【未下载/未收集】" + missingLines.size() + " 个");
+            report.lines.addAll(missingLines);
+        }
+        if (!residuals.isEmpty()) {
+            report.lines.add("【未收集字段残留】" + residuals.size() + " 个");
+            report.lines.addAll(residuals);
+        }
+        if (!noteLines.isEmpty()) {
+            report.lines.add("【已在包内未扫描备注】" + noteLines.size()
+                    + " 个（文件已在包内，不计远程残留；子依赖未确认）");
+            report.lines.addAll(noteLines);
+        }
+        if (!runtime.isEmpty() || hasBackupFields) {
+            report.lines.add("【运行时联网】以下不计入残留数，断网时对应功能不可用");
+            report.lines.addAll(runtime);
+            if (hasBackupFields) {
+                report.lines.add("• sites_bac/lives_bac 为原始配置备份，未计入残留");
+            }
+        }
+        report.lines.add("注意：脚本内部硬编码的远程地址无法检测，零缺失不等于绝对离线。");
+        if (!deep) REPORT_CACHE.put(cacheKey, new CachedReport(report, fingerprint));
+        return report;
+    }
+
+    /**
+     * 包指纹 + 包内文件存在/大小检查（deep 再核 md5，后台调用）。
+     * 清单 files 逐条：路径非法、文件不存在、大小与清单不符（deep 时 md5
+     * 不符）都记入 brokenLines 并计入残留；指纹含每条的存在/大小/mtime，
+     * 文件被删/截断/替换后行状态缓存自动失效。只 stat 不读内容（deep 除外），
+     * 行刷新可承受；2 秒 TTL 内连指纹也不重算（见 report）。
+     */
+    private static long packageFingerprint(File packageDir, JsonObject manifest, boolean deep,
+                                           List<String> brokenLines, Set<String> brokenPaths,
+                                           Set<String> brokenUrls, Set<String> fileUrls) {
+        long hash = 1469598103934665603L;
+        File manifestFile = new File(packageDir, MANIFEST_NAME);
+        File configFile = new File(packageDir, CONFIG_NAME);
+        hash = mixFingerprint(hash, MANIFEST_NAME, manifestFile);
+        hash = mixFingerprint(hash, CONFIG_NAME, configFile);
+        if (manifest == null || !manifest.has("files")
+                || !manifest.get("files").isJsonArray()) {
+            return hash;
+        }
+        for (JsonElement element : manifest.getAsJsonArray("files")) {
+            if (!element.isJsonObject()) continue;
+            JsonObject entry = element.getAsJsonObject();
+            String url = getString(entry, "url");
+            String path = getString(entry, "path");
+            if (!url.isEmpty()) fileUrls.add(url);
+            long expectedSize;
+            try {
+                expectedSize = entry.has("size") ? entry.get("size").getAsLong() : -1;
+            } catch (Throwable ignored) {
+                expectedSize = -1;
+            }
+            String problem = null;
+            File file = null;
+            if (path.isEmpty() || !isSafeRelPath(packageDir, path)) {
+                problem = "清单路径非法";
+            } else {
+                file = new File(packageDir, path);
+                if (!file.isFile()) {
+                    problem = "文件不存在";
+                } else if (expectedSize < 0) {
+                    problem = "清单无大小记录";
+                } else if (file.length() != expectedSize) {
+                    problem = "大小不符（清单 " + expectedSize
+                            + " 字节，实际 " + file.length() + " 字节）";
+                } else if (deep) {
+                    String md5 = getString(entry, "md5");
+                    if (!md5.isEmpty() && !md5.equals(md5File(file))) {
+                        problem = "md5 校验不符";
+                    }
+                }
+            }
+            hash = mixFingerprint(hash, path, file);
+            hash = hash * 31 + expectedSize;
+            if (problem != null && brokenPaths.add(path.isEmpty() ? url : path)) {
+                brokenLines.add("• 本地文件缺失/损坏："
+                        + (path.isEmpty() ? url : path) + "（" + problem + "）");
+                if (!url.isEmpty()) brokenUrls.add(url);
+            }
+        }
+        return hash;
+    }
+
+    private static long mixFingerprint(long hash, String path, File file) {
+        hash = hash * 31 + (path == null ? 0 : path.hashCode());
+        if (file == null || !file.isFile()) return hash * 31 - 1;
+        hash = hash * 31 + file.length();
+        return hash * 31 + file.lastModified();
+    }
+
+    private static void scanConfigForReport(JsonObject config, Set<String> missingUrls,
+                                            List<String> residuals, Set<String> residualSeen,
+                                            List<String> runtime, Set<String> runtimeSeen) {
+        for (Map.Entry<String, JsonElement> entry : config.entrySet()) {
             String key = entry.getKey();
             JsonElement value = entry.getValue();
-            if (value.isJsonObject()) {
-                rewriteRefsInObject(value.getAsJsonObject(), urlToLocal, baseUrl);
-            } else if (value.isJsonArray()) {
+            if (key.equals("sites_bac") || key.equals("lives_bac")) continue;
+            if (key.equals("sites") && value.isJsonArray()) {
                 for (JsonElement element : value.getAsJsonArray()) {
-                    if (element.isJsonObject()) rewriteRefsInObject(element.getAsJsonObject(), urlToLocal, baseUrl);
+                    if (!element.isJsonObject()) continue;
+                    JsonObject site = element.getAsJsonObject();
+                    int type = 3;
+                    try {
+                        if (site.has("type") && site.get("type").isJsonPrimitive()) {
+                            type = site.get("type").getAsInt();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    String api = getString(site, "api");
+                    if ((type == 0 || type == 1) && isHttp(api)) {
+                        String line = "• 采集站接口（type" + type + "）：" + getString(site, "name")
+                                + " " + api;
+                        if (runtimeSeen.add(line)) runtime.add(line);
+                    }
+                    scanObjectForReport(site, false, missingUrls, residuals, residualSeen,
+                            runtime, runtimeSeen, (type == 0 || type == 1) ? "api" : null);
                 }
+            } else if (key.equals("parses") && value.isJsonArray()) {
+                for (JsonElement element : value.getAsJsonArray()) {
+                    if (!element.isJsonObject()) continue;
+                    JsonObject parse = element.getAsJsonObject();
+                    String url = getString(parse, "url");
+                    if (isHttp(url)) {
+                        String line = "• 解析服务：" + getString(parse, "name") + " " + url;
+                        if (runtimeSeen.add(line)) runtime.add(line);
+                    }
+                    scanObjectForReport(parse, false, missingUrls, residuals, residualSeen,
+                            runtime, runtimeSeen, "url");
+                }
+            } else {
+                scanElementForReport(value, false, missingUrls, residuals, residualSeen,
+                        runtime, runtimeSeen, key);
+            }
+        }
+    }
+
+    private static void scanElementForReport(JsonElement element, boolean heuristic,
+                                             Set<String> missingUrls,
+                                             List<String> residuals, Set<String> residualSeen,
+                                             List<String> runtime, Set<String> runtimeSeen) {
+        scanElementForReport(element, heuristic, missingUrls, residuals, residualSeen,
+                runtime, runtimeSeen, null);
+    }
+
+    private static void scanElementForReport(JsonElement element, boolean heuristic,
+                                             Set<String> missingUrls,
+                                             List<String> residuals, Set<String> residualSeen,
+                                             List<String> runtime, Set<String> runtimeSeen,
+                                             String fieldKey) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            scanObjectForReport(element.getAsJsonObject(), heuristic, missingUrls,
+                    residuals, residualSeen, runtime, runtimeSeen, null);
+        } else if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) {
+                if (child.isJsonPrimitive() && child.getAsJsonPrimitive().isString()) {
+                    classifyReportValue("url", child.getAsString(), missingUrls,
+                            residuals, residualSeen, runtime, runtimeSeen);
+                } else {
+                    scanElementForReport(child, heuristic, missingUrls,
+                            residuals, residualSeen, runtime, runtimeSeen);
+                }
+            }
+        } else if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()
+                && fieldKey != null) {
+            classifyReportValue(fieldKey, element.getAsString(), missingUrls,
+                    residuals, residualSeen, runtime, runtimeSeen);
+        }
+    }
+
+    private static void scanObjectForReport(JsonObject obj, boolean heuristic,
+                                            Set<String> missingUrls,
+                                            List<String> residuals, Set<String> residualSeen,
+                                            List<String> runtime, Set<String> runtimeSeen,
+                                            String skipKey) {
+        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+            String key = entry.getKey();
+            if (key.equals(skipKey)) continue;
+            JsonElement value = entry.getValue();
+            if (value.isJsonObject() || value.isJsonArray()) {
+                scanElementForReport(value, heuristic, missingUrls,
+                        residuals, residualSeen, runtime, runtimeSeen);
             } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
-                    && REF_KEYS.contains(key)) {
-                String raw = value.getAsString().trim();
-                String base = raw;
-                String suffix = "";
-                int semi = raw.indexOf(';');
-                if (semi > 0) {
-                    base = raw.substring(0, semi).trim();
-                    suffix = raw.substring(semi);
+                    && (REF_KEYS.contains(key) || heuristic)) {
+                String raw = value.getAsString();
+                if (key.equals("ext") && (raw.trim().startsWith("{") || raw.trim().startsWith("["))) {
+                    try {
+                        JsonElement inner = JsonParser.parseString(cleanJson(raw.trim()));
+                        scanElementForReport(inner, true, missingUrls,
+                                residuals, residualSeen, runtime, runtimeSeen);
+                        continue;
+                    } catch (Throwable ignored) {
+                    }
                 }
-                String local = urlToLocal.get(base);
-                if (local == null && baseUrl != null && !baseUrl.isEmpty()) {
-                    String resolved = resolveUrl(baseUrl, base);
-                    if (resolved != null) local = urlToLocal.get(resolved);
+                classifyReportValue(key, raw, missingUrls, residuals, residualSeen, runtime, runtimeSeen);
+            }
+        }
+    }
+
+    private static boolean isHttp(String value) {
+        return value != null && (value.startsWith("http://") || value.startsWith("https://"));
+    }
+
+    /** 远程值分类：文件型未收集计入残留；接口/模板型列入运行时联网。 */
+    private static void classifyReportValue(String key, String raw, Set<String> missingUrls,
+                                            List<String> residuals, Set<String> residualSeen,
+                                            List<String> runtime, Set<String> runtimeSeen) {
+        if (raw == null) return;
+        String value = raw.trim();
+        String base = value;
+        int semi = value.indexOf(';');
+        if (semi > 0) base = value.substring(0, semi).trim();
+        if (!isHttp(base)) return;
+        boolean fileLike = hasFileExt(pathOf(base));
+        boolean template = base.contains("url=") || base.contains("%s")
+                || base.contains("{") || base.endsWith("=");
+        boolean runtimeOnly = template
+                || ((key.equals("api") || key.equals("url") || key.equals("epg")
+                || key.equals("danmaku") || key.equals("playUrl") || key.equals("click"))
+                && !fileLike);
+        if (runtimeOnly) {
+            String line = "• " + key + "：" + base;
+            if (runtimeSeen.add(line)) runtime.add(line);
+            return;
+        }
+        if (missingUrls.contains(base)) return; // 已在未下载清单里，不重复计
+        String line = "• " + key + "：" + base;
+        if (residualSeen.add(key + "|" + base)) residuals.add(line);
+    }
+
+    // ---------- 整包导出 / 导入 ----------
+
+    /** 导出整包 zip 到 Download/影视/导出/，只读包目录自身文件。返回 zip 文件。 */
+    public static File exportPackage(File packageDir) throws IOException {
+        if (packageDir == null || !hasManifest(packageDir)) {
+            throw new IOException("不是本地化包，无法导出");
+        }
+        File canonical = packageDir.getCanonicalFile();
+        File exportDir = new File(Path.root(), "Download/影视/导出");
+        if (!exportDir.exists() && !exportDir.mkdirs()) throw new IOException("无法创建导出目录");
+        File zipFile = new File(exportDir, canonical.getName() + "-本地化包.zip");
+        File temp = new File(exportDir, zipFile.getName() + ".part");
+        List<File> files = new ArrayList<>();
+        collectPackageFiles(canonical, files);
+        files.sort(Comparator.comparing(File::getAbsolutePath));
+        String rootPath = canonical.getAbsolutePath();
+        try (ZipOutputStream zip = new ZipOutputStream(
+                new BufferedOutputStream(new FileOutputStream(temp)))) {
+            byte[] buffer = new byte[16 * 1024];
+            for (File file : files) {
+                if (!file.getCanonicalPath().startsWith(rootPath + File.separator)) continue;
+                String entryName = file.getAbsolutePath().substring(rootPath.length() + 1)
+                        .replace(File.separatorChar, '/');
+                zip.putNextEntry(new ZipEntry(entryName));
+                try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
+                    int read;
+                    while ((read = input.read(buffer)) != -1) zip.write(buffer, 0, read);
                 }
-                if (local != null) obj.addProperty(key, local + suffix);
+                zip.closeEntry();
+            }
+        } catch (IOException e) {
+            deleteRecursively(temp);
+            throw e;
+        }
+        // 只覆盖导出目录里同名的旧导出文件
+        if (zipFile.exists() && exportDir.getCanonicalFile().equals(
+                zipFile.getCanonicalFile().getParentFile())) {
+            deleteRecursively(zipFile);
+        }
+        if (!temp.renameTo(zipFile)) {
+            copyFile(temp, zipFile);
+            deleteRecursively(temp);
+        }
+        return zipFile;
+    }
+
+    private static void collectPackageFiles(File dir, List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.isDirectory()) collectPackageFiles(child, out);
+            else if (!child.getName().endsWith(".part")) out.add(child);
+        }
+    }
+
+    /** zip 是否为本地化整包（根目录或单层文件夹内含 .localize_manifest.json）。 */
+    public static boolean isLocalizedZip(File zipFile) {
+        return localizedZipPrefix(zipFile) != null;
+    }
+
+    private static String localizedZipPrefix(File zipFile) {
+        if (zipFile == null || !zipFile.isFile()) return null;
+        try (ZipFile zip = new ZipFile(zipFile)) {
+            java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+            String prefix = null;
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName().replace('\\', '/');
+                if (name.equals(MANIFEST_NAME)) return "";
+                if (name.endsWith("/" + MANIFEST_NAME)) {
+                    String candidate = name.substring(0, name.length() - MANIFEST_NAME.length());
+                    if (!candidate.contains("/../") && candidate.indexOf('/') == candidate.length() - 1) {
+                        prefix = candidate;
+                    }
+                }
+            }
+            return prefix;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    public static class ImportResult {
+        public String packageDir;
+        public String configFile;
+        public String name;
+        public String origin;
+    }
+
+    /**
+     * 整包导入：含清单的 zip 还原到本地化目录并保留 origin（可更新/体检），
+     * 不走拆文件登记。防 zip-slip、条目/大小上限；同名旧包移入 .backup，
+     * 同名非本地化目录拒绝触碰。
+     */
+    public static ImportResult importPackageZip(File zipFile) throws IOException {
+        String prefix = localizedZipPrefix(zipFile);
+        if (prefix == null) throw new IOException("压缩包内没有本地化清单，不是本地化整包");
+        String manifestName = "";
+        String origin = "";
+        try (ZipFile zip = new ZipFile(zipFile)) {
+            ZipEntry manifestEntry = zip.getEntry(prefix + MANIFEST_NAME);
+            if (manifestEntry == null) throw new IOException("压缩包内没有本地化清单");
+            byte[] bytes = readZipEntry(zip, manifestEntry, 4L * 1024 * 1024);
+            JsonElement parsed = JsonParser.parseString(cleanJson(
+                    new String(bytes, StandardCharsets.UTF_8)));
+            if (parsed.isJsonObject()) {
+                manifestName = getString(parsed.getAsJsonObject(), "name");
+                origin = getString(parsed.getAsJsonObject(), "sourceUrl");
+            }
+        }
+        Settings settings = settings();
+        File baseDir = new File(settings.path);
+        if (!baseDir.exists() && !baseDir.mkdirs()) throw new IOException("无法创建本地化目录");
+        String safe = safeName(manifestName, origin.isEmpty() ? zipFile.getName() : origin);
+        File packageDir = new File(baseDir, safe);
+        if (packageDir.exists() && !hasManifest(packageDir)) {
+            throw new IOException("同名目录已存在且不是本地化包，已取消导入：" + packageDir.getAbsolutePath());
+        }
+        File stagingDir = new File(baseDir, safe + ".import-staging-" + System.currentTimeMillis());
+        deleteRecursively(stagingDir);
+        if (!stagingDir.mkdirs()) throw new IOException("无法创建导入暂存目录");
+        try {
+            extractPackageZip(zipFile, prefix, stagingDir);
+            if (!hasManifest(stagingDir) || !new File(stagingDir, CONFIG_NAME).isFile()) {
+                throw new IOException("整包不完整：缺少清单或 config.json，已取消导入");
+            }
+            JsonElement parsed = JsonParser.parseString(cleanJson(
+                    readText(new File(stagingDir, CONFIG_NAME))));
+            if (!parsed.isJsonObject()) throw new IOException("整包 config.json 结构异常，已取消导入");
+            File backupDir = backupDirOf(packageDir);
+            boolean hadOld = packageDir.exists();
+            deleteGuardedSibling(backupDir, packageDir);
+            if (hadOld) {
+                if (!packageDir.renameTo(backupDir)) {
+                    throw new IOException("旧包备份失败，已保留原包并取消导入");
+                }
+            }
+            if (!stagingDir.renameTo(packageDir)) {
+                if (hadOld) backupDir.renameTo(packageDir);
+                throw new IOException("导入发布失败，已回滚旧包");
+            }
+        } catch (IOException e) {
+            deleteRecursively(stagingDir);
+            throw e;
+        }
+        invalidateReportCache(packageDir);
+        ImportResult result = new ImportResult();
+        result.packageDir = packageDir.getAbsolutePath();
+        result.configFile = new File(packageDir, CONFIG_NAME).getAbsolutePath();
+        result.name = manifestName.isEmpty() ? safe : manifestName;
+        result.origin = origin;
+        return result;
+    }
+
+    private static byte[] readZipEntry(ZipFile zip, ZipEntry entry, long maxBytes) throws IOException {
+        try (InputStream input = zip.getInputStream(entry);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > maxBytes) throw new IOException("压缩包内文件过大，已取消导入");
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static void extractPackageZip(File zipFile, String prefix, File stagingDir) throws IOException {
+        String root = stagingDir.getCanonicalPath();
+        long total = 0;
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new BufferedInputStream(new FileInputStream(zipFile)))) {
+            ZipEntry entry;
+            byte[] buffer = new byte[16 * 1024];
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+                if (entry.isDirectory() || name.startsWith("__MACOSX/")) continue;
+                if (!prefix.isEmpty()) {
+                    if (!name.startsWith(prefix)) continue;
+                    name = name.substring(prefix.length());
+                }
+                if (name.isEmpty()) continue;
+                if (++count > 5000) throw new IOException("压缩包内文件过多，已取消导入");
+                File target = new File(stagingDir, name).getCanonicalFile();
+                if (!target.getCanonicalPath().startsWith(root + File.separator)) {
+                    throw new IOException("压缩包内含非法路径，已取消导入：" + entry.getName());
+                }
+                ensureParent(target);
+                long written = 0;
+                try (OutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
+                    int read;
+                    while ((read = zip.read(buffer)) != -1) {
+                        written += read;
+                        total += read;
+                        if (written > 128L * 1024 * 1024 || total > 512L * 1024 * 1024) {
+                            throw new IOException("压缩包解压后过大，已取消导入");
+                        }
+                        output.write(buffer, 0, read);
+                    }
+                }
             }
         }
     }

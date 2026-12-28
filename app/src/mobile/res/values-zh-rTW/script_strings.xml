@@ -17,6 +17,7 @@
     <string name="script_url_proxy">使用代理</string>
     <string name="script_url_added">已登記</string>
     <string name="script_import_done">已匯入 %1$d 個</string>
+    <string name="script_import_doing">正在匯入…</string>
     <string name="script_batch_done">已處理 %1$d 個</string>
     <string name="script_delete_confirm_count">刪除選取的 %1$d 個？登記和檔案一起刪除。</string>
     <string name="script_reset_confirm">重置篩選並恢復被棄的 %1$d 個？</string>
@@ -123,4 +124,28 @@
     <string name="script_localize_sites_zone">目前源站點 · %1$d</string>
     <string name="script_discard">棄</string>
     <string name="script_discard_confirm">%1$d</string>
+    <string name="script_localize_set_current">設為目前</string>
+    <string name="script_localize_is_current">✓ 目前</string>
+    <string name="script_localize_later">稍後</string>
+    <string name="script_localize_done_title">本地化完成</string>
+    <string name="script_localize_done_msg">「%1$s」已本地化。設為目前後將使用本地包，斷網也可打開（執行時聯網項見完整性報告）。</string>
+    <string name="script_localize_done_missing_msg">「%1$s」已本地化，但有 %2$d 個遠端殘留，詳情見完整性報告。設為目前後將使用本地包。</string>
+    <string name="script_localize_report">完整性报告</string>
+    <string name="script_localize_export">匯出整包</string>
+    <string name="script_localize_export_done">已匯出到 %1$s</string>
+    <string name="script_localize_copy_path">複製路徑</string>
+    <string name="script_localize_path_copied">路徑已複製</string>
+    <string name="script_localize_rollback">回復上一版</string>
+    <string name="script_localize_rollback_confirm">將「%1$s」回復到上一版備份？目前包會存為備份，之後可再換回。</string>
+    <string name="script_localize_rollback_done">已回復到上一版</string>
+    <string name="script_localize_delete">刪除本地包</string>
+    <string name="script_localize_delete_confirm">刪除「%1$s」的本地包及上一版備份？只刪除該包目錄，不影響其它包。源站若已刪庫將無法恢復。</string>
+    <string name="script_localize_delete_done">已刪除本地包</string>
+    <string name="script_localize_delete_current_warning">該包是目前介面，刪除後將自動切到上一個或其它設定。</string>
+    <string name="script_localize_reloaded_current">正在重新載入目前介面…</string>
+    <string name="script_localize_check_done_remaining">體檢完成，修復 %1$d 個，仍有 %2$d 個未本地化</string>
+    <string name="script_localize_check_remaining_title">體檢剩餘清單</string>
+    <string name="script_localize_view_report">查看報告</string>
+    <string name="script_localize_warning_title">本地化警告</string>
+    <string name="script_localize_share_title">分享本地化整包</string>
 </resources>

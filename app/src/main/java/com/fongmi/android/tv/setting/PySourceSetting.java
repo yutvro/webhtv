@@ -187,12 +187,24 @@ public class PySourceSetting {
 
     /**
      * 导入任意脚本文件：.py/.js/.html 登记为脚本，.json 登记为本地源接口，
-     * .zip 解压后把包内脚本/接口逐个登记（整组 group=包名）。
+     * .zip 解压后把包内脚本/接口逐个登记（整组 group=包名）；本地化整包
+     * zip 整包还原。同步文件操作（整包解压可能耗时），调用方放后台线程。
      *
      * @return 新增登记条数
      */
     public static int importAny(File source) {
         if (source == null || !source.isFile()) throw new IllegalArgumentException("请选择有效文件");
+        // 本地化整包 zip（含清单）整包还原到本地化目录并登记，保留 origin
+        // 可更新/体检，不走拆文件登记（拆开会断掉包内相对引用）
+        if (ScriptArchive.isArchive(source.getName()) && Localizer.isLocalizedZip(source)) {
+            try {
+                Localizer.ImportResult result = Localizer.importPackageZip(source);
+                registerLocalized(result.name, result.configFile, result.origin, false);
+                return 1;
+            } catch (Exception e) {
+                throw new IllegalStateException(e.getMessage() == null ? "本地化整包导入失败" : e.getMessage());
+            }
+        }
         if (ScriptArchive.isArchive(source.getName())) return importArchive(source, null);
         String type = typeFromName(source.getName());
         if (type == null) throw new IllegalArgumentException("只支持 .py/.js/.html/.json/.zip 文件");
@@ -295,6 +307,15 @@ public class PySourceSetting {
         Item item = registry.find(id);
         if (item == null) return;
         registry.getItems().remove(item);
+        // 删的是当前接口/回退目标时清掉登记，避免残留 id 指向已删包
+        if (item.getId().equals(registry.getCurrentInterface())) {
+            registry.setCurrentInterface("");
+        }
+        if (!TextUtils.isEmpty(item.getLocalPath())
+                && ("file://" + item.getLocalPath()).equals(registry.getPreviousConfigUrl())) {
+            registry.setPreviousConfigUrl("");
+            registry.setPreviousConfigName("");
+        }
         save(registry);
         if (!item.isUrl()) deleteFiles(item.getId());
         deleteLocalizedPackage(item);
@@ -406,8 +427,8 @@ public class PySourceSetting {
         return result.files;
     }
 
-    /** 本地包体检补全：按清单查缺失/校验不符并补下。同步网络操作。@return 修复文件数 */
-    public static int checkLocalized(String id) throws Exception {
+    /** 本地包体检补全：按清单查缺失/校验不符并补下。同步网络操作。 */
+    public static Localizer.RepairResult checkLocalized(String id) throws Exception {
         Item item = findItem(id);
         if (item == null || TextUtils.isEmpty(item.getLocalPath())) throw new IllegalArgumentException("不是本地化包");
         return Localizer.checkAndRepair(new File(item.getLocalPath()).getParentFile(), item.isProxy(), null);
@@ -416,13 +437,55 @@ public class PySourceSetting {
     private static void deleteLocalizedPackage(Item item) {
         try {
             if (item == null || TextUtils.isEmpty(item.getLocalPath())) return;
-            File config = new File(item.getLocalPath()).getCanonicalFile();
-            File parent = config.getParentFile();
-            // 只删带本地化清单的包目录本身，防误删用户任意目录
-            if (parent != null && Localizer.hasManifest(parent)
-                    && parent.getCanonicalPath().length() > 8) Path.clear(parent);
+            File parent = new File(item.getLocalPath()).getCanonicalFile().getParentFile();
+            // 只删带清单的包目录本身与它的 .backup，守卫在 Localizer.deletePackage
+            if (parent != null) Localizer.deletePackage(parent);
         } catch (Throwable e) {
             SpiderDebug.log("py-source", "delete localized package failed error=%s", e.toString());
+        }
+    }
+
+    /** 本地化包目录（config 所在目录），不是本地化包返回 null。 */
+    public static File localizedPackageDir(String id) {
+        Item item = findItem(id);
+        if (item == null || TextUtils.isEmpty(item.getLocalPath())) return null;
+        File parent = new File(item.getLocalPath()).getParentFile();
+        return parent != null && Localizer.hasManifest(parent) ? parent : null;
+    }
+
+    /** 导出本地化整包 zip 到 Download/影视/导出/。同步文件操作，放后台线程。 */
+    public static File exportLocalized(String id) throws Exception {
+        File dir = localizedPackageDir(id);
+        if (dir == null) throw new IllegalArgumentException("不是本地化包");
+        return Localizer.exportPackage(dir);
+    }
+
+    /** 回滚本地化包到上一版备份（与当前包互换）。同步文件操作，放后台线程。 */
+    public static void rollbackLocalized(String id) throws Exception {
+        File dir = localizedPackageDir(id);
+        if (dir == null) throw new IllegalArgumentException("不是本地化包");
+        Localizer.rollback(dir);
+    }
+
+    /**
+     * 该本地化条目是否为当前接口：以实际加载的配置为准（VodConfig 当前
+     * config 地址就是该包 config 且未激活脚本源），不看登记的
+     * currentInterfaceId——用户从设置切到其它源后 ✓ 应消失、可重新设为当前，
+     * 登记 id 只作删除清理/回退记录。
+     */
+    public static boolean isLocalizedCurrent(String id) {
+        Item item = findItem(id);
+        if (item == null || TextUtils.isEmpty(item.getLocalPath())) return false;
+        return isActualConfigUrl("file://" + item.getLocalPath());
+    }
+
+    /** 地址是否为实际当前配置（脚本源激活时当前源是脚本，不是配置包）。 */
+    private static boolean isActualConfigUrl(String url) {
+        if (TextUtils.isEmpty(url) || !url.equals(safeConfigUrl())) return false;
+        try {
+            return !VodConfig.get().isScriptSource();
+        } catch (Throwable e) {
+            return true;
         }
     }
 
@@ -891,8 +954,12 @@ public class PySourceSetting {
         for (Item item : registry.getItems()) {
             if (!"URL".equals(item.getType())) continue;
             String detail = item.isUrl() ? item.getUrl() : (!TextUtils.isEmpty(item.getLocalPath()) ? item.getLocalPath() : item.getFile());
-            boolean current = item.getId().equals(registry.getCurrentInterface())
-                    || (item.isUrl() && item.getUrl().equals(safeConfigUrl()));
+            // 与 isLocalizedCurrent 同口径：实际当前配置才算当前，从设置切走后
+            // 登记的 currentInterfaceId 不再让旧行残留 ✓
+            boolean current = item.isUrl() ? isActualConfigUrl(item.getUrl())
+                    : isActualConfigUrl(!TextUtils.isEmpty(item.getLocalPath())
+                    ? "file://" + item.getLocalPath()
+                    : "file://" + DIR + "/" + item.getId() + "/" + item.getFile());
             entries.add(new InterfaceEntry(item.getId(), item.isUrl() ? "URL" : "LOCAL",
                     item.getDisplayName(), detail, current, item.isOffline(), item.getId(), null, item.isProxy()));
         }

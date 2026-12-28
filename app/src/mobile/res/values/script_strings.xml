@@ -17,6 +17,7 @@
     <string name="script_url_proxy">Use proxy</string>
     <string name="script_url_added">Registered</string>
     <string name="script_import_done">Imported %1$d</string>
+    <string name="script_import_doing">Importing…</string>
     <string name="script_batch_done">Processed %1$d</string>
     <string name="script_delete_confirm_count">Delete the selected %1$d? Registration and files are deleted together.</string>
     <string name="script_reset_confirm">Reset filters and restore the %1$d discarded?</string>
@@ -123,4 +124,28 @@
     <string name="script_localize_sites_zone">Current source sites · %1$d</string>
     <string name="script_discard">Discard</string>
     <string name="script_discard_confirm">%1$d</string>
+    <string name="script_localize_set_current">Set as current</string>
+    <string name="script_localize_is_current">✓ Current</string>
+    <string name="script_localize_later">Later</string>
+    <string name="script_localize_done_title">Localization done</string>
+    <string name="script_localize_done_msg">"%1$s" is localized. Set it as current to use the local package offline (runtime-online items are listed in the integrity report).</string>
+    <string name="script_localize_done_missing_msg">"%1$s" is localized with %2$d remote leftovers; see the integrity report. Set it as current to use the local package.</string>
+    <string name="script_localize_report">Integrity report</string>
+    <string name="script_localize_export">Export package</string>
+    <string name="script_localize_export_done">Exported to %1$s</string>
+    <string name="script_localize_copy_path">Copy path</string>
+    <string name="script_localize_path_copied">Path copied</string>
+    <string name="script_localize_rollback">Roll back</string>
+    <string name="script_localize_rollback_confirm">Roll "%1$s" back to the previous backup? The current package becomes the backup and can be swapped back.</string>
+    <string name="script_localize_rollback_done">Rolled back to previous version</string>
+    <string name="script_localize_delete">Delete package</string>
+    <string name="script_localize_delete_confirm">Delete the local package of "%1$s" and its previous backup? Only this package directory is removed. If the source is gone it cannot be restored.</string>
+    <string name="script_localize_delete_done">Local package deleted</string>
+    <string name="script_localize_delete_current_warning">This package is the current interface. Deleting it will switch to the previous or another config automatically.</string>
+    <string name="script_localize_reloaded_current">Reloading the current interface…</string>
+    <string name="script_localize_check_done_remaining">Check done, repaired %1$d, %2$d still not localized</string>
+    <string name="script_localize_check_remaining_title">Remaining after check</string>
+    <string name="script_localize_view_report">View report</string>
+    <string name="script_localize_warning_title">Localization warning</string>
+    <string name="script_localize_share_title">Share localized package</string>
 </resources>
