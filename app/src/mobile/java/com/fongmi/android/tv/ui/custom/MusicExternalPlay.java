@@ -12,7 +12,6 @@ import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.music.MusicUnified;
-import com.fongmi.android.tv.setting.AdultFilter;
 import com.fongmi.android.tv.utils.Notify;
 import com.github.catvod.net.OkHttp;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -22,9 +21,11 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -89,8 +90,12 @@ public final class MusicExternalPlay {
     private static long lastMusicBrainzAt;
 
     /**
-     * 解析成功缓存：Apple trackId → Spotify track id，仅内存、进程内有效，
-     * 不持久化（错配不落盘，重启即清；量小不值得加存储与失效逻辑）。
+     * 解析成功缓存：Apple trackId → Spotify track id + 歌曲指纹
+     * （规范化歌名|首位歌手|版本标记集），仅内存、进程内有效，不持久化。
+     * 读取时校验指纹：同一 Apple id 对应的歌名/歌手/版本对不上（旧错配、
+     * 卡片信息变化）即淘汰重解析，不把可疑匹配在进程内一直用下去。
+     * 只缓存 MusicBrainz 严格校验通过的结果；song.link 页面正则提取的
+     * 首条链接可信度低，只交付不缓存，下次点击重新解析。
      * 失败不缓存，下次点击重新解析，避免一次网络失败永久回退。
      */
     private static final Map<String, String> SPOTIFY_CACHE = new ConcurrentHashMap<>();
@@ -141,8 +146,8 @@ public final class MusicExternalPlay {
     }
 
     private static boolean blocked(MusicUnified.UnifiedTrack track) {
-        if (AdultFilter.isEnabled()
-                && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
+        // 与聚合层同口径（含 explicit 版标记与候选复查），旧卡不绕过。
+        if (MusicUnified.isAdultBlockedTrack(track)) {
             Notify.show("该歌曲已被成人内容屏蔽");
             return true;
         }
@@ -241,10 +246,18 @@ public final class MusicExternalPlay {
             Notify.show("无 Apple 歌曲编号，无法解析 Spotify 单曲链接");
             return;
         }
+        String fingerprint = cacheFingerprint(track);
         String cached = SPOTIFY_CACHE.get(appleId);
         if (cached != null && !cached.isEmpty()) {
-            deliverSpotify(activity, cached, copyOnly);
-            return;
+            int separator = cached.indexOf('|');
+            String cachedId = separator < 0 ? "" : cached.substring(0, separator);
+            String cachedFingerprint = separator < 0 ? "" : cached.substring(separator + 1);
+            if (cachedId.length() == 22 && fingerprint.equals(cachedFingerprint)) {
+                deliverSpotify(activity, cachedId, copyOnly);
+                return;
+            }
+            // 指纹对不上：旧条目可能是错配，淘汰后重新解析，不交付。
+            SPOTIFY_CACHE.remove(appleId);
         }
         if (!RESOLVING.add(appleId)) {
             Notify.show("正在解析 Spotify 单曲链接，请稍候");
@@ -260,9 +273,9 @@ public final class MusicExternalPlay {
                 resolved = new ResolveResult("", "网络异常(" + e.getClass().getSimpleName() + ")");
             }
             String spotifyId = resolved.id;
-            if (!spotifyId.isEmpty()) {
+            if (!spotifyId.isEmpty() && resolved.cacheable) {
                 if (SPOTIFY_CACHE.size() > 256) SPOTIFY_CACHE.clear();
-                SPOTIFY_CACHE.put(appleId, spotifyId);
+                SPOTIFY_CACHE.put(appleId, spotifyId + "|" + fingerprint);
             }
             String result = spotifyId;
             String error = resolved.error;
@@ -322,7 +335,18 @@ public final class MusicExternalPlay {
     private static final class ResolveResult {
         final String id;
         final String error;
-        ResolveResult(String id, String error) { this.id = id; this.error = error; }
+        /** 是否可信到可缓存（MusicBrainz 严格校验通过才 true，见 SPOTIFY_CACHE）。 */
+        final boolean cacheable;
+        ResolveResult(String id, String error) { this(id, error, false); }
+        ResolveResult(String id, String error, boolean cacheable) {
+            this.id = id; this.error = error; this.cacheable = cacheable;
+        }
+    }
+
+    /** 缓存指纹：规范化歌名 + 首位歌手 + 版本标记集，任一变化即淘汰旧条目。 */
+    private static String cacheFingerprint(MusicUnified.UnifiedTrack track) {
+        return normalize(track.name) + "|" + normalize(firstSinger(track.singer)) + "|"
+                + String.join(",", new TreeSet<>(versionMarkers(track.name, "")));
     }
 
     /**
@@ -375,7 +399,10 @@ public final class MusicExternalPlay {
             for (int i = 0; i < recordings.length(); i++) {
                 JSONObject item = recordings.optJSONObject(i);
                 if (item == null || item.optInt("score", 0) < 70) continue;
-                if (!titleMatches(title, item.optString("title"))) continue;
+                // 音乐录影带 recording 不是音频单曲版，不接受。
+                if (item.optBoolean("video", false)) continue;
+                if (!titleMatches(track.name, item.optString("title"),
+                        item.optString("disambiguation"))) continue;
                 if (!singer.isEmpty() && !artistMatches(singer, item)) continue;
                 long length = item.optLong("length", 0);
                 long diff = track.durationMs > 0 && length > 0
@@ -396,7 +423,7 @@ public final class MusicExternalPlay {
                     JSONObject url = rel == null ? null : rel.optJSONObject("url");
                     String resource = url == null ? "" : url.optString("resource");
                     String id = extractSpotifyTrackId(resource);
-                    if (!id.isEmpty()) return new ResolveResult(id, "");
+                    if (!id.isEmpty()) return new ResolveResult(id, "", true);
                 }
             }
             return new ResolveResult("", "曲库条目无 Spotify 链接");
@@ -418,7 +445,8 @@ public final class MusicExternalPlay {
 
     private static String firstSinger(String singer) {
         if (singer == null) return "";
-        String[] parts = singer.split("[/、,&]| feat\\.? | featuring ", 2);
+        String[] parts = singer.split(
+                "(?i)[/／、,&＆|｜+＋]|\\s+(?:featuring|feat|ft)\\.?\\s+", 2);
         return parts.length == 0 ? "" : parts[0].trim();
     }
 
@@ -433,10 +461,140 @@ public final class MusicExternalPlay {
                 .replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
-    private static boolean titleMatches(String query, String candidate) {
-        String a = normalize(query);
-        String b = normalize(candidate);
-        return !a.isEmpty() && !b.isEmpty() && (a.equals(b) || a.contains(b) || b.contains(a));
+    /**
+     * 版本标记词表：每行首项是规范类别，其余是该类别的英文词/中文词。
+     * Live/伴奏/Remix/Karaoke/Cover 等版本与原版是不同录音，匹配时
+     * 两边标记集必须完全一致（见 titleMatches），任一边多出或缺少
+     * 版本标记都拒绝，宁可回退 Spotify 搜索页让用户自己选，
+     * 也不把现场/伴奏/翻唱版当原版直达链接交付并缓存。
+     */
+    private static final String[][] VERSION_MARKERS = {
+            {"live", "live", "现场版", "演唱会版"},
+            {"instrumental", "instrumental", "伴奏", "纯音乐", "演奏版"},
+            {"karaoke", "karaoke", "卡拉ok"},
+            {"remix", "remix", "remixed", "混音版"},
+            {"cover", "cover", "翻唱"},
+            {"acoustic", "acoustic", "unplugged", "不插电"},
+            {"demo", "demo"},
+            {"sped", "sped", "加速版"},
+            {"slowed", "slowed", "降速版"},
+            {"nightcore", "nightcore"},
+            {"medley", "medley", "串烧"},
+            {"tribute", "tribute", "致敬版"},
+            {"explicit", "explicit"},
+            {"clean", "clean", "cleaned", "干净版"},
+            {"radio", "radio edit", "电台版"}
+    };
+
+    /**
+     * 提取标题的版本标记集：括号段、横线后缀、MusicBrainz disambiguation
+     * 里的标记都算；标题尾部裸版本词（Song Live / Song Remix）也算，
+     * 但首词不算（Live Forever、Cover Me 是歌名本身，不是版本）。
+     * 中文标记按子串、英文标记按整词，Alive/Oliver 不误判 live。
+     */
+    private static Set<String> versionMarkers(String title, String extra) {
+        Set<String> markers = new HashSet<>();
+        String text = (title == null ? "" : title) + " " + (extra == null ? "" : extra);
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        for (String[] row : VERSION_MARKERS) {
+            for (int i = 1; i < row.length; i++) {
+                String marker = row[i];
+                boolean hit;
+                if (marker.chars().anyMatch(c -> c >= '一' && c <= '鿿')) {
+                    hit = lower.contains(marker);
+                } else if (marker.contains(" ")) {
+                    hit = lower.contains(marker);
+                } else {
+                    hit = Pattern.compile("(?<![a-z0-9])" + Pattern.quote(marker)
+                            + "(?![a-z0-9])").matcher(lower).find();
+                }
+                if (hit) {
+                    // 英文首词裸标记不算版本：Live Forever、Cover Me 的
+                    // 首词是歌名本身。标记只在标题开头出现一次、且
+                    // disambiguation 里没有时不记；括号/横线后缀里再出现
+                    // （第二次命中）或 disambiguation 带标记时照常记。
+                    boolean english = marker.chars().allMatch(c -> c < 128);
+                    String titleLower = title == null ? ""
+                            : title.toLowerCase(java.util.Locale.ROOT).trim();
+                    String extraLower = extra == null ? ""
+                            : extra.toLowerCase(java.util.Locale.ROOT);
+                    // 标记后须还有歌名才豁免：括号段单独的 (Live) 传入的
+                    // inside 就是 "Live" 本身，那是版本标记不是歌名首词。
+                    if (english && titleLower.startsWith(marker)
+                            && titleLower.length() > marker.length()
+                            && titleLower.indexOf(marker, marker.length()) < 0
+                            && !extraLower.contains(marker)) {
+                        continue;
+                    }
+                    markers.add(row[0]);
+                    break;
+                }
+            }
+        }
+        return markers;
+    }
+
+    /**
+     * 标题核心：去 feat、去版本括号段/横线后缀/尾部裸版本词（版本已由
+     * versionMarkers 单独比对，核心只比歌名本体，这样原歌 Song (Live)
+     * 与候选标题 Song + disambiguation=live 核心同为 song、标记同为
+     * {live} 而接受）；去已知非版本后缀括号（From/Single/Remastered/
+     * 主题曲等）；其余括号文本保留（Part II 等区分性副标题不剥，
+     * Song (Part II) 与 Song 核心不同而拒绝）。首词版本词不剥
+     * （Live Forever 核心仍是 liveforever）。
+     */
+    private static String titleCore(String title) {
+        if (title == null) return "";
+        String text = title.replaceAll(
+                "(?i)[(（\\[【][^)）\\]】]*\\b(?:featuring|feat|ft)\\b[^)）\\]】]*[)）\\]】]",
+                " ");
+        text = text.replaceAll("(?i)\\s*[-–—]\\s*(?:featuring|feat|ft)\\b.*$", " ");
+        java.util.regex.Matcher matcher = Pattern.compile(
+                "[(（\\[【]([^)）\\]】]*)[)）\\]】]").matcher(text);
+        StringBuffer buffer = new StringBuffer();
+        while (matcher.find()) {
+            String inside = matcher.group(1) == null ? "" : matcher.group(1).trim();
+            boolean drop = !versionMarkers(inside, "").isEmpty()
+                    || inside.matches("(?i)from\\b.*|single|ep|.*remaster.*|ost|"
+                    + "soundtrack|theme.*|.*edition|.*主题曲|.*插曲|.*片尾曲|原声.*");
+            matcher.appendReplacement(buffer,
+                    drop ? " " : " " + java.util.regex.Matcher.quoteReplacement(inside) + " ");
+        }
+        matcher.appendTail(buffer);
+        text = buffer.toString();
+        int dash = Math.max(text.lastIndexOf(" - "), text.lastIndexOf(" – "));
+        if (dash >= 0) {
+            String suffix = text.substring(dash + 3).trim();
+            if (!versionMarkers(suffix, "").isEmpty()
+                    || suffix.matches("(?i)single|ep|from\\b.*|soundtrack|ost|"
+                    + "theme.*|remaster(ed)?")) {
+                text = text.substring(0, dash);
+            }
+        }
+        // 尾部裸版本词（Song Live / Song Remix）剥掉，标记已单独比对；
+        // 只剥尾部且剥后仍有歌名，Live Forever 这类首词不动。
+        String[] words = text.trim().split("\\s+");
+        int end = words.length;
+        while (end > 1 && !versionMarkers(words[end - 1], "").isEmpty()) end--;
+        StringBuilder core = new StringBuilder();
+        for (int i = 0; i < end; i++) core.append(words[i]);
+        return core.toString().toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    /**
+     * 候选与原歌是否同一版本：版本标记集完全一致（原歌无标记时拒绝带
+     * Live/Instrumental/Remix/Karaoke/Cover 等标记的候选，原歌带标记时
+     * 同样拒绝无标记/标记不同的候选；候选标记取标题 + disambiguation），
+     * 且标题核心相等（不再用包含判定，Song 不再匹配 Song Part II）。
+     */
+    private static boolean titleMatches(String original, String candidate,
+                                        String disambiguation) {
+        if (!versionMarkers(original, "").equals(
+                versionMarkers(candidate, disambiguation))) return false;
+        String a = titleCore(original);
+        String b = titleCore(candidate);
+        return !a.isEmpty() && a.equals(b);
     }
 
     private static boolean artistMatches(String singer, JSONObject item) {
@@ -448,6 +606,13 @@ public final class MusicExternalPlay {
             if (credit == null) continue;
             JSONObject artist = credit.optJSONObject("artist");
             String name = artist == null ? credit.optString("name") : artist.optString("name");
+            // 致敬/卡拉OK 艺人名是翻唱版本信号，原歌手名不带这些词时不认。
+            String nameLower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+            String singerLower = singer.toLowerCase(java.util.Locale.ROOT);
+            if ((nameLower.contains("tribute") && !singerLower.contains("tribute"))
+                    || (nameLower.contains("karaoke") && !singerLower.contains("karaoke"))) {
+                continue;
+            }
             String got = normalize(name);
             if (!got.isEmpty() && (got.equals(want) || got.contains(want) || want.contains(got)))
                 return true;

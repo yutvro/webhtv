@@ -60,6 +60,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -80,6 +81,16 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     private static final int STYLE_COVER = 2;
     private static final String[] QUALITY_VALUES = {"auto", "128k", "320k", "flac", "flac24bit"};
     private static final String[] QUALITY_LABELS = {"自动", "128k", "320k", "无损FLAC", "FLAC 24bit"};
+
+    /**
+     * 当前播放页实例（弱引用）：播放页只允许一个。singleTop 只在栈顶时复用，
+     * 播放页→歌手页→点歌会再叠一个播放页，两个实例都注册 MusicPlayer 监听、
+     * 双份回调（跳片头/失败重试等副作用跑两遍）。新实例创建时先摘掉旧实例
+     * 的监听再 finish 旧实例（关旧开新）：栈变为 …→歌手页→新播放页，
+     * 返回回歌手页、再返回回进入歌手页前的位置，finish 不停 MusicPlayer，
+     * 返回不中断播放口径不变。
+     */
+    private static WeakReference<MusicPlayerActivity> currentInstance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ActivityMusicPlayerBinding binding;
@@ -130,6 +141,15 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     @Override
     protected void initView(Bundle savedInstanceState) {
+        // 关旧开新：先摘旧监听（本实例稍后才 addListener，任一时刻只一份
+        // 回调），再 finish 旧页；旧页 onDestroy 的 removeListener 幂等。
+        MusicPlayerActivity previous = currentInstance == null ? null : currentInstance.get();
+        currentInstance = new WeakReference<>(this);
+        if (previous != null && previous != this
+                && !previous.isFinishing() && !previous.isDestroyed()) {
+            MusicPlayer.removeListener(previous);
+            previous.finish();
+        }
         lyricAdapter = new MusicLyricAdapter();
         binding.lyrics.setLayoutManager(new LinearLayoutManager(this));
         binding.lyrics.setAdapter(lyricAdapter);
@@ -263,6 +283,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
     @Override
     protected void onDestroy() {
         MusicPlayer.removeListener(this);
+        if (currentInstance != null && currentInstance.get() == this) {
+            currentInstance = null;
+        }
         if (rotation != null) rotation.cancel();
         super.onDestroy();
     }

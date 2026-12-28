@@ -211,11 +211,9 @@ public class MusicArtistActivity extends BaseActivity {
      */
     private List<MusicUnified.UnifiedTrack> filterSingerTracks(List<MusicUnified.UnifiedTrack> tracks) {
         List<MusicUnified.UnifiedTrack> kept = new ArrayList<>();
-        boolean blockAdult = AdultFilter.isEnabled();
         for (MusicUnified.UnifiedTrack track : tracks) {
-            if (blockAdult && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
-                continue;
-            }
+            // 含 explicit 版判定（歌名/专辑标记+候选），与聚合层同口径。
+            if (MusicUnified.isAdultBlockedTrack(track)) continue;
             if (MusicUnified.singerMatches(track.singer, singer)) {
                 kept.add(track);
                 continue;

@@ -1817,22 +1817,36 @@ public class ScriptManageFragment extends Fragment {
                 enable.setEnabled(!current);
                 enable.setOnClickListener(v -> setLocalizedCurrent(item));
                 actions.addView(enable, wrapWrap());
+                // 该包有操作进行中（更新排队/运行、体检/导出/回滚/删除持锁）
+                // 时禁用更新/体检/导出/回滚/删除，引擎互斥锁再兜底拒绝
+                boolean busy = packageDir != null && Localizer.isPackageBusy(packageDir);
+                if (!busy && !TextUtils.isEmpty(item.getOrigin())) {
+                    for (Localizer.Task task : tasks) {
+                        if (item.getOrigin().equals(task.url) && task.state != Localizer.State.DONE
+                                && task.state != Localizer.State.FAILED) { busy = true; break; }
+                    }
+                }
                 MaterialButton update = chip(getString(R.string.script_localize_update), false);
+                update.setEnabled(!busy);
                 update.setOnClickListener(v -> {
                     if (!TextUtils.isEmpty(item.getOrigin())) {
-                        Localizer.enqueue(item.getDisplayName(), item.getOrigin(), item.isProxy());
+                        // 传登记包目录：改别名后更新仍命中同一个包
+                        Localizer.enqueue(item.getDisplayName(), item.getOrigin(), item.isProxy(),
+                                packageDir == null ? null : packageDir.getAbsolutePath());
                         Notify.show(getString(R.string.script_localize_queued_done, 1));
                         refreshList();
                     }
                 });
                 actions.addView(update, chipParams());
                 MaterialButton check = chip(getString(R.string.script_localize_check), false);
+                check.setEnabled(!busy);
                 check.setOnClickListener(v -> checkLocalized(item.getId()));
                 actions.addView(check, chipParams());
                 MaterialButton reportButton = chip(getString(R.string.script_localize_report), false);
                 reportButton.setOnClickListener(v -> showLocalizeReport(item));
                 actions.addView(reportButton, chipParams());
                 MaterialButton export = chip(getString(R.string.script_localize_export), false);
+                export.setEnabled(!busy);
                 export.setOnClickListener(v -> exportLocalized(item));
                 actions.addView(export, chipParams());
                 MaterialButton copy = chip(getString(R.string.script_localize_copy_path), false);
@@ -1840,10 +1854,12 @@ public class ScriptManageFragment extends Fragment {
                 actions.addView(copy, chipParams());
                 if (packageDir != null && Localizer.hasBackup(packageDir)) {
                     MaterialButton rollback = chip(getString(R.string.script_localize_rollback), false);
+                    rollback.setEnabled(!busy);
                     rollback.setOnClickListener(v -> confirmRollback(item));
                     actions.addView(rollback, chipParams());
                 }
                 MaterialButton delete = chip(getString(R.string.script_localize_delete), false);
+                delete.setEnabled(!busy);
                 delete.setOnClickListener(v -> confirmDeleteLocalized(item));
                 actions.addView(delete, chipParams());
                 LinearLayout.LayoutParams actionsParams = matchWrap();

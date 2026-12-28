@@ -40,6 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -125,6 +126,7 @@ public final class Localizer {
         public volatile String message;
         public volatile String packageDir;
         public volatile String configFile;
+        public volatile String preferredPackageDir;
     }
 
     public interface Listener {
@@ -155,14 +157,31 @@ public final class Localizer {
     }
 
     public static Task enqueue(String name, String url, boolean proxy) {
+        return enqueue(name, url, proxy, null);
+    }
+
+    /**
+     * 入队本地化/更新。preferredPackageDir 为登记层已知的该源包目录（更新时
+     * 传），身份以 origin 为准、与显示名/别名无关。同 origin 已有排队/运行
+     * 任务时直接返回已有任务，不重复入队更新同一包。
+     */
+    public static Task enqueue(String name, String url, boolean proxy, String preferredPackageDir) {
+        String origin = url == null ? "" : url.trim();
         Task task = new Task();
         task.id = UUID.randomUUID().toString();
         task.name = name == null ? "" : name;
-        task.url = url == null ? "" : url.trim();
+        task.url = origin;
         task.proxy = proxy;
+        task.preferredPackageDir = preferredPackageDir;
         task.state = State.QUEUED;
         task.message = "排队中";
         synchronized (LOCK) {
+            for (Task existing : QUEUE) {
+                if (origin.equals(existing.url) && (existing.state == State.QUEUED
+                        || existing.state == State.RUNNING || existing.state == State.PAUSED)) {
+                    return existing;
+                }
+            }
             QUEUE.add(task);
             ensureDispatcherLocked();
             LOCK.notifyAll();
@@ -291,7 +310,7 @@ public final class Localizer {
                 task.reused = reused;
                 task.missing = missing;
                 notifyListener(task);
-            });
+            }, task.preferredPackageDir == null ? null : new File(task.preferredPackageDir));
             task.packageDir = r.packageDir;
             task.configFile = r.configFile;
             task.reused = r.reused;
@@ -407,6 +426,9 @@ public final class Localizer {
         boolean capped;          // 达到文件数/总量上限后不再收集
         boolean updateMode;      // 旧包与本次同源（manifest sourceUrl 相同），才启用防降级/回退
         int oldMissingCount = -1; // 旧包 manifest missing 数，-1 表示无旧包
+        int oldSiteCount = -1;    // 旧包 config sites 数，-1 表示无旧包/不可读
+        int oldLiveCount = -1;    // 旧包 config lives 数
+        int oldFileCount = -1;    // 旧包 manifest files 数
         final Map<String, String> notes = new ConcurrentHashMap<>(); // 未收集/未扫描原因 url->error，进 manifest missing
 
         void addNote(String url, String error) {
@@ -441,20 +463,232 @@ public final class Localizer {
         }
     }
 
+
+    // ---------- 包身份与互斥 ----------
+
+    /**
+     * 同一包操作互斥锁：本地化更新/体检/导出/回滚/删除/导入共用，
+     * 键为包身份（清单 packageId，或 origin 哈希），与目录名/别名无关，
+     * 旧目录包与新目录包同源同键。进行中再来直接拒绝（fail-fast），
+     * 调用方把文案提示给用户稍后再试，不排队堵线程、不并发损坏包。
+     * 同线程可重入（登记层删除时先持锁再调 deletePackage）。
+     */
+    public static final class PackageLock implements AutoCloseable {
+        private final ReentrantLock lock;
+        private boolean closed;
+
+        private PackageLock(ReentrantLock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() {
+            if (!closed) {
+                closed = true;
+                lock.unlock();
+            }
+        }
+    }
+
+    private static final Map<String, ReentrantLock> PACKAGE_LOCKS = new ConcurrentHashMap<>();
+
+    private static PackageLock acquirePackageLock(String key) throws IOException {
+        ReentrantLock lock = PACKAGE_LOCKS.computeIfAbsent(key, k -> new ReentrantLock());
+        if (!lock.tryLock()) {
+            throw new IOException("该本地化包正在更新/体检/导出/回滚/删除中，请稍后再试");
+        }
+        return new PackageLock(lock);
+    }
+
+    /** 按包目录取互斥锁（登记层删除等需要跨登记+删包持锁时用）。 */
+    public static PackageLock lockPackage(File packageDir) throws IOException {
+        return acquirePackageLock(packageLockKey(packageDir));
+    }
+
+    /** 该包是否有操作进行中（UI 禁用按钮用；引擎层仍以锁拒绝为准）。 */
+    public static boolean isPackageBusy(File packageDir) {
+        if (packageDir == null) return false;
+        ReentrantLock lock = PACKAGE_LOCKS.get(packageLockKey(packageDir));
+        return lock != null && lock.isLocked() && !lock.isHeldByCurrentThread();
+    }
+
+    private static String packageLockKey(File packageDir) {
+        if (packageDir == null) return "dir:null";
+        JsonObject manifest = readManifest(packageDir);
+        if (manifest != null) {
+            String pid = getString(manifest, "packageId");
+            if (!pid.isEmpty()) return "pkg:" + pid;
+            String source = getString(manifest, "sourceUrl");
+            if (!source.isEmpty()) return "pkg:" + packageId(source);
+        }
+        try {
+            return "dir:" + packageDir.getCanonicalPath();
+        } catch (Throwable e) {
+            return "dir:" + packageDir.getAbsolutePath();
+        }
+    }
+
+    /** 包身份：origin URL 的 SHA-256 前 12 位十六进制，与显示名/别名无关。 */
+    static String packageId(String origin) {
+        return sha256Hex(origin == null ? "" : origin.trim()).substring(0, 12);
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            return toHex(MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (Throwable e) {
+            return md5Hex(text.getBytes(StandardCharsets.UTF_8))
+                    + md5Hex((":" + text).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * 解析源的包目录：身份绑 origin，不绑显示名。
+     * 1) 登记层给的 preferredDir 清单 origin 相符 → 原地用它（旧目录包
+     *    不改名迁移，登记路径/当前配置不断，迁移零丢失）；
+     * 2) 本地化目录下扫描清单 origin/packageId 相符的已有包 → 原地续用
+     *    （含改别名前建的旧目录包，更新仍命中同一包走防降级）；
+     * 3) 都没有 → 新建 <显示名>-<origin 哈希> 目录，同名不同源各占一目录
+     *    互不覆盖；该名被其它内容占用时加长哈希后缀，绝不触碰占用者。
+     */
+    private static File resolvePackageDir(File baseDir, String name, String origin,
+                                          String identityId, File preferredDir) throws IOException {
+        String trimmedOrigin = origin == null ? "" : origin.trim();
+        if (preferredDir != null && hasManifest(preferredDir)
+                && ((!trimmedOrigin.isEmpty() && trimmedOrigin.equals(manifestSourceUrl(preferredDir)))
+                || identityId.equals(getString(readManifest(preferredDir), "packageId")))) {
+            return preferredDir;
+        }
+        File existing = findPackageByIdentity(baseDir, trimmedOrigin, identityId,
+                safeName(name, trimmedOrigin.isEmpty() ? identityId : trimmedOrigin));
+        if (existing != null) return existing;
+        String base = safeName(name, trimmedOrigin.isEmpty() ? identityId : trimmedOrigin);
+        String fullHash = trimmedOrigin.isEmpty() ? identityId : sha256Hex(trimmedOrigin);
+        for (int len : new int[]{12, 20, 32, 64}) {
+            if (len > fullHash.length()) break;
+            String suffix = "-" + fullHash.substring(0, len);
+            String head = base.length() + suffix.length() > 64
+                    ? base.substring(0, 64 - suffix.length()).trim() : base;
+            File candidate = new File(baseDir, head + suffix);
+            if (!candidate.exists()) return candidate;
+            if (hasManifest(candidate) && ((!trimmedOrigin.isEmpty()
+                    && trimmedOrigin.equals(manifestSourceUrl(candidate)))
+                    || identityId.equals(getString(readManifest(candidate), "packageId")))) {
+                return candidate;
+            }
+            // 被其它源/用户内容占用：加长后缀换目录，不覆盖、不删除占用者
+        }
+        throw new IOException("本地化包目录被其它内容占用，已取消以免覆盖其它包");
+    }
+
+    /** 扫描本地化目录找身份相符的已有包（排除 .backup/暂存/交换目录）。 */
+    private static File findPackageByIdentity(File baseDir, String origin,
+                                              String identityId, String plainName) {
+        File[] children = baseDir.listFiles();
+        if (children == null) return null;
+        File best = null;
+        int bestScore = -1;
+        long bestTime = -1;
+        for (File child : children) {
+            if (!child.isDirectory()) continue;
+            String dirName = child.getName();
+            if (dirName.endsWith(".backup") || dirName.contains(".staging-")
+                    || dirName.contains(".import-staging-") || dirName.contains(".swap-")) continue;
+            JsonObject manifest = readManifest(child);
+            if (manifest == null) continue;
+            boolean match = (!origin.isEmpty() && origin.equals(getString(manifest, "sourceUrl")))
+                    || identityId.equals(getString(manifest, "packageId"));
+            if (!match) continue;
+            // 优先哈希目录，其次旧纯名目录，再按清单时间取最新（历史孤儿不删）
+            int score = dirName.endsWith("-" + identityId) ? 2
+                    : dirName.equals(plainName) ? 1 : 0;
+            long time = 0;
+            try {
+                if (manifest.has("time")) time = manifest.get("time").getAsLong();
+            } catch (Throwable ignored) {
+            }
+            if (score > bestScore || (score == bestScore && time > bestTime)) {
+                best = child;
+                bestScore = score;
+                bestTime = time;
+            }
+        }
+        return best;
+    }
+
+    private static int configCount(JsonObject config, String key) {
+        return config != null && config.has(key) && config.get(key).isJsonArray()
+                ? config.getAsJsonArray(key).size() : 0;
+    }
+
+    /**
+     * 空/明显缩水判定，命中返回拒绝文案（保留旧包），否则 null。
+     * 空配置（无站点无直播）一律拒绝发布；同源更新时站点+直播总数或
+     * 成功文件数较旧包减少过半（旧包基数足够大时）视为源站删库/半删
+     * 拒绝发布。newFiles<0 表示下载前先行判定，只看配置。
+     */
+    static String shrinkReason(Engine engine, JsonObject config, int newFiles) {
+        int newSites = configCount(config, "sites");
+        int newLives = configCount(config, "lives");
+        if (newSites == 0 && newLives == 0) {
+            return engine.updateMode
+                    ? "更新已拒绝：源站返回的配置没有站点/直播（疑似删库或返回空配置），"
+                    + "为避免空包顶掉完好旧包已保留旧包，未做任何替换。"
+                    + "请检查源站状态后重试；如确认源站已清空，可删除本地包后重新本地化。"
+                    : "本地化已拒绝：源站返回的配置没有站点/直播（疑似删库或返回空配置），未发布空包。";
+        }
+        if (!engine.updateMode) return null;
+        int oldTotal = Math.max(0, engine.oldSiteCount) + Math.max(0, engine.oldLiveCount);
+        int newTotal = newSites + newLives;
+        if (engine.oldSiteCount >= 0 && oldTotal >= 4 && newTotal * 2 < oldTotal) {
+            return "更新已拒绝：新配置站点/直播从 " + oldTotal + " 个降到 " + newTotal
+                    + " 个（减少过半，疑似源站删库/半删），为避免降级已保留旧包，未做任何替换。"
+                    + "请检查源站状态后重试；如确认源站确实大幅删减，可删除本地包后重新本地化。";
+        }
+        if (newFiles >= 0 && engine.oldFileCount >= 10 && newFiles * 2 < engine.oldFileCount) {
+            return "更新已拒绝：新包成功文件从 " + engine.oldFileCount + " 个降到 " + newFiles
+                    + " 个（减少过半，疑似源站删库/半删），为避免降级已保留旧包，未做任何替换。"
+                    + "请检查网络或源站状态后重试，或先做体检补全。";
+        }
+        return null;
+    }
+
     // ---------- 主入口：本地化 ----------
 
     public static Result localize(String name, String url, boolean proxy, Progress progress) throws Exception {
-        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+        return localize(name, url, proxy, progress, null);
+    }
+
+    /**
+     * 本地化/更新一个源。包身份只绑 origin URL（目录名带 origin 哈希，
+     * 显示名/别名只作目录名前缀），同名不同源互不覆盖，改别名更新仍命中
+     * 同一个包并走防降级，不留孤儿。preferredDir 为登记层已知的该源包
+     * 目录，清单 origin 相符时优先原地更新。同一包与体检/导出/回滚/
+     * 删除/导入互斥，进行中直接拒绝并提示稍后再试，不并发损坏包。
+     */
+    public static Result localize(String name, String url, boolean proxy, Progress progress,
+                                  File preferredDir) throws Exception {
+        String origin = url == null ? "" : url.trim();
+        if (!(origin.startsWith("http://") || origin.startsWith("https://"))) {
             throw new IllegalArgumentException("接口地址必须是 http/https 链接");
         }
+        try (PackageLock ignored = acquirePackageLock("pkg:" + packageId(origin))) {
+            return localizeLocked(name, origin, proxy, progress, preferredDir);
+        }
+    }
+
+    private static Result localizeLocked(String name, String url, boolean proxy, Progress progress,
+                                         File preferredDir) throws Exception {
         Settings settings = settings();
         File baseDir = new File(settings.path);
         if (!baseDir.exists() && !baseDir.mkdirs()) throw new IOException("无法创建本地化目录：" + settings.path);
-        String safeName = safeName(name, url);
-        File packageDir = new File(baseDir, safeName);
+        File packageDir = resolvePackageDir(baseDir, name, url, packageId(url), preferredDir);
         String stamp = String.valueOf(System.currentTimeMillis());
-        File stagingDir = new File(baseDir, safeName + ".staging-" + stamp);
-        // 上一版备份固定为同级 <源名>.backup，保留不删，供 UI 回滚
+        File stagingParent = packageDir.getParentFile() == null ? baseDir : packageDir.getParentFile();
+        File stagingDir = new File(stagingParent,
+                packageDir.getName() + ".staging-" + packageId(url) + "-" + stamp);
+        // 上一版备份固定为同级 <包目录名>.backup，保留不删，供 UI 回滚
         File backupDir = backupDirOf(packageDir);
         deleteRecursively(stagingDir);
         if (!stagingDir.mkdirs()) throw new IOException("无法创建暂存目录");
@@ -469,6 +703,10 @@ public final class Localizer {
             JsonElement parsed = JsonParser.parseString(cleanJson(configText));
             if (!parsed.isJsonObject()) throw new IOException("接口 JSON 不是对象结构");
             JsonObject config = parsed.getAsJsonObject();
+            // 空/明显缩水配置先行拒绝（不等下载完）：源站删库/半删返回空配置
+            // 或站点大减时保留旧包，不让空包顶掉完好旧包
+            String earlyShrink = shrinkReason(engine, config, -1);
+            if (earlyShrink != null) throw new IOException(earlyShrink);
 
             // 保留原始备份（照 OK：sites_bac / lives_bac）
             if (config.has("sites") && !config.has("sites_bac")) {
@@ -522,6 +760,10 @@ public final class Localizer {
             // 8. 防降级：同源更新时新包未本地化数多于旧包则拒绝发布，保留旧包。
             // 下载失败但回退到旧包副本的文件已算成功，不计入；源站删库/半删时
             // 这里挡住把完好旧包换成降级包。拒绝以异常形式带警告文案给 UI。
+            int successFiles = 0;
+            for (Item item : engine.items.values()) if (item.success) successFiles++;
+            String shrink = shrinkReason(engine, config, successFiles);
+            if (shrink != null) throw new IOException(shrink);
             int effectiveMissing = effectiveMissing(engine);
             if (engine.updateMode && engine.oldMissingCount >= 0
                     && effectiveMissing > engine.oldMissingCount) {
@@ -605,6 +847,12 @@ public final class Localizer {
      * 只动包目录与它的 .backup 同级目录，两者都必须带本地化清单。
      */
     public static void rollback(File packageDir) throws IOException {
+        try (PackageLock ignored = lockPackage(packageDir)) {
+            rollbackLocked(packageDir);
+        }
+    }
+
+    private static void rollbackLocked(File packageDir) throws IOException {
         File backup = backupDirOf(packageDir);
         if (packageDir == null || !hasManifest(packageDir) || !hasBackup(packageDir)) {
             throw new IOException("没有可回滚的上一版备份");
@@ -651,6 +899,12 @@ public final class Localizer {
      */
     public static void deletePackage(File packageDir) throws IOException {
         if (packageDir == null) return;
+        try (PackageLock ignored = lockPackage(packageDir)) {
+            deletePackageLocked(packageDir);
+        }
+    }
+
+    private static void deletePackageLocked(File packageDir) throws IOException {
         File canonical = packageDir.getCanonicalFile();
         if (!hasManifest(canonical) || canonical.getParentFile() == null
                 || canonical.getCanonicalPath().length() <= 8) {
@@ -690,6 +944,7 @@ public final class Localizer {
     private static void writeManifest(Engine engine, String name, String sourceUrl) throws IOException {
         JsonObject manifest = new JsonObject();
         manifest.addProperty("v", 2);
+        manifest.addProperty("packageId", packageId(sourceUrl));
         manifest.addProperty("sourceUrl", sourceUrl);
         manifest.addProperty("name", name == null ? "" : name);
         manifest.addProperty("time", System.currentTimeMillis());
@@ -743,6 +998,20 @@ public final class Localizer {
         engine.oldMissingCount = manifestVersion < 2 ? Integer.MAX_VALUE
                 : manifest.has("missing") && manifest.get("missing").isJsonArray()
                 ? manifest.getAsJsonArray("missing").size() : 0;
+        engine.oldFileCount = manifest.has("files") && manifest.get("files").isJsonArray()
+                ? manifest.getAsJsonArray("files").size() : 0;
+        // 旧包 config 站点/直播数，供空/缩水防降级比较（与清单版本无关）
+        try {
+            File oldConfigFile = new File(engine.packageDir, CONFIG_NAME);
+            if (oldConfigFile.isFile()) {
+                JsonElement oldParsed = JsonParser.parseString(cleanJson(readText(oldConfigFile)));
+                if (oldParsed.isJsonObject()) {
+                    engine.oldSiteCount = configCount(oldParsed.getAsJsonObject(), "sites");
+                    engine.oldLiveCount = configCount(oldParsed.getAsJsonObject(), "lives");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         if (!manifest.has("files") || !manifest.get("files").isJsonArray()) return;
         for (JsonElement element : manifest.getAsJsonArray("files")) {
             if (!element.isJsonObject()) continue;
@@ -1529,6 +1798,12 @@ public final class Localizer {
      * 单项失败把原因写回 manifest 的 error 字段，剩余清单随结果返回。
      */
     public static RepairResult checkAndRepair(File packageDir, boolean proxy, Progress progress) throws Exception {
+        try (PackageLock ignored = lockPackage(packageDir)) {
+            return checkAndRepairLocked(packageDir, proxy, progress);
+        }
+    }
+
+    private static RepairResult checkAndRepairLocked(File packageDir, boolean proxy, Progress progress) throws Exception {
         JsonObject manifest = readManifest(packageDir);
         if (manifest == null) throw new IllegalStateException("该目录没有本地化清单，无法体检");
         Settings settings = settings();
@@ -2391,10 +2666,25 @@ public final class Localizer {
         if (packageDir == null || !hasManifest(packageDir)) {
             throw new IOException("不是本地化包，无法导出");
         }
+        try (PackageLock ignored = lockPackage(packageDir)) {
+            return exportPackageLocked(packageDir);
+        }
+    }
+
+    private static File exportPackageLocked(File packageDir) throws IOException {
         File canonical = packageDir.getCanonicalFile();
         File exportDir = new File(Path.root(), "Download/影视/导出");
         if (!exportDir.exists() && !exportDir.mkdirs()) throw new IOException("无法创建导出目录");
-        File zipFile = new File(exportDir, canonical.getName() + "-本地化包.zip");
+        // 导出文件名带包身份：同名不同源（旧目录包）导出互不覆盖
+        JsonObject manifest = readManifest(canonical);
+        String identity = getString(manifest, "packageId");
+        if (!identity.matches("[0-9a-fA-F]{8,64}")) identity = "";
+        if (identity.isEmpty() && !getString(manifest, "sourceUrl").isEmpty()) {
+            identity = packageId(getString(manifest, "sourceUrl"));
+        }
+        String zipBase = canonical.getName();
+        if (!identity.isEmpty() && !zipBase.endsWith("-" + identity)) zipBase = zipBase + "-" + identity;
+        File zipFile = new File(exportDir, zipBase + "-本地化包.zip");
         File temp = new File(exportDir, zipFile.getName() + ".part");
         List<File> files = new ArrayList<>();
         collectPackageFiles(canonical, files);
@@ -2482,6 +2772,7 @@ public final class Localizer {
         if (prefix == null) throw new IOException("压缩包内没有本地化清单，不是本地化整包");
         String manifestName = "";
         String origin = "";
+        String identityId = "";
         try (ZipFile zip = new ZipFile(zipFile)) {
             ZipEntry manifestEntry = zip.getEntry(prefix + MANIFEST_NAME);
             if (manifestEntry == null) throw new IOException("压缩包内没有本地化清单");
@@ -2489,19 +2780,53 @@ public final class Localizer {
             JsonElement parsed = JsonParser.parseString(cleanJson(
                     new String(bytes, StandardCharsets.UTF_8)));
             if (parsed.isJsonObject()) {
-                manifestName = getString(parsed.getAsJsonObject(), "name");
-                origin = getString(parsed.getAsJsonObject(), "sourceUrl");
+                JsonObject manifest = parsed.getAsJsonObject();
+                manifestName = getString(manifest, "name");
+                origin = getString(manifest, "sourceUrl").trim();
+                identityId = importIdentityId(manifest, origin);
             }
         }
+        if (identityId.isEmpty()) identityId = packageId(zipFile.getName());
+        // 身份绑 origin/清单 packageId：同名不同源导入各占一目录，
+        // 与该包的更新/体检/导出/回滚/删除互斥
+        try (PackageLock ignored = acquirePackageLock("pkg:" + identityId)) {
+            return importPackageZipLocked(zipFile, prefix, manifestName, origin, identityId);
+        }
+    }
+
+    /** 导入包身份：清单 packageId 优先，其次 origin 哈希，无 origin 时按清单文件清单哈希。 */
+    private static String importIdentityId(JsonObject manifest, String origin) {
+        // 清单不可信：packageId 只接受十六进制形态，防路径字符进目录名
+        String pid = getString(manifest, "packageId");
+        if (pid.matches("[0-9a-fA-F]{8,64}")) return pid.toLowerCase(Locale.ROOT);
+        if (origin != null && !origin.trim().isEmpty()) return packageId(origin);
+        StringBuilder seed = new StringBuilder(getString(manifest, "name"));
+        if (manifest.has("files") && manifest.get("files").isJsonArray()) {
+            List<String> urls = new ArrayList<>();
+            for (JsonElement element : manifest.getAsJsonArray("files")) {
+                if (element.isJsonObject()) {
+                    JsonObject entry = element.getAsJsonObject();
+                    urls.add(getString(entry, "url") + "|" + getString(entry, "path"));
+                }
+            }
+            Collections.sort(urls);
+            for (String url : urls) seed.append('\n').append(url);
+        }
+        return sha256Hex(seed.toString()).substring(0, 12);
+    }
+
+    private static ImportResult importPackageZipLocked(File zipFile, String prefix,
+                                                       String manifestName, String origin,
+                                                       String identityId) throws IOException {
         Settings settings = settings();
         File baseDir = new File(settings.path);
         if (!baseDir.exists() && !baseDir.mkdirs()) throw new IOException("无法创建本地化目录");
         String safe = safeName(manifestName, origin.isEmpty() ? zipFile.getName() : origin);
-        File packageDir = new File(baseDir, safe);
-        if (packageDir.exists() && !hasManifest(packageDir)) {
-            throw new IOException("同名目录已存在且不是本地化包，已取消导入：" + packageDir.getAbsolutePath());
-        }
-        File stagingDir = new File(baseDir, safe + ".import-staging-" + System.currentTimeMillis());
+        File packageDir = resolvePackageDir(baseDir,
+                manifestName.isEmpty() ? safe : manifestName, origin, identityId, null);
+        File stagingParent = packageDir.getParentFile() == null ? baseDir : packageDir.getParentFile();
+        File stagingDir = new File(stagingParent, packageDir.getName()
+                + ".import-staging-" + identityId + "-" + System.currentTimeMillis());
         deleteRecursively(stagingDir);
         if (!stagingDir.mkdirs()) throw new IOException("无法创建导入暂存目录");
         try {
@@ -2512,6 +2837,13 @@ public final class Localizer {
             JsonElement parsed = JsonParser.parseString(cleanJson(
                     readText(new File(stagingDir, CONFIG_NAME))));
             if (!parsed.isJsonObject()) throw new IOException("整包 config.json 结构异常，已取消导入");
+            // 给导入包清单补 packageId（旧包无此字段），后续互斥/识别按身份走
+            JsonObject stagingManifest = readManifest(stagingDir);
+            if (stagingManifest != null && getString(stagingManifest, "packageId").isEmpty()) {
+                stagingManifest.addProperty("packageId", identityId);
+                writeFileAtomic(new File(stagingDir, MANIFEST_NAME),
+                        GSON.toJson(stagingManifest).getBytes(StandardCharsets.UTF_8));
+            }
             File backupDir = backupDirOf(packageDir);
             boolean hadOld = packageDir.exists();
             deleteGuardedSibling(backupDir, packageDir);
@@ -2689,6 +3021,7 @@ public final class Localizer {
     }
 
     private static String getString(JsonObject obj, String key) {
+        if (obj == null) return "";
         try {
             return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsString() : "";
         } catch (Throwable e) {

@@ -36,8 +36,12 @@ public final class MusicSingerNames {
     // featuring 必须排在 feat 前且三者都要词尾边界：否则「featuring」被 feat
     // 先切出假歌手「uring」，「Feather」也被切成「her」。边界后允许一个句点
     // （feat. / ft.），句点须在边界外吃掉，否则下一段歌手名会带上「. 」。
+    // 全角分隔符（／＆｜＋）与半角同口径：国内源歌手串常用全角，
+    // 只认半角时整串成一个假歌手名、点开搜不到。乐队名本身含 &// 的
+    // （如 Simon & Garfunkel）与多歌手串无从区分，仍按分隔切，歌手页
+    // 过滤按任一位命中、组名歌曲仍能列出，只是标题是其中一位。
     private static final Pattern SEPARATOR = Pattern.compile(
-            "(?i)\\s*(?:[/、,，&;；|+]|\\b(?:featuring|feat|ft)\\b\\.?|\\s[xX×]\\s)\\s*");
+            "(?i)\\s*(?:[/／、,，&＆;；|｜+＋]|\\b(?:featuring|feat|ft)\\b\\.?|\\s[xX×]\\s)\\s*");
     private static final Set<String> UNKNOWN = new HashSet<>();
     /** 按下高亮：半透明紫，浅色播放页与壁纸玻璃卡上都看得见。 */
     private static final int HIGHLIGHT = 0x337C5CFF;

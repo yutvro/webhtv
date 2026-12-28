@@ -58,7 +58,9 @@ import java.util.regex.Pattern;
  *
  * <p>成人过滤不绕过：T4 数据全部经 SiteApi（内部 AdultFilter + 黑名单，音乐口径不变），
  * 洛雪平台歌单/榜单/歌手与歌曲、T4 歌曲名再按 AdultFilter 明确成人词口径复查一遍，
- * 热歌榜同样过滤。
+ * 热歌榜同样过滤。歌名/专辑带 explicit 整词标记的国内源版本与 Apple explicit
+ * 条目同口径：屏蔽开启时在合并前整条过滤，干净版独立保留可播，explicit 版
+ * 不得借干净版卡名/徽标混入候选播放（见 isAdultBlockedTrack/pruneAdultTrack）。
  */
 public final class MusicUnified {
 
@@ -96,6 +98,80 @@ public final class MusicUnified {
     public static final String KIND_CHART = "chart";
     public static final String KIND_ARTIST = "artist";
     public static final String KIND_ALBUM = "album";
+
+    /**
+     * explicit 版本标记（整词）：(Explicit)/[Explicit]/- Explicit/Explicit Version
+     * 等都算，Explicitly 这类正常英文词不算（词尾须非字母数字）。
+     * 国内源没有 Apple 的 trackExplicitness 字段，歌名/专辑里的这个标记就是
+     * 唯一信号；AdultFilter 明确成人词表不含 explicit，故音乐层单独判定，
+     * 不改全局成人词表（视频标题含 explicit 的口径不在本批范围）。
+     */
+    private static final Pattern EXPLICIT_VERSION_PATTERN =
+            Pattern.compile("(?i)(?<![a-z0-9])explicit(?![a-z0-9])");
+
+    /** 任一文本带 explicit 整词标记。 */
+    static boolean hasExplicitMarker(String... texts) {
+        if (texts == null) return false;
+        for (String text : texts) {
+            if (text != null && EXPLICIT_VERSION_PATTERN.matcher(text).find()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 歌曲是否被成人屏蔽（屏蔽关闭恒 false）：Apple explicit 字段、歌名/专辑
+     * explicit 整词标记、或 AdultFilter 明确成人词（歌名/歌手/专辑）任一命中。
+     * 歌手名本身叫 Explicit 不单独触发（只查歌名/专辑标记），防艺名误杀；
+     * 专辑带标记时整张专辑的歌都算 explicit 版（国内源常只在专辑名标版本）。
+     * 所有入池/合并/补搜/解析路径共用这一口径，合并前过滤、解析前复查。
+     */
+    public static boolean isAdultBlockedTrack(MusicTrack track) {
+        if (track == null || !AdultFilter.isEnabled()) return false;
+        return track.explicit
+                || hasExplicitMarker(track.name, track.album)
+                || AdultFilter.matchesExplicit(track.name, track.singer, track.album);
+    }
+
+    /**
+     * 合并卡是否被成人屏蔽：卡名/歌手/专辑命中，或任一候选命中。
+     * 展示/外部播放/补搜目标的整卡判定用它；要保留卡内干净候选时走
+     * pruneAdultTrack 先剔除 explicit 候选，不要整卡丢弃干净版。
+     */
+    public static boolean isAdultBlockedTrack(UnifiedTrack track) {
+        if (track == null || !AdultFilter.isEnabled()) return false;
+        if (hasExplicitMarker(track.name, track.album)
+                || AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
+            return true;
+        }
+        for (Candidate candidate : track.candidates) {
+            if (candidate != null && isAdultBlockedTrack(candidate.track)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 旧快照/缓存卡的成人修剪：卡名/专辑本身是 explicit 版整卡丢弃；
+     * 卡名干净但混有 explicit 候选时只剔除那些候选，干净候选独立保留可播。
+     * 剔除过候选时连带丢弃 Apple 试听/徽标（试听来源版本无从核对，
+     * 防国内源停用降级时播到 explicit 试听）；无干净候选且无可信试听返回 null。
+     * 屏蔽关闭原样返回，关屏蔽后重新搜索 explicit 版照常出现。
+     */
+    private static UnifiedTrack pruneAdultTrack(UnifiedTrack track) {
+        if (track == null || !AdultFilter.isEnabled()) return track;
+        if (hasExplicitMarker(track.name, track.album)
+                || AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
+            return null;
+        }
+        List<Candidate> kept = new ArrayList<>();
+        for (Candidate candidate : track.candidates) {
+            if (candidate != null && !isAdultBlockedTrack(candidate.track)) kept.add(candidate);
+        }
+        if (kept.size() == track.candidates.size()) return track;
+        if (kept.isEmpty()) return null;
+        return new UnifiedTrack(track.key, track.name, track.singer, track.album,
+                track.cover, track.durationMs, kept, new ArrayList<>(), "", "", "",
+                track.sourceOrder);
+    }
 
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(8, runnable -> {
         Thread thread = new Thread(runnable, "music-unified");
@@ -793,6 +869,10 @@ public final class MusicUnified {
     private static UnifiedTrack pruneDisabledTrack(UnifiedTrack track,
                                                    Set<String> keys, boolean lxEnabled) {
         if (track == null || track.candidates == null) return null;
+        // 旧快照先过成人修剪：explicit 候选剔除、explicit 卡整卡丢弃，
+        // 干净候选保留（屏蔽开启后切回旧列表也不残留 explicit 版）。
+        track = pruneAdultTrack(track);
+        if (track == null) return null;
         List<Candidate> kept = new ArrayList<>();
         for (Candidate candidate : track.candidates) {
             if (isCandidateEnabled(candidate, keys, lxEnabled)) kept.add(candidate);
@@ -845,21 +925,38 @@ public final class MusicUnified {
 
     private static MusicTrack prunePlayableTrack(MusicTrack track,
                                                  Set<String> keys, boolean lxEnabled) {
-        if (track == null || track.isLocal()) return track;
+        if (track == null) return null;
         List<MusicTrack> candidates = track.candidates();
         if (candidates.isEmpty()) {
-            return isTrackSourceEnabled(track, keys, lxEnabled) ? track : null;
+            // 单源旧队列/缓存：explicit 版屏蔽开启时不保留（本地下载同口径，
+            // 只修剪队列展示、不删文件，关屏蔽后恢复）；干净版照旧按源启停。
+            if (isAdultBlockedTrack(track)) return null;
+            return track.isLocal() || isTrackSourceEnabled(track, keys, lxEnabled)
+                    ? track : null;
         }
         List<MusicTrack> kept = new ArrayList<>();
         for (MusicTrack candidate : candidates) {
-            if (isTrackSourceEnabled(candidate, keys, lxEnabled)) kept.add(candidate);
+            if (isAdultBlockedTrack(candidate)) continue;
+            if (candidate.isLocal() || isTrackSourceEnabled(candidate, keys, lxEnabled)) {
+                kept.add(candidate);
+            }
         }
         if (kept.isEmpty()) return null;
-        if (kept.size() == candidates.size()) return track;
+        boolean representativeBlocked = AdultFilter.isEnabled()
+                && (hasExplicitMarker(track.name, track.album)
+                || AdultFilter.matchesExplicit(track.name, track.singer, track.album));
+        if (kept.size() == candidates.size() && !representativeBlocked) return track;
         MusicTrack playable = kept.get(0).copy();
-        if (!TextUtils.isEmpty(track.name)) playable.name = track.name;
-        if (!TextUtils.isEmpty(track.singer)) playable.singer = track.singer;
-        if (TextUtils.isEmpty(playable.album) && !TextUtils.isEmpty(track.album)) {
+        // 代表名是 explicit 版而候选干净时用候选自己的干净歌名/歌手，
+        // 不拿 explicit 卡名包装干净音频，也不反过来。
+        if (!representativeBlocked && !TextUtils.isEmpty(track.name)) {
+            playable.name = track.name;
+        }
+        if (!representativeBlocked && !TextUtils.isEmpty(track.singer)) {
+            playable.singer = track.singer;
+        }
+        if (!representativeBlocked && TextUtils.isEmpty(playable.album)
+                && !TextUtils.isEmpty(track.album)) {
             playable.album = track.album;
         }
         if (TextUtils.isEmpty(playable.cover) && !TextUtils.isEmpty(track.cover)) {
@@ -1261,6 +1358,7 @@ public final class MusicUnified {
         List<TrackBuilder> builders = new ArrayList<>();
         for (Candidate candidate : ordered) {
             MusicTrack track = candidate.track;
+            if (isAdultBlockedTrack(track)) continue;
             String nameKey = normalize(track.name);
             if (nameKey.isEmpty()) continue;
             String singerKey = singerKey(track, candidate.sourceLabel);
@@ -1497,8 +1595,7 @@ public final class MusicUnified {
         if (raw != null) {
             for (MusicTrack track : raw) {
                 if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
-                if (AdultFilter.isEnabled()
-                        && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
+                if (isAdultBlockedTrack(track)) continue;
                 if (TextUtils.isEmpty(track.source)) track.source = item.platformId;
                 track.sourceLabel = item.sourceLabel;
                 track.qualityLabel = quality;
@@ -1637,7 +1734,11 @@ public final class MusicUnified {
             Episode episode = episodes.get(i);
             if (episode == null || TextUtils.isEmpty(episode.getUrl())) continue;
             String name = TextUtils.isEmpty(episode.getName()) ? detail.getName() : episode.getName();
-            if (AdultFilter.isEnabled() && AdultFilter.matchesExplicit(name)) continue;
+            // 集名或专辑（详情名）带 explicit 标记都算 explicit 版，合并前过滤；
+            // 同容器里的干净版集名不带标记，独立保留。
+            if (AdultFilter.isEnabled() && (hasExplicitMarker(name, detail.getName())
+                    || AdultFilter.matchesExplicit(name, detail.getActor(),
+                    detail.getName()))) continue;
             MusicTrack track = new MusicTrack();
             track.source = "t4";
             track.t4SiteKey = site.getKey();
@@ -1748,14 +1849,17 @@ public final class MusicUnified {
                         failure = MusicT4.shortName(site) + "：" + messageOf(e);
                     }
                 }
-                SearchResult snapshot;
                 synchronized (state) {
                     state.candidates.addAll(found);
                     if (failure != null) state.failures.put(site.getKey(), failure);
                     state.done++;
-                    snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
+                    SearchResult snapshot = afterPrimaryLocked(token, state, callback, query,
+                            state.snapshot(query));
+                    // 锁内投递：快照生成序即主线程队列序。锁外投递时两线程
+                    // 可乱序入队，旧快照覆盖新快照（补搜期 doneSources 不变，
+                    // UI 的已搜源数守卫挡不住）。post 只入队不执行回调，无死锁。
+                    post(token, () -> callback.onUpdate(snapshot));
                 }
-                post(token, () -> callback.onUpdate(snapshot));
             });
         }
         for (MusicPlatforms.Platform platform : platforms) {
@@ -1771,14 +1875,14 @@ public final class MusicUnified {
                         failure = platform.name + "：" + messageOf(e);
                     }
                 }
-                SearchResult snapshot;
                 synchronized (state) {
                     state.candidates.addAll(found);
                     if (failure != null) state.failures.put(LX_SITE_PREFIX + platform.id, failure);
                     state.done++;
-                    snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
+                    SearchResult snapshot = afterPrimaryLocked(token, state, callback, query,
+                            state.snapshot(query));
+                    post(token, () -> callback.onUpdate(snapshot));
                 }
-                post(token, () -> callback.onUpdate(snapshot));
             });
         }
         if (includeApple) {
@@ -1790,13 +1894,13 @@ public final class MusicUnified {
                     } catch (Exception ignored) {
                         // Apple 是补充目录：单区超时/失败静默降级，不记失败源、不报错。
                     }
-                    SearchResult snapshot;
                     synchronized (state) {
                         state.appleTracks.addAll(found);
                         state.done++;
-                        snapshot = afterPrimaryLocked(token, state, callback, query, state.snapshot(query));
+                        SearchResult snapshot = afterPrimaryLocked(token, state, callback,
+                                query, state.snapshot(query));
+                        post(token, () -> callback.onUpdate(snapshot));
                     }
-                    post(token, () -> callback.onUpdate(snapshot));
                 });
             }
         }
@@ -1807,17 +1911,15 @@ public final class MusicUnified {
      * Apple 单区搜索：成人过滤口径与洛雪平台歌曲一致（明确成人词），不绕过屏蔽；
      * 另加 Apple 自带 explicit 标记（track/collectionExplicitness），屏蔽开启时
      * explicit 条目整条丢弃（不挂徽标、不成试听卡），关闭时保留。
-     * 收藏/最近的既有条目不走这里，行为不动。
+     * 收藏/最近的既有条目不走这里；explicit 版在解析层另有守卫（见 resolveSync）。
      */
     private static List<MusicTrack> searchApple(String country, String query) throws IOException {
         List<MusicTrack> tracks = AppleMusicApi.search(query, country);
         List<MusicTrack> kept = new ArrayList<>();
         if (tracks == null) return kept;
-        boolean blockAdult = AdultFilter.isEnabled();
         for (MusicTrack track : tracks) {
             if (track == null || TextUtils.isEmpty(track.name)) continue;
-            if (blockAdult && (track.explicit
-                    || AdultFilter.matchesExplicit(track.name, track.singer, track.album))) continue;
+            if (isAdultBlockedTrack(track)) continue;
             kept.add(track);
         }
         return kept;
@@ -1896,8 +1998,7 @@ public final class MusicUnified {
             MusicTrack track = tracks.get(i);
             if (candidates.size() >= MAX_SEARCH_TRACKS_PER_PLATFORM) break;
             if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
-            if (AdultFilter.isEnabled()
-                    && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
+            if (isAdultBlockedTrack(track)) continue;
             track.sourceLabel = platform.name;
             track.qualityLabel = quality;
             // 原始序 = 平台返回序号（平台自己的相关性序），同档 tiebreak 用。
@@ -2022,13 +2123,10 @@ public final class MusicUnified {
     /** 补搜目标：相关性序前 N 首仅试听；成人屏蔽开启时明确成人词条目不补搜。 */
     private static List<UnifiedTrack> previewTargets(List<UnifiedTrack> tracks) {
         List<UnifiedTrack> targets = new ArrayList<>();
-        boolean blockAdult = AdultFilter.isEnabled();
         for (UnifiedTrack track : tracks) {
             if (targets.size() >= MAX_BACKFILL_TRACKS) break;
             if (!track.isPreviewOnly()) continue;
-            if (blockAdult && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) {
-                continue;
-            }
+            if (isAdultBlockedTrack(track)) continue;
             targets.add(track);
         }
         return targets;
@@ -2059,7 +2157,7 @@ public final class MusicUnified {
                 queries.add(name);
                 withSinger.add(false);
                 String original = target.singer == null ? ""
-                        : target.singer.split("[/、&，,;；|]")[0].trim();
+                        : target.singer.split("[/／、&＆，,;；|｜+＋]")[0].trim();
                 if (!original.isEmpty() && !original.equals(preferred)) {
                     queries.add(name + " " + original);
                     withSinger.add(true);
@@ -2107,7 +2205,6 @@ public final class MusicUnified {
                 if (!token.isCancelled()) {
                     // 主线程只做延时触发，快照合并仍放主池算，不卡 UI、不占补搜池。
                     App.post(() -> EXECUTOR.execute(() -> {
-                        SearchResult snapshot;
                         synchronized (state) {
                             if (!state.backfilling || token.isCancelled()
                                     || System.currentTimeMillis() < state.backfillDeadlineMs) {
@@ -2115,10 +2212,10 @@ public final class MusicUnified {
                             }
                             state.backfilling = false;
                             state.backfillWatchdogFired = true;
-                            snapshot = state.snapshot(query);
+                            SearchResult snapshot = state.snapshot(query);
+                            // 锁内投递保序，理由同主源快照。
+                            post(token, () -> callback.onUpdate(snapshot));
                         }
-                        SearchResult update = snapshot;
-                        post(token, () -> callback.onUpdate(update));
                     }), BACKFILL_DEADLINE_MS);
                 }
             }
@@ -2141,8 +2238,7 @@ public final class MusicUnified {
         List<Candidate> matched = new ArrayList<>();
         boolean expired = token.isCancelled()
                 || System.currentTimeMillis() > deadlineMs;
-        if (!expired && !(AdultFilter.isEnabled() && AdultFilter.matchesExplicit(
-                unit.target.name, unit.target.singer, unit.target.album))) {
+        if (!expired && !isAdultBlockedTrack(unit.target)) {
             try {
                 List<Candidate> found = new ArrayList<>();
                 if (unit.site != null) {
@@ -2205,10 +2301,12 @@ public final class MusicUnified {
             } else if (added > 0) {
                 snapshot = state.snapshot(query);
             }
-        }
-        if (snapshot != null) {
-            SearchResult update = snapshot;
-            post(token, () -> callback.onUpdate(update));
+            if (snapshot != null) {
+                // 锁内投递保序：补搜快照 doneSources 恒为 total，锁外投递
+                // 乱序时旧的 backfilling 快照可盖掉 complete 快照。
+                SearchResult update = snapshot;
+                post(token, () -> callback.onUpdate(update));
+            }
         }
     }
 
@@ -2221,8 +2319,7 @@ public final class MusicUnified {
     private static boolean isBackfillMatch(Candidate candidate, BackfillUnit unit) {
         MusicTrack track = candidate.track;
         if (track == null || TextUtils.isEmpty(track.name)) return false;
-        if (AdultFilter.isEnabled()
-                && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) return false;
+        if (isAdultBlockedTrack(track)) return false;
         UnifiedTrack target = unit.target;
         String candidateSingerKey = aggregateSingerKey(track, candidate.sourceLabel);
         String targetSingerKey = matchSingerKey(target.singer);
@@ -2260,6 +2357,9 @@ public final class MusicUnified {
         List<TrackBuilder> builders = new ArrayList<>();
         for (Candidate candidate : candidates) {
             MusicTrack track = candidate.track;
+            // 合并前过滤 explicit 版：干净版独立成卡可播，explicit 候选
+            // 不进任何卡的候选表，合并不能绕过屏蔽（入池层已过滤，这里兜底）。
+            if (isAdultBlockedTrack(track)) continue;
             String nameKey = aggregate ? matchKey(track.name) : normalize(track.name);
             if (nameKey.isEmpty()) continue;
             String singerKey = aggregate
@@ -2316,17 +2416,27 @@ public final class MusicUnified {
      */
     static List<UnifiedTrack> attachApple(List<UnifiedTrack> domestic,
                                           List<MusicTrack> appleTracks, String query) {
+        // 成人屏蔽在匹配前双边过滤：explicit 的 Apple 条目不挂徽标/不成卡，
+        // explicit 的国内卡（或混有 explicit 候选的卡先修剪）不与干净版
+        // Apple 合并成可播卡；干净版国内卡/Apple 条目独立保留。
+        // 入池层已过滤，这里兜住屏蔽中途开启时已入池的旧条目。
+        List<UnifiedTrack> domesticCards = new ArrayList<>();
+        for (UnifiedTrack track : domestic) {
+            UnifiedTrack pruned = pruneAdultTrack(track);
+            if (pruned != null) domesticCards.add(pruned);
+        }
         // 三区定序：US→HK→CN 稳定排序，代表条目/徽标序固定，不看哪区先返回。
         List<MusicTrack> ordered = new ArrayList<>();
         for (MusicTrack apple : appleTracks) {
-            if (apple != null && !TextUtils.isEmpty(apple.name)) ordered.add(apple);
+            if (apple != null && !TextUtils.isEmpty(apple.name)
+                    && !isAdultBlockedTrack(apple)) ordered.add(apple);
         }
         ordered.sort(Comparator.comparingInt(MusicUnified::appleRegionRank));
         // 预计算国内卡匹配键（knownSinger 只算一次，且不分配 sourceLabels）。
-        List<String> domesticNameKeys = new ArrayList<>(domestic.size());
-        List<String> domesticVariantKeys = new ArrayList<>(domestic.size());
-        List<String> domesticSingerKeys = new ArrayList<>(domestic.size());
-        for (UnifiedTrack track : domestic) {
+        List<String> domesticNameKeys = new ArrayList<>(domesticCards.size());
+        List<String> domesticVariantKeys = new ArrayList<>(domesticCards.size());
+        List<String> domesticSingerKeys = new ArrayList<>(domesticCards.size());
+        for (UnifiedTrack track : domesticCards) {
             domesticNameKeys.add(matchKey(track.name));
             domesticVariantKeys.add(variantKey(track.name));
             domesticSingerKeys.add(knownSingerKey(track));
@@ -2368,7 +2478,7 @@ public final class MusicUnified {
                 }
             }
         }
-        List<UnifiedTrack> result = new ArrayList<>(domestic);
+        List<UnifiedTrack> result = new ArrayList<>(domesticCards);
         // 国内卡的 Apple 附加信息（下标对齐 result 前段），匹配后统一重建不可变卡。
         Map<Integer, List<String>> matchedLabels = new HashMap<>();
         Map<Integer, MusicTrack> matchedApple = new HashMap<>();
@@ -2377,8 +2487,8 @@ public final class MusicUnified {
             MusicTrack apple = entry.track;
             int best = -1;
             long bestDiff = Long.MAX_VALUE;
-            for (int i = 0; i < domestic.size(); i++) {
-                UnifiedTrack track = domestic.get(i);
+            for (int i = 0; i < domesticCards.size(); i++) {
+                UnifiedTrack track = domesticCards.get(i);
                 // 歌手、时长双未知（任一边缺失即无从核对）只剩歌名相同：不匹配。
                 boolean singerVerifiable = !domesticSingerKeys.get(i).isEmpty()
                         && !entry.singerKey.isEmpty();
@@ -2551,6 +2661,7 @@ public final class MusicUnified {
     /** 版本标记词：括号里含这些词的是不同版本，变体剥离时保留整段。 */
     private static final String[] VERSION_MARKERS = {
             "live", "remix", "acoustic", "instrumental", "karaoke", "demo", "sped",
+            "explicit", "clean",
             "slowed", "nightcore", "medley", "cover", "version", "伴奏", "现场",
             "不插电", "纯音乐", "演奏", "串烧", "翻唱", "铃声", "片段", "dj版", "夜店"
     };
@@ -2591,7 +2702,7 @@ public final class MusicUnified {
     /** 歌手别名主名键：取第一位、去 feat/括号，再查别名表，未登记原样规范化。 */
     static String canonicalSingerKey(String singer) {
         if (TextUtils.isEmpty(singer)) return "";
-        String first = singer.split("[/、&，,;；|]")[0];
+        String first = singer.split("[/／、&＆，,;；|｜+＋]")[0];
         first = stripFeat(first);
         first = first.replaceAll("[(（\\[【][^)）\\]】]*[)）\\]】]", " ");
         String norm = relevanceNormalize(first);
@@ -2610,7 +2721,7 @@ public final class MusicUnified {
         String targetCanonical = canonicalSingerKey(target);
         if (targetCanonical.isEmpty()) return false;
         String targetNorm = relevanceNormalize(target);
-        for (String part : singer.split("(?i)[/、&，,;；|+]|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b")) {
+        for (String part : singer.split("(?i)[/／、&＆，,;；|｜+＋]|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b")) {
             if (targetCanonical.equals(canonicalSingerKey(part))) return true;
             for (String form : singerForms(part)) {
                 if (form.equals(targetCanonical) || form.equals(targetNorm)) return true;
@@ -2626,7 +2737,7 @@ public final class MusicUnified {
     private static List<String> singerForms(String singer) {
         List<String> forms = new ArrayList<>();
         if (TextUtils.isEmpty(singer)) return forms;
-        String first = singer.split("[/、&，,;；|]")[0];
+        String first = singer.split("[/／、&＆，,;；|｜+＋]")[0];
         String norm = relevanceNormalize(stripFeat(first));
         if (!norm.isEmpty()) forms.add(norm);
         String full = relevanceNormalize(singer);
@@ -2657,7 +2768,7 @@ public final class MusicUnified {
                 if (c >= '一' && c <= '鿿') return main;
             }
         }
-        return singer.split("[/、&，,;；|]")[0].trim();
+        return singer.split("[/／、&＆，,;；|｜+＋]")[0].trim();
     }
 
     /**
@@ -2688,6 +2799,15 @@ public final class MusicUnified {
         return tokens;
     }
 
+    /** 文本是否含汉字（多词覆盖判定里中文词走子串、英文词走整词）。 */
+    private static boolean hasCjk(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '一' && c <= '鿿') return true;
+        }
+        return false;
+    }
+
     /**
      * 相关性排序键（字典序元组，严禁跨字段加分）：旧版歌名/歌手/专辑/逐词
      * 分数相加后按 score/100 分档再比可播，歌手+专辑+逐词可把歌名仅前缀/
@@ -2704,6 +2824,12 @@ public final class MusicUnified {
      * 查询词与歌名词编辑距离足够小（长词容 1–2 个字母差，见 fuzzyMatch 阈值）
      * 时歌名档升到 4（与包含档同级，仍低于前缀/完全相等），模糊相似度作
      * 元组末位在同档内细排；短词不升档，防无关歌靠一字之差误升。
+     * <p>多词查询整体优先：模糊升档须覆盖多数查询词（精确或近似命中数过半），
+     * 单个近似词（如搜 Shape of You 时歌名只有 Shapes）不升到包含档；
+     * 歌名命中两个以上查询词、或歌名命中一词且歌名+歌手+专辑覆盖过半
+     * （歌名+歌手式查询，如「周杰伦 晴天」对晴天/周杰伦）落 3 档，
+     * 只命中单个词/单字的歌名最高 2 档，不得压过整体/多词命中。
+     * 单词查询（晴天、hashwalon）口径不变。
      * 版本降档：歌名/专辑带伴奏/Instrumental/Karaoke/Remix/Live/翻唱/Cover/
      * Tribute 等标记、而查询没带版本词时，歌手档之后降一档——同名同歌手档时
      * 原唱/录音室版在前、伴奏版靠后；查询本身带版本词（用户就想找伴奏）不降。
@@ -2742,10 +2868,14 @@ public final class MusicUnified {
             // 且歌手档在其后区分同子串的无关歌（杰伦 vs 晴天+周杰伦）。
             nameTier = 2;
         }
-        int[] fuzzy = fuzzyMatch(queryTokens(variantName(track.name)), tokens);
-        if (nameTier < 4 && fuzzy[1] == 1) {
+        List<String> nameTokens = queryTokens(variantName(track.name));
+        int[] fuzzy = fuzzyMatch(nameTokens, tokens);
+        if (nameTier < 4 && fuzzy[1] == 1
+                && (tokens.size() <= 1 || fuzzy[2] * 2 > tokens.size())) {
             // 拼写近似升到包含档：hashwalon→Hoshwalon 这类一字之差不再与
             // 无关歌同档靠长度排；仍低于前缀/完全相等，精确命中恒在前。
+            // 多词查询须多数词被精确/近似覆盖才升：Shapes 单词近似
+            // Shape of You 里的一个词，不许顶到整体命中前面。
             nameTier = 4;
         }
         int singerTier = 0;
@@ -2766,6 +2896,28 @@ public final class MusicUnified {
         for (String token : tokens) {
             if (nameNorm.contains(token) || variantNorm.contains(token)
                     || singers.contains(token) || albumNorm.contains(token)) coverage++;
+        }
+        if (tokens.size() > 1 && nameTier < 4) {
+            // 多词整体优先：歌名整词命中数（英文按歌名词整词比，防 of 命中
+            // soft 这类子串假覆盖；中文词按子串比，晴天命中晴天娃娃）。
+            int nameCoverage = 0;
+            for (String token : tokens) {
+                if (nameTokens.contains(token)
+                        || (hasCjk(token) && (nameNorm.contains(token)
+                        || variantNorm.contains(token)))) {
+                    nameCoverage++;
+                }
+            }
+            if (nameCoverage >= 2
+                    || (nameCoverage >= 1 && coverage * 2 > tokens.size())) {
+                // 多词命中（Shape of My Heart 对 Shape of You 命中两词）或
+                // 歌名+歌手覆盖过半（周杰伦 晴天 对晴天/周杰伦）落 3 档。
+                nameTier = Math.max(nameTier, 3);
+            } else {
+                // 只命中单个词/单字（歌名 You、Shape、Shapes）最高 2 档，
+                // 不压过上面的多词命中，更不压过整体精确/前缀/包含档。
+                nameTier = Math.min(nameTier, 2);
+            }
         }
         int penalty = versionPenalty(track, queryNorm, tokens);
         return new int[]{nameTier, singerTier, penalty, albumTier, coverage, fuzzy[0]};
@@ -2806,35 +2958,43 @@ public final class MusicUnified {
 
     /**
      * 模糊相似度：每个查询词（长度≥2）与歌名词逐一算编辑距离相似度取最佳，
-     * 再对查询词取平均，放大 1000 倍作元组末位。返回 {相似度, 是否可升档}：
-     * 升档阈值防误升无关歌——词长≥5 且距离≤1，或词长≥8 且距离≤2
+     * 再对查询词取平均，放大 1000 倍作元组末位。
+     * 返回 {相似度, 是否有近似命中, 被覆盖的查询词数}：覆盖 = 该词与某歌名词
+     * 精确相等或近似命中，多词升档靠它判多数覆盖（见 relevanceKey）。
+     * 近似阈值防误升无关歌——词长≥5 且距离≤1，或词长≥8 且距离≤2
      * （hashwalon/hoshwalon 距离1升档；晴天/情天这类短词一字之差不升）。
      */
     private static int[] fuzzyMatch(List<String> nameTokens, List<String> tokens) {
         int counted = 0;
+        int covered = 0;
         double total = 0;
         boolean promotable = false;
         for (String token : tokens) {
             if (token.length() < 2) continue;
             counted++;
             double best = 0;
+            boolean tokenCovered = false;
             for (String nameToken : nameTokens) {
                 if (nameToken.length() < 2 || nameToken.length() > 40 || token.length() > 40) continue;
                 int distance = editDistance(token, nameToken);
                 int maxLength = Math.max(token.length(), nameToken.length());
                 double similarity = 1.0 - (double) distance / maxLength;
                 if (similarity > best) best = similarity;
-                // 只认近似命中（距离≥1）：多词查询里一个词精确命中（如 Shape of You
-                // 里的 Shape）不升档，否则 Shape of My Heart 会被抬到包含档。
+                if (distance == 0) tokenCovered = true;
+                // 只认近似命中（距离≥1）作升档信号：多词查询里一个词精确命中
+                // （如 Shape of You 里的 Shape）本身不升档，否则 Shape of My
+                // Heart 会被抬到包含档；精确命中只计入覆盖数。
                 if (distance >= 1 && ((maxLength >= 5 && distance <= 1)
                         || (maxLength >= 8 && distance <= 2))) {
                     promotable = true;
+                    tokenCovered = true;
                 }
             }
+            if (tokenCovered) covered++;
             total += best;
         }
-        if (counted == 0) return new int[]{0, 0};
-        return new int[]{(int) Math.round(total / counted * 1000), promotable ? 1 : 0};
+        if (counted == 0) return new int[]{0, 0, 0};
+        return new int[]{(int) Math.round(total / counted * 1000), promotable ? 1 : 0, covered};
     }
 
     /** 编辑距离（歌名词/查询词都很短，O(n·m) 可接受，锁内调用）。 */
@@ -3008,6 +3168,11 @@ public final class MusicUnified {
         List<MusicTrack> candidates = new ArrayList<>();
         if (!track.candidates().isEmpty()) candidates.addAll(track.candidates());
         else candidates.add(track);
+        // 解析层复查成人屏蔽：旧队列/收藏里代表名干净、候选是 explicit 版
+        // 时不播 explicit 音频，只在干净候选间容灾；全是 explicit 版直接
+        // 报错（不删收藏/下载，关屏蔽后可播）。本地文件同口径。
+        candidates.removeIf(MusicUnified::isAdultBlockedTrack);
+        if (candidates.isEmpty()) throw new IOException("该歌曲已被成人内容屏蔽");
         candidates.sort(Comparator.comparingInt(MusicUnified::candidateRank).reversed());
         List<String> failures = new ArrayList<>();
         Set<String> tried = new HashSet<>();
@@ -3164,8 +3329,7 @@ public final class MusicUnified {
         for (MusicTrack track : tracks) {
             if (candidates.size() >= MAX_HOT_TRACKS_PER_SOURCE) break;
             if (track == null || TextUtils.isEmpty(track.id) || TextUtils.isEmpty(track.name)) continue;
-            if (AdultFilter.isEnabled()
-                    && AdultFilter.matchesExplicit(track.name, track.singer, track.album)) continue;
+            if (isAdultBlockedTrack(track)) continue;
             if (TextUtils.isEmpty(track.source)) track.source = platform.id;
             track.sourceLabel = platform.name;
             track.qualityLabel = quality;
@@ -3292,7 +3456,7 @@ public final class MusicUnified {
     private static String singerKey(MusicTrack track, String sourceLabel) {
         String singer = track.singer == null ? "" : track.singer.trim();
         if (singer.isEmpty() || singer.equals(sourceLabel)) return "";
-        String first = singer.split("[/、&，,;；|]")[0];
+        String first = singer.split("[/／、&＆，,;；|｜+＋]")[0];
         int feat = first.toLowerCase(Locale.ROOT).indexOf("feat");
         if (feat > 0) first = first.substring(0, feat);
         return normalize(first);

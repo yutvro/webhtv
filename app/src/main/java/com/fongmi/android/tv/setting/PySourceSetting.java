@@ -21,6 +21,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -306,6 +307,27 @@ public class PySourceSetting {
         Registry registry = load();
         Item item = registry.find(id);
         if (item == null) return;
+        // 本地化包先取互斥锁再动登记：包正在更新/体检/导出/回滚时拒绝
+        // 删除且登记原样保留，不出现登记已删、包还在（或反之）的半状态
+        Localizer.PackageLock packageLock = null;
+        if (!TextUtils.isEmpty(item.getLocalPath())) {
+            File parent = new File(item.getLocalPath()).getParentFile();
+            if (parent != null && Localizer.hasManifest(parent)) {
+                try {
+                    packageLock = Localizer.lockPackage(parent);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e.getMessage());
+                }
+            }
+        }
+        try {
+            deleteLocked(registry, item);
+        } finally {
+            if (packageLock != null) packageLock.close();
+        }
+    }
+
+    private static void deleteLocked(Registry registry, Item item) {
         registry.getItems().remove(item);
         // 删的是当前接口/回退目标时清掉登记，避免残留 id 指向已删包
         if (item.getId().equals(registry.getCurrentInterface())) {
@@ -318,7 +340,7 @@ public class PySourceSetting {
         }
         save(registry);
         if (!item.isUrl()) deleteFiles(item.getId());
-        deleteLocalizedPackage(item);
+        deleteLocalizedPackage(item, registry);
     }
 
     // ---------------------------------------------------------------- 本地化
@@ -336,7 +358,9 @@ public class PySourceSetting {
         if (item == null) throw new IllegalArgumentException(App.get().getString(R.string.setting_py_source_not_found));
         if (!item.isUrl()) throw new IllegalArgumentException("该条目已经是本地文件");
         if ("URL".equals(item.getType())) {
-            Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getUrl(), item.isProxy(), null);
+            // 已有同源本地包时原地更新它（身份绑 origin，改别名不换包）
+            Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getUrl(),
+                    item.isProxy(), null, localizedDirForOrigin(item.getUrl()));
             registerLocalized(item.getDisplayName(), result.configFile, item.getUrl(), item.isProxy());
             return result.files;
         }
@@ -387,12 +411,22 @@ public class PySourceSetting {
             if (!TextUtils.isEmpty(originUrl) && originUrl.equals(item.getOrigin())
                     && !TextUtils.isEmpty(item.getLocalPath())) { target = item; break; }
         }
-        if (target == null) {
+        if (target == null && TextUtils.isEmpty(originUrl)) {
+            for (Item item : registry.getItems()) {
+                if (config.getAbsolutePath().equals(item.getLocalPath())) { target = item; break; }
+            }
+        }
+        boolean isNew = target == null;
+        if (isNew) {
             target = newItem();
             registry.getItems().add(target);
         }
         target.setType("URL");
-        target.setName(resolveName(name, stripExtension(config.getParentFile() == null ? config.getName() : config.getParentFile().getName())));
+        // 更新已有包不覆盖名称/别名：改别名后更新仍是同一个包，
+        // 显示名只在新建登记时取本次传入名
+        if (isNew || TextUtils.isEmpty(target.getName())) {
+            target.setName(resolveName(name, stripExtension(config.getParentFile() == null ? config.getName() : config.getParentFile().getName())));
+        }
         target.setFile(config.getName());
         target.setLocalPath(config.getAbsolutePath());
         target.setUrl("");
@@ -422,7 +456,11 @@ public class PySourceSetting {
     public static int updateLocalized(String id) throws Exception {
         Item item = findItem(id);
         if (item == null || TextUtils.isEmpty(item.getOrigin())) throw new IllegalArgumentException("没有原始接口地址，无法更新");
-        Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getOrigin(), item.isProxy(), null);
+        // 传登记的包目录：身份绑 origin/包目录，别名怎么改都更新同一个包
+        File preferred = TextUtils.isEmpty(item.getLocalPath()) ? null
+                : new File(item.getLocalPath()).getParentFile();
+        Localizer.Result result = Localizer.localize(item.getDisplayName(), item.getOrigin(),
+                item.isProxy(), null, preferred);
         registerLocalized(item.getDisplayName(), result.configFile, item.getOrigin(), item.isProxy());
         return result.files;
     }
@@ -434,12 +472,35 @@ public class PySourceSetting {
         return Localizer.checkAndRepair(new File(item.getLocalPath()).getParentFile(), item.isProxy(), null);
     }
 
-    private static void deleteLocalizedPackage(Item item) {
+    /** 已登记的同源本地包目录（无则 null），供本地化原地更新。 */
+    private static File localizedDirForOrigin(String origin) {
+        if (TextUtils.isEmpty(origin)) return null;
+        for (Item item : load().getItems()) {
+            if (origin.equals(item.getOrigin()) && !TextUtils.isEmpty(item.getLocalPath())) {
+                File parent = new File(item.getLocalPath()).getParentFile();
+                if (parent != null && Localizer.hasManifest(parent)) return parent;
+            }
+        }
+        return null;
+    }
+
+    private static void deleteLocalizedPackage(Item item, Registry registryAfterRemoval) {
         try {
             if (item == null || TextUtils.isEmpty(item.getLocalPath())) return;
             File parent = new File(item.getLocalPath()).getCanonicalFile().getParentFile();
+            if (parent == null) return;
+            // 历史同名冲突可能两个条目指向同一包目录：还有其它条目指向它
+            // 时只删本条目登记，绝不连带删掉另一个源的包
+            for (Item other : registryAfterRemoval.getItems()) {
+                if (TextUtils.isEmpty(other.getLocalPath())) continue;
+                File otherParent = new File(other.getLocalPath()).getCanonicalFile().getParentFile();
+                if (parent.equals(otherParent)) {
+                    SpiderDebug.log("py-source", "localized package shared, keep files dir=%s", parent.getAbsolutePath());
+                    return;
+                }
+            }
             // 只删带清单的包目录本身与它的 .backup，守卫在 Localizer.deletePackage
-            if (parent != null) Localizer.deletePackage(parent);
+            Localizer.deletePackage(parent);
         } catch (Throwable e) {
             SpiderDebug.log("py-source", "delete localized package failed error=%s", e.toString());
         }
