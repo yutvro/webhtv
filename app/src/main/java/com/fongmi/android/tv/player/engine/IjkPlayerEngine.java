@@ -53,7 +53,10 @@ public class IjkPlayerEngine implements PlayerEngine {
 
     @Override
     public void release() {
-        player.release();
+        try {
+            player.release();
+        } catch (Throwable ignored) {
+        }
     }
 
     public void setFirstFrameFallbackListener(
@@ -65,7 +68,12 @@ public class IjkPlayerEngine implements PlayerEngine {
     @Override
     public Player rebuild(Player.Listener listener) {
         int currentDecode = getDecode();
-        player.release();
+        try {
+            player.release();
+        } catch (Throwable ignored) {
+            // A wedged native release must not block rebuilding
+            // a fresh player (engine fallback path).
+        }
         PlaybackTrace.log("player-engine", getPlaybackTraceId(), "rebuild ijk decode=%d", currentDecode);
         return player = buildPlayer(currentDecode, listener);
     }
@@ -163,7 +171,10 @@ public class IjkPlayerEngine implements PlayerEngine {
 
     @Override
     public void stop() {
-        player.stop();
+        try {
+            player.stop();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -174,7 +185,11 @@ public class IjkPlayerEngine implements PlayerEngine {
 
     @Override
     public boolean isLive() {
-        return player.getStreamSceneDecision().live();
+        // Effective live (scene live or the per-item latch), not raw
+        // scene live: the shared live guard reads this, and raw scene
+        // live needs a fresh media manifest, so it dropped out
+        // mid-stall when manifest refresh stopped.
+        return player.isLive();
     }
 
     @Override

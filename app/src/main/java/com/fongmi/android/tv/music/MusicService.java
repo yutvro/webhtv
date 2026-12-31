@@ -39,10 +39,13 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.impl.CustomTarget;
 import com.fongmi.android.tv.music.bean.MusicTrack;
 import com.fongmi.android.tv.utils.ImgUtil;
+import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
 import com.github.catvod.net.OkHttp;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /** 后台音乐前台服务；播放时才通过当前洛雪音源解析地址。 */
 public class MusicService extends Service implements Player.Listener, AudioManager.OnAudioFocusChangeListener {
@@ -60,6 +63,10 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     private static final String CHANNEL_ID = "music_playback";
     private static final int NOTIFICATION_ID = 7311;
+    /** 一首歌播放器层面自动换路（换音质/线路/来源）上限，防整列坏源无限重试。 */
+    private static final int MAX_FAILOVER_ATTEMPTS = 12;
+    /** 缓冲看门狗：prepare 后这么久还没播起来视为该路地址不可用，自动换下一路。 */
+    private static final long BUFFERING_TIMEOUT_MS = 25_000;
 
     /** 当前运行实例；退出 App 时靠它同步停播放器/清通知，不等 onDestroy 派发。 */
     private static volatile MusicService instance;
@@ -89,6 +96,20 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     private boolean focusGranted;
     private boolean resumeAfterFocus;
     private int generation;
+    /** 正在解析地址（播放器尚无媒体项）：publish 的 loading 必须包含它，否则转圈被进度回调冲掉。 */
+    private boolean resolving;
+    /** 解析期间用户按了暂停：地址回来只 prepare 不自动播放。 */
+    private boolean pauseWhenReady;
+    /** 本首歌已播失败的尝试键（来源+线路+音质），换路解析时排除。切歌/手动重播时重置。 */
+    private final Set<String> failedAttempts = new HashSet<>();
+    /** 本首歌已解析失败的候选标识，换路解析时跳过（由 MusicUnified 回填）。 */
+    private final Set<String> skippedCandidates = new HashSet<>();
+    private int failoverAttempts;
+    private String currentAttemptKey = "";
+    /** 换路后要恢复到的位置（中途断流换源不从头播）；0 表示从头。 */
+    private long resumePositionMs;
+    private boolean failoverToastShown;
+    private Runnable bufferingWatchdog;
 
     private final Runnable progress = new Runnable() {
         @Override
@@ -168,6 +189,8 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     public void onDestroy() {
         if (instance == this) instance = null;
         handler.removeCallbacks(progress);
+        cancelBufferingWatchdog();
+        resolving = false;
         generation++;
         // 兜底清通知：无论走 shutdown、stopService 还是系统销毁，都不留音乐通知。
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -188,20 +211,39 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     @Override
     public void onPlaybackStateChanged(int state) {
-        if (state == Player.STATE_ENDED) MusicPlayer.autoNext();
-        else publish();
+        if (state == Player.STATE_ENDED) {
+            cancelBufferingWatchdog();
+            MusicPlayer.autoNext();
+        } else {
+            // 中途长时间缓冲（断流假死）同样走看门狗换路；恢复 READY 撤狗。
+            if (state == Player.STATE_BUFFERING && !resolving) armBufferingWatchdog(generation);
+            else if (state == Player.STATE_READY) cancelBufferingWatchdog();
+            publish();
+        }
     }
 
     @Override
     public void onIsPlayingChanged(boolean isPlaying) {
+        if (isPlaying) {
+            // 真正播起来了：撤缓冲看门狗，换路恢复位置已消费。
+            cancelBufferingWatchdog();
+            resumePositionMs = 0;
+        }
         publish();
         startForegroundNotification();
     }
 
+    /**
+     * 播放器报错（典型 Source error：解析返回了地址但 403/404/过期/格式不对，
+     * 解析层以为成功）：不直接报错停住，把这一路（来源+线路+音质）排除后
+     * 自动换下一路续试，全部试完才报最终失败。旧逻辑只写 error 等 UI 重试，
+     * UI 重试又按同一排序拿到同一条死链，等于没换源。
+     */
     @Override
     public void onPlayerError(PlaybackException error) {
-        MusicPlayer.update(false, false, position(), duration(), "播放失败：" + error.getMessage());
-        startForegroundNotification();
+        cancelBufferingWatchdog();
+        String detail = error.getMessage() == null ? "" : error.getMessage();
+        failover(detail.isEmpty() ? "播放器报错" : detail);
     }
 
     @Override
@@ -221,33 +263,57 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         publish();
     }
 
+    /** 新鲜播放一首歌（点歌/切歌/手动重播）：重置换路状态，从最高音质候选开始。 */
     private void playCurrent() {
+        failedAttempts.clear();
+        skippedCandidates.clear();
+        failoverAttempts = 0;
+        currentAttemptKey = "";
+        resumePositionMs = 0;
+        failoverToastShown = false;
+        pauseWhenReady = false;
+        playCurrentInternal();
+    }
+
+    /**
+     * 解析并播放当前歌曲。解析走统一层容灾（多源候选逐个试、单源失败跨源搜索恢复），
+     * 且排除本首歌已播失败的尝试与已解析失败的候选；本地文件也在统一层优先命中，
+     * 本地播不了时同样能换到在线来源，不再单独走一条无容灾的本地路径。
+     */
+    private void playCurrentInternal() {
         MusicTrack track = MusicPlayer.current();
         if (track == null || player == null) return;
         int token = ++generation;
+        cancelBufferingWatchdog();
+        resolving = true;
         player.stop();
         player.clearMediaItems();
-        MusicPlayer.update(false, true, 0, track.durationMs, "");
+        MusicPlayer.update(false, true, resumePositionMs, track.durationMs, "");
         startForegroundNotification();
+        // 排除集快照：解析在后台线程读，主线程后续换路往集合里加不影响本次。
+        Set<String> excludedSnapshot = new HashSet<>(failedAttempts);
         Task.execute(() -> {
             try {
-                // 已下载歌曲优先播本地文件（离线）；其余走统一层容灾解析：
-                // 带多源候选时按音质排序逐个试（失败换源），无候选时兼容旧的单源解析。
-                MusicT4.Resolved resolved;
-                if (track.isLocal() && new java.io.File(track.localPath).exists()) {
-                    resolved = new MusicT4.Resolved(Uri.fromFile(new java.io.File(track.localPath)).toString(), null);
-                } else {
-                    resolved = MusicUnified.resolveSync(track).resolved;
-                }
+                MusicUnified.ResolvedTrack resolvedTrack =
+                        MusicUnified.resolveSyncExcluding(track, excludedSnapshot, skippedCandidates);
+                MusicT4.Resolved resolved = resolvedTrack.resolved;
                 handler.post(() -> {
                     if (token != generation || player == null) return;
+                    resolving = false;
+                    if (resolved == null || resolved.url == null || resolved.url.isEmpty()) {
+                        // 空地址不直接报错停住：排除这一路自动换下一路。
+                        currentAttemptKey = resolvedTrack.attemptKey;
+                        failover("播放地址为空");
+                        return;
+                    }
+                    currentAttemptKey = resolvedTrack.attemptKey;
                     if (!requestFocus()) {
-                        MusicPlayer.update(false, false, 0, track.durationMs, "无法获取音频焦点");
+                        finalError(track, "无法获取音频焦点");
                         return;
                     }
                     MediaItem mediaItem = new MediaItem.Builder()
                             .setUri(resolved.url)
-                            .setMediaId(track.id)
+                            .setMediaId(track.id == null ? "" : track.id)
                             .setMediaMetadata(new MediaMetadata.Builder()
                                     .setTitle(track.name)
                                     .setArtist(track.singer)
@@ -263,18 +329,84 @@ public class MusicService extends Service implements Player.Listener, AudioManag
                     }
                     player.prepare();
                     player.setPlaybackSpeed(MusicPlayer.speed());
-                    player.play();
+                    if (resumePositionMs > 0) player.seekTo(resumePositionMs);
+                    // 用户已暂停时换路回来仍保持暂停，直到用户按播放/切歌才清标志。
+                    if (pauseWhenReady) player.pause();
+                    else player.play();
+                    armBufferingWatchdog(token);
                     publish();
                     startForegroundNotification();
                 });
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // 线程池未捕获异常在 Android 上会杀进程；解析失败只报本首歌失败。
+                // 走到这里说明候选+跨源搜索恢复都已试完，是最终失败，不再静默。
                 handler.post(() -> {
                     if (token != generation) return;
-                    MusicPlayer.update(false, false, 0, track.durationMs, e.getMessage());
-                    startForegroundNotification();
+                    resolving = false;
+                    String message = e.getMessage();
+                    finalError(track, message == null || message.isEmpty() ? "解析失败" : message);
                 });
             }
         });
+    }
+
+    /**
+     * 播放器层换路：当前这一路（来源+线路+音质）播不了时排除它，自动解析下一路。
+     * 中途断流时记住位置，换源后从原位置续播。试满上限才报最终失败；
+     * 换路期间保持 loading 状态，UI 的失败重试/切下一首不会提前介入。
+     */
+    private void failover(String reason) {
+        MusicTrack track = MusicPlayer.current();
+        if (track == null || player == null) return;
+        long pos = position();
+        if (pos > 3_000) resumePositionMs = pos;
+        if (!currentAttemptKey.isEmpty()) failedAttempts.add(currentAttemptKey);
+        currentAttemptKey = "";
+        if (failoverAttempts >= MAX_FAILOVER_ATTEMPTS) {
+            finalError(track, "已自动尝试其它音质/线路/来源仍无法播放（" + reason + "）");
+            return;
+        }
+        failoverAttempts++;
+        if (!failoverToastShown) {
+            failoverToastShown = true;
+            Notify.show("当前来源无法播放，正在自动切换其它来源…");
+        }
+        MusicPlayer.update(false, true, resumePositionMs, track.durationMs, "");
+        playCurrentInternal();
+    }
+
+    /** 最终失败：写错误状态（播放页显示）+ 弹一次提示（列表/迷你条/后台也不静默）。 */
+    private void finalError(MusicTrack track, String message) {
+        cancelBufferingWatchdog();
+        resolving = false;
+        String text = message == null || message.isEmpty() ? "播放失败" : message;
+        if (!text.startsWith("播放失败")) text = "播放失败：" + text;
+        MusicPlayer.update(false, false, position(), track == null ? duration() : track.durationMs, text);
+        String name = track == null || track.name == null || track.name.isEmpty() ? "这首歌" : "《" + track.name + "》";
+        Notify.show(name + text);
+        startForegroundNotification();
+    }
+
+    /** 缓冲看门狗：地址给了播放器却长时间播不起来（假死/极慢），按播不了处理换下一路。 */
+    private void armBufferingWatchdog(int token) {
+        cancelBufferingWatchdog();
+        bufferingWatchdog = () -> {
+            if (token != generation || player == null || resolving || pauseWhenReady) return;
+            if (player.isPlaying() || player.getPlaybackState() == Player.STATE_ENDED) return;
+            if (player.getPlaybackState() == Player.STATE_BUFFERING
+                    || player.getPlaybackState() == Player.STATE_IDLE
+                    || (player.getPlaybackState() == Player.STATE_READY && player.getPlayWhenReady())) {
+                failover("加载超时");
+            }
+        };
+        handler.postDelayed(bufferingWatchdog, BUFFERING_TIMEOUT_MS);
+    }
+
+    private void cancelBufferingWatchdog() {
+        if (bufferingWatchdog != null) {
+            handler.removeCallbacks(bufferingWatchdog);
+            bufferingWatchdog = null;
+        }
     }
 
     /** 带请求头的数据源（T4 站点直链常要 Referer/UA），本地/文件地址走默认数据源兜底。 */
@@ -285,6 +417,7 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     }
 
     private void pause() {
+        pauseWhenReady = true;
         if (player != null) player.pause();
         publish();
         startForegroundNotification();
@@ -292,7 +425,14 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     private void resume() {
         if (player == null) return;
-        if (player.getMediaItemCount() == 0) {
+        pauseWhenReady = false;
+        if (resolving) {
+            // 地址还在解析：清暂停标志即可，解析回来会自动播放，不重复发起解析。
+            publish();
+            return;
+        }
+        if (player.getMediaItemCount() == 0 || !MusicPlayer.error().isEmpty()) {
+            // 无媒体项或已是最终失败状态：重新解析（死链上直接 play() 恢复不了）。
             playCurrent();
             return;
         }
@@ -308,6 +448,8 @@ public class MusicService extends Service implements Player.Listener, AudioManag
     private void shutdown() {
         if (instance == this) instance = null;
         generation++;
+        resolving = false;
+        cancelBufferingWatchdog();
         resumeAfterFocus = false;
         if (player != null) {
             player.stop();
@@ -351,7 +493,10 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     private void publish() {
         if (player == null) return;
-        MusicPlayer.update(player.isPlaying(), player.getPlaybackState() == Player.STATE_BUFFERING, position(), duration(), MusicPlayer.error());
+        // loading 含解析阶段：旧逻辑只看 BUFFERING，解析期间进度回调每 500ms
+        // 把转圈冲掉，用户以为没反应/假死，还会重复点播放发起第二次解析。
+        boolean loading = resolving || player.getPlaybackState() == Player.STATE_BUFFERING;
+        MusicPlayer.update(player.isPlaying(), loading, position(), duration(), MusicPlayer.error());
     }
 
     private long position() {
@@ -376,8 +521,12 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         // 已 shutdown/销毁后，封面加载等异步回调不许再把通知挂回来。
         if (instance != this) return;
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        else startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            else startForeground(NOTIFICATION_ID, notification);
+        } catch (RuntimeException ignored) {
+            // 后台启动前台服务被系统拒绝时只丢通知，不连累正在播放的音乐崩进程。
+        }
     }
 
     private Notification buildNotification() {

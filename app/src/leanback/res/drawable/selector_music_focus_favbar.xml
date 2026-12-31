@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 收藏·最近焦点：框与半条按钮边界一致 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/shape_music_focus_favbar" android:state_focused="true" />
+</selector>

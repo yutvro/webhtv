@@ -20,6 +20,7 @@ import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
+import com.github.catvod.net.OkHttpLogPolicy;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Util;
 
@@ -30,6 +31,7 @@ import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -98,8 +100,20 @@ public final class MpvHlsProxy extends NanoHTTPD {
     // bytes, so a slow-but-moving playlist body is unaffected.
     private static final long MANIFEST_TIMEOUT_SECONDS = 8L;
 
+    // Live segment fetches fail fast too: the shared client allows
+    // 15s connect / 30s read and fetch() retries once, so one hung
+    // live segment could hold the demuxer for ~90s, far past a short
+    // live window. Read timeout is inactivity between bytes, so a
+    // slow-but-moving segment is unaffected; 10s with no byte is a
+    // dead connection, and failing lets the demuxer refresh the
+    // playlist instead of waiting on an expired segment. VOD,
+    // preload and progressive reads keep the looser client.
+    private static final long LIVE_SEGMENT_CONNECT_TIMEOUT_SECONDS = 8L;
+    private static final long LIVE_SEGMENT_READ_TIMEOUT_SECONDS = 10L;
+
     private final OkHttpClient client;
     private final OkHttpClient manifestClient;
+    private final OkHttpClient liveSegmentClient;
     private final int kernel;
     private final MpvHlsCacheCoordinator cacheCoordinator;
     private final Map<Integer, Session> sessions;
@@ -143,6 +157,11 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 .connectTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build();
+        liveSegmentClient = client.newBuilder()
+                .connectTimeout(LIVE_SEGMENT_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(LIVE_SEGMENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(LIVE_SEGMENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build();
         sessions = new ConcurrentHashMap<>();
         sessionStats = new ConcurrentHashMap<>();
@@ -827,7 +846,9 @@ public final class MpvHlsProxy extends NanoHTTPD {
                     return cached;
                 }
             }
-            okhttp3.Response response = fetch(owner, target.url, forwardedRange, !targetPlaylist);
+            SessionStats itemStats = stats(target.sessionId);
+            boolean liveSegment = !targetPlaylist && itemStats.seenPlaylist && !itemStats.vod;
+            okhttp3.Response response = fetch(owner, target.url, forwardedRange, !targetPlaylist, liveSegment);
             ResponseBody body = response.body();
             if (body == null) {
                 recordItemResponse(target.sessionId, response.code(), target.url);
@@ -906,6 +927,10 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     private okhttp3.Response fetch(Session session, String url, @Nullable String range, boolean identityEncoding) throws IOException {
+        return fetch(session, url, range, identityEncoding, false);
+    }
+
+    private okhttp3.Response fetch(Session session, String url, @Nullable String range, boolean identityEncoding, boolean liveSegment) throws IOException {
         // One bounded retry for transient upstream failures. Live playlist
         // refreshes and segment GETs are idempotent, and a single dropped
         // connection or 5xx otherwise reaches the demuxer as a fatal HLS
@@ -923,13 +948,21 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 }
             }
             try {
-                okhttp3.Response response = fetchOnce(session, url, range, identityEncoding);
+                okhttp3.Response response = fetchOnce(session, url, range, identityEncoding, liveSegment);
                 if (response.code() < 500 || attempt == 1) return response;
                 SpiderDebug.log(TAG, "fetch retry code=%d url=%s", response.code(), shortUrl(url));
                 response.close();
             } catch (IOException e) {
                 failure = e;
                 if (attempt == 1) throw e;
+                // A manifest/live-segment timeout already burned the
+                // fail-fast budget (8-10s); retrying doubles it past a
+                // short live window. Fail now so the demuxer refreshes
+                // the playlist. Fast failures (connect reset, 5xx)
+                // still get the one retry.
+                boolean failFast = liveSegment
+                        || isManifestFetch(url, range, identityEncoding);
+                if (failFast && e instanceof InterruptedIOException) throw e;
                 SpiderDebug.log(TAG, "fetch retry errorType=%s url=%s",
                         e.getClass().getSimpleName(), shortUrl(url));
             }
@@ -937,7 +970,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
         throw failure == null ? new IOException("proxy fetch failed") : failure;
     }
 
-    private okhttp3.Response fetchOnce(Session session, String url, @Nullable String range, boolean identityEncoding) throws IOException {
+    private okhttp3.Response fetchOnce(Session session, String url, @Nullable String range, boolean identityEncoding, boolean liveSegment) throws IOException {
         Request.Builder builder = new Request.Builder().url(url);
         for (Map.Entry<String, String> entry : session.headers.entrySet()) {
             if (TextUtils.isEmpty(entry.getKey()) || TextUtils.isEmpty(entry.getValue())) continue;
@@ -946,7 +979,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
         if (identityEncoding) builder.header("Accept-Encoding", "identity");
         if (!TextUtils.isEmpty(range)) builder.header("Range", range);
         OkHttpClient fetchClient = isManifestFetch(url, range, identityEncoding)
-                ? manifestClient : client;
+                ? manifestClient : liveSegment ? liveSegmentClient : client;
         return fetchClient.newCall(builder.build()).execute();
     }
 
@@ -1850,8 +1883,16 @@ public final class MpvHlsProxy extends NanoHTTPD {
     }
 
     private static String shortUrl(String value) {
-        if (value == null || value.length() <= 120) return value;
-        return value.substring(0, 120) + "...";
+        // Never log the raw URL: segment/playlist URLs carry auth
+        // query values, and the export redactor only masked up to the
+        // first '&', leaving token-like parameters in shared logs
+        // (2026-12-31 log). Scheme + hashed host + extension only.
+        if (value == null) return "<none>";
+        try {
+            return OkHttpLogPolicy.redactUri(URI.create(value));
+        } catch (Throwable ignored) {
+            return "<redacted len=" + value.length() + ">";
+        }
     }
 
     private static String resolveMediaKey(String mediaKey, String url) {

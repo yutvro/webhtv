@@ -251,8 +251,17 @@ public final class MusicPlayer {
 
     private static void start(Intent intent) {
         Context context = App.get();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent);
-        else context.startService(intent);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent);
+            else context.startService(intent);
+        } catch (RuntimeException e) {
+            // 后台切歌/通知栏操作时系统可能拒绝启动前台服务；服务已在跑时退回普通启动，
+            // 仍失败只丢本次命令，不崩进程。
+            try {
+                context.startService(intent);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private static void notifyChanged() {

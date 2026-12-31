@@ -16,6 +16,16 @@ public class DiagnosticTextTest {
         assertTrue(safe.contains("\\n"));
     }
 
+    @Test public void queryParameterValuesAfterMaskedUrlAreRedacted() {
+        // Regression: url=[redacted]&id=<token> kept the token because
+        // the secret pass stops at '&' and 'id' is not a secret name.
+        String safe = DiagnosticText.clean(
+                "item url=https://example.test/seg.ts?x=1&id=QUERY_SECRET&tk=TK_SECRET end").text();
+        assertFalse(safe.contains("QUERY_SECRET"));
+        assertFalse(safe.contains("TK_SECRET"));
+        assertFalse(safe.contains("example.test"));
+    }
+
     @Test public void localSuggestionsRetainOnlyOrigins() {
         assertEquals(java.util.List.of("https://example.test:8443"), DiagnosticText.origins("https://user:pass@example.test:8443/private?token=SECRET"));
         assertFalse(DiagnosticText.clean("https://example.test/private").text().contains("example.test"));

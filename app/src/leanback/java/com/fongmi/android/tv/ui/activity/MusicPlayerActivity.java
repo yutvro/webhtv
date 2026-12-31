@@ -1481,7 +1481,8 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
 
     private void loadLyrics(MusicTrack track) {
         scrolledLyricLine = -1;
-        lyricTrackId = track.id;
+        lyricTrackId = track.id == null ? "" : track.id;
+        String lyricId = lyricTrackId;
         lyricItems = null;
         binding.lyricLine.setText("");
         lyricAdapter.setItems(null);
@@ -1493,15 +1494,15 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                         ? MusicLyrics.load(track)
                         : MusicPlatforms.api(track.source).lyrics(track.id);
                 App.post(() -> {
-                    if (!track.id.equals(lyricTrackId)) return;
+                    if (!lyricId.equals(lyricTrackId) || isFinishing() || isDestroyed()) return;
                     lyricItems = lyrics;
                     lyricAdapter.setItems(lyrics);
                     updateLyricsPanel();
                     refreshProgress();
                 });
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 App.post(() -> {
-                    if (!track.id.equals(lyricTrackId)) return;
+                    if (!lyricId.equals(lyricTrackId) || isFinishing() || isDestroyed()) return;
                     lyricAdapter.setItems(null);
                     updateLyricsPanel();
                 });

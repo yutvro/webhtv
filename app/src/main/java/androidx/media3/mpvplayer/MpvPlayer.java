@@ -454,6 +454,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private double cachedEstimatedVfFps;
     private float cachedContentFrameRate;
     private float lastRequestedFrameRate = Float.NaN;
+    // Some vendor frameworks report SDK >= R but lack
+    // Surface.setFrameRate(FII)V (2026-12-31 TV log: NoSuchMethodError
+    // on every apply). Latch process-wide after the first linkage
+    // failure instead of retrying and logging on every size/rate change.
+    private static volatile boolean surfaceFrameRateUnsupported;
     private int lastFrameRateCompatibility = -1;
     private int lastFrameRateStrategy = -1;
     private long cachedDecoderDroppedFrames;
@@ -4111,6 +4116,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void requestSurfaceFrameRate(Surface target, float rate, int compatibility, int strategy) {
+        if (surfaceFrameRateUnsupported) return;
         if (target == lastFrameRateSurface
                 && Math.abs(rate - lastRequestedFrameRate) <= FRAME_RATE_REQUEST_EPSILON
                 && compatibility == lastFrameRateCompatibility
@@ -4122,7 +4128,16 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             lastFrameRateCompatibility = compatibility;
             lastFrameRateStrategy = strategy;
             SpiderDebug.log("mpv", "surface frame rate request=%.3f mode=%s", rate, MpvPerformanceSetting.getFrameRateText());
+        } catch (LinkageError e) {
+            surfaceFrameRateUnsupported = true;
+            SpiderDebug.log("mpv", "surface frame rate unsupported rate=%.3f error=%s action=disable-for-process", rate, e.getMessage());
         } catch (Throwable e) {
+            // Record the attempt so the same rate is not retried on
+            // every surface/size callback; a rate change retries once.
+            lastFrameRateSurface = target;
+            lastRequestedFrameRate = rate;
+            lastFrameRateCompatibility = compatibility;
+            lastFrameRateStrategy = strategy;
             SpiderDebug.log("mpv", "surface frame rate request failed rate=%.3f error=%s", rate, e.getMessage());
         }
     }
@@ -4390,7 +4405,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (currentLikelyHls) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(appendLoadOption(currentKnownLive || currentAuthQueryEndpoint ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption), liveStartOption)});
-        } else if (currentOpaqueEndpoint) {
+        } else if (currentOpaqueEndpoint || (currentKnownLive && !currentLikelyDash)) {
+            // Known-live with no HLS marker (2026-12-31 log:
+            // knownLive=true hls=false proxied=false) previously got no
+            // live load options at all and kept the 1s configured
+            // readahead, so demuxer cache stayed under ~1s at the edge.
+            // The opaque options carry only cache/readahead/cache-pause,
+            // no forced demuxer format, so progressive live is safe too.
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(appendLoadOption(LIVE_OPAQUE_LOAD_OPTIONS, startOption), liveStartOption)});
         } else if (currentLikelyDash) {
@@ -5019,28 +5040,30 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         // navigation; underruns just stutter instead of freezing.
         safeSetPropertyString("file-local-options/cache-pause", "no");
         // Covers first-time live discovered only after FILE_LOADED (the
-        // known-live loadfile options already cap these). File-local and
-        // lower-only, so VOD/config values are never raised.
+        // known-live loadfile options already set these). File-local
+        // live targets: a shallow configured readahead is raised for
+        // this file only, the next VOD load keeps configured values.
         if (waitMs < config.rebufferMs()) {
             safeSetPropertyString("file-local-options/cache-pause-wait",
                     String.format(Locale.US, "%.3f", waitMs / SECONDS_TO_MS));
         }
         int cacheSeconds = MpvStartupBufferPolicy.cacheSeconds(true, config.cacheSeconds());
-        if (cacheSeconds < config.cacheSeconds()) {
+        if (cacheSeconds != config.cacheSeconds()) {
             safeSetPropertyString("file-local-options/cache-secs",
                     String.valueOf(cacheSeconds));
         }
         int readaheadSeconds = MpvStartupBufferPolicy.readaheadSeconds(
                 true, config.demuxerReadaheadSeconds());
-        if (readaheadSeconds < config.demuxerReadaheadSeconds()) {
+        if (readaheadSeconds != config.demuxerReadaheadSeconds()) {
             safeSetPropertyString("file-local-options/demuxer-readahead-secs",
                     String.valueOf(readaheadSeconds));
         }
         PlaybackTrace.log("mpv", playbackTraceId,
-                "live buffer capped waitMs=%d cacheSecs=%d readaheadSecs=%d streamKind=%s durationMs=%d effectiveWait=%s effectiveCacheSecs=%s",
+                "live buffer capped waitMs=%d cacheSecs=%d readaheadSecs=%d streamKind=%s durationMs=%d effectiveWait=%s effectiveCacheSecs=%s effectiveReadaheadSecs=%s",
                 waitMs, cacheSeconds, readaheadSeconds, streamKind, durationMs,
                 stringProperty("cache-pause-wait", "?"),
-                stringProperty("cache-secs", "?"));
+                stringProperty("cache-secs", "?"),
+                stringProperty("demuxer-readahead-secs", "?"));
     }
 
     private void applyCacheTimePolicy() {

@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.player.exo;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -20,24 +22,48 @@ import java.util.Locale;
  * That drop is a coordinate shift, not a seek, but the stall at the tail
  * is real.
  *
- * <p>The rewrite is deliberately narrow:
+ * <p>The rewrite is deliberately narrow (stop-bleed after the first
+ * version's coverage proved too wide):
  * <ul>
  *   <li>Only plain live media playlists: segments present, no
- *       {@code ENDLIST}, no master {@code STREAM-INF}, no playlist type,
- *       and no low-latency tags ({@code SERVER-CONTROL} / {@code PART} /
- *       {@code PRELOAD-HINT}), whose hold-back values already define the
- *       live edge and must not be second-guessed.</li>
- *   <li>Only short windows (12-120s). A long DVR window tolerates a
+ *       {@code ENDLIST}, no master {@code STREAM-INF}, no
+ *       {@code PLAYLIST-TYPE:VOD}, no low-latency tags
+ *       ({@code SERVER-CONTROL} / {@code PART} / {@code PRELOAD-HINT}),
+ *       whose hold-back values already define the live edge, and no
+ *       {@code I-FRAMES-ONLY} / {@code SKIP} tags, whose segment list is
+ *       not the playable window this policy measures.
+ *       {@code KEY} / {@code SESSION-KEY} / {@code MAP} /
+ *       {@code DISCONTINUITY} / {@code PLAYLIST-TYPE:EVENT} do not
+ *       exclude: encryption, init segments and discontinuity markers
+ *       apply per segment wherever playback starts, and excluding them
+ *       left exactly the encrypted/discontinuous IPTV channels this
+ *       fixes unnormalized. ({@code DISCONTINUITY-SEQUENCE} is a
+ *       different, harmless header tag and does not exclude either.)</li>
+ *   <li>Only short windows (12-120s, at least two segments — a 13s
+ *       two-segment window was observed starting at the oldest edge and
+ *       never reaching READY). A long DVR window tolerates a
  *       playlist-derived offset; a short one does not.</li>
- *   <li>{@code TARGETDURATION} is lowered only when it exceeds the
- *       longest segment by more than a second, and never below that
- *       segment's ceiling, so the tag stays spec-valid
- *       ({@code TARGETDURATION >= every EXTINF}, rounded up).</li>
+ *   <li>Only when {@code TARGETDURATION} is actually inflated (more than
+ *       a second above the longest segment), or when an honest target
+ *       duration still pins the default position to the oldest edge
+ *       (implied lag {@code 3 x TARGETDURATION} beyond 65% of the
+ *       window, e.g. 10s segments in a 30s window). The honest case
+ *       keeps its target duration and only gains the start pin. Every
+ *       other honest playlist is byte-for-byte untouched.</li>
+ *   <li>The lowered target duration keeps a floor of
+ *       {@code max(segment ceiling, declared / 2 rounded up, 4)}: still
+ *       spec-valid ({@code TARGETDURATION >= every EXTINF}, rounded up),
+ *       but never so low that Media3's stuck/reload heuristics, which
+ *       scale with the target duration, misfire on ordinary jitter.</li>
  *   <li>An {@code EXT-X-START} with a negative time offset pins the
  *       default position / target offset to roughly 45% of the window
  *       (clamped to 6-24s), away from both the oldest edge (expiry /
  *       behind-live-window) and the live tail (refresh-batch stall).
- *       An existing start offset already inside that band is kept.</li>
+ *       It is injected only directly after a {@code TARGETDURATION} line
+ *       that sits before the first segment; if the target duration is
+ *       not in the header, the playlist is left untouched. An existing
+ *       start offset already inside the band is kept, and duplicate
+ *       {@code EXT-X-START} tags are reduced to at most one.</li>
  * </ul>
  *
  * <p>Segment URIs, sequence numbers, program-date-time and every other
@@ -52,6 +78,8 @@ final class ExoLivePlaylistPolicy {
     static final double MAX_WINDOW_SECONDS = 120.0;
     static final double MIN_LAG_SECONDS = 6.0;
     static final double MAX_LAG_SECONDS = 24.0;
+    /** Absolute floor for a lowered target duration, in seconds. */
+    static final int MIN_TARGET_DURATION = 4;
 
     record Result(String text, boolean changed, double windowSeconds,
                   int declaredTargetDuration, int targetDuration,
@@ -63,26 +91,17 @@ final class ExoLivePlaylistPolicy {
 
     static Result normalize(String text) {
         if (text == null || text.isEmpty()) return unchanged(text);
-        String upper = text.toUpperCase(Locale.US);
-        if (!upper.contains("#EXTINF")) return unchanged(text);
-        if (upper.contains("#EXT-X-ENDLIST")
-                || upper.contains("#EXT-X-STREAM-INF")
-                || upper.contains("#EXT-X-I-FRAME-STREAM-INF")
-                || upper.contains("#EXT-X-PLAYLIST-TYPE")
-                || upper.contains("#EXT-X-SERVER-CONTROL")
-                || upper.contains("#EXT-X-PART-INF")
-                || upper.contains("#EXT-X-PART:")
-                || upper.contains("#EXT-X-PRELOAD-HINT")) {
-            return unchanged(text);
-        }
+        String[] lines = text.split("\\r?\\n", -1);
         double windowSeconds = 0.0;
         double maxSegmentSeconds = 0.0;
         int segmentCount = 0;
         int declaredTargetDuration = -1;
-        Double existingLagSeconds = null;
-        for (String rawLine : text.split("\\r?\\n", -1)) {
+        boolean targetDurationBeforeFirstSegment = false;
+        List<Double> startOffsets = new ArrayList<>();
+        for (String rawLine : lines) {
             String line = rawLine.trim();
             String upperLine = line.toUpperCase(Locale.US);
+            if (isExcludedTag(upperLine)) return unchanged(text);
             if (upperLine.startsWith("#EXTINF:")) {
                 Double duration = parseLeadingDouble(
                         line.substring("#EXTINF:".length()));
@@ -91,79 +110,120 @@ final class ExoLivePlaylistPolicy {
                 maxSegmentSeconds = Math.max(maxSegmentSeconds, duration);
                 segmentCount++;
             } else if (upperLine.startsWith("#EXT-X-TARGETDURATION:")) {
-                Integer value = parseLeadingInt(
-                        line.substring("#EXT-X-TARGETDURATION:".length()));
-                if (value != null) declaredTargetDuration = value;
+                if (declaredTargetDuration <= 0) {
+                    Integer value = parseLeadingInt(
+                            line.substring("#EXT-X-TARGETDURATION:".length()));
+                    if (value != null) {
+                        declaredTargetDuration = value;
+                        targetDurationBeforeFirstSegment = segmentCount == 0;
+                    }
+                }
             } else if (upperLine.startsWith("#EXT-X-START:")) {
-                existingLagSeconds = parseStartLagSeconds(line, windowSeconds);
+                startOffsets.add(parseStartOffset(line));
             }
         }
-        if (segmentCount < 3
+        if (segmentCount < 2
                 || windowSeconds < MIN_WINDOW_SECONDS
                 || windowSeconds > MAX_WINDOW_SECONDS
-                || declaredTargetDuration <= 0) {
+                || declaredTargetDuration <= 0
+                || !targetDurationBeforeFirstSegment) {
             return unchanged(text);
         }
-        // EXT-X-START may precede the segments, in which case its lag was
-        // computed against a zero window above; recompute against the
-        // full window when the offset was relative to the end.
-        if (existingLagSeconds != null && existingLagSeconds < 0.0) {
-            existingLagSeconds = -existingLagSeconds;
-        }
-        int normalizedTargetDuration = declaredTargetDuration;
         int segmentCeiling = Math.max(1, (int) Math.ceil(maxSegmentSeconds));
-        if (declaredTargetDuration > segmentCeiling + 1) {
-            normalizedTargetDuration = segmentCeiling;
+        boolean inflated = declaredTargetDuration > segmentCeiling + 1;
+        // Media3's playlist-derived target offset is 3 x TARGETDURATION;
+        // beyond 65% of the window the default position sits in the
+        // oldest third and the tail-stall cycle applies even when the
+        // target duration itself is honest.
+        boolean edgePinned = declaredTargetDuration * 3.0
+                > windowSeconds * 0.65;
+        if (!inflated && !edgePinned) {
+            return unchanged(text);
+        }
+        int normalizedTargetDuration = inflated
+                ? Math.max(segmentCeiling,
+                        Math.max((declaredTargetDuration + 1) / 2,
+                                MIN_TARGET_DURATION))
+                : declaredTargetDuration;
+        if (normalizedTargetDuration > declaredTargetDuration
+                || (normalizedTargetDuration == declaredTargetDuration
+                        && !edgePinned)) {
+            // The floor reached the declared value and the default
+            // position is not edge-pinned: nothing to fix.
+            return unchanged(text);
         }
         double lagSeconds = desiredLagSeconds(windowSeconds);
-        boolean startUsable = existingLagSeconds != null
-                && existingLagSeconds >= MIN_LAG_SECONDS
-                && existingLagSeconds <= windowSeconds * 0.65;
-        boolean targetChanged = normalizedTargetDuration != declaredTargetDuration;
-        if (!targetChanged && startUsable) return unchanged(text);
-        String newline = text.contains("\r\n") ? "\r\n" : "\n";
-        String[] lines = text.split("\\r?\\n", -1);
-        StringBuilder out = new StringBuilder(text.length() + 64);
-        boolean startWritten = false;
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            String upperLine = line.trim().toUpperCase(Locale.US);
-            if (upperLine.startsWith("#EXT-X-TARGETDURATION:")) {
-                out.append("#EXT-X-TARGETDURATION:")
-                        .append(normalizedTargetDuration);
-                if (!startUsable && !startWritten) {
-                    out.append(newline).append(startTag(lagSeconds));
-                    startWritten = true;
-                }
-            } else if (upperLine.startsWith("#EXT-X-START:") && !startUsable) {
-                if (!startWritten) {
-                    out.append(startTag(lagSeconds));
-                    startWritten = true;
-                } else {
-                    continue;
-                }
-            } else {
-                out.append(line);
+        // First existing start offset already inside the usable band is
+        // kept; every other EXT-X-START is dropped so at most one remains.
+        int keptStartIndex = -1;
+        double keptLagSeconds = 0.0;
+        for (int i = 0; i < startOffsets.size(); i++) {
+            Double offset = startOffsets.get(i);
+            if (offset == null) continue;
+            double lag = offset < 0.0 ? -offset : windowSeconds - offset;
+            if (lag >= MIN_LAG_SECONDS && lag <= windowSeconds * 0.65) {
+                keptStartIndex = i;
+                keptLagSeconds = lag;
+                break;
             }
-            if (i < lines.length - 1) out.append(newline);
         }
-        if (!startUsable && !startWritten) {
-            // No TARGETDURATION line was rewritten in place (it was parsed
-            // above, so this is only a defensive path): prepend after the
-            // #EXTM3U header rather than dropping the start offset.
-            String body = out.toString();
-            int headerEnd = body.indexOf('\n');
-            if (headerEnd < 0) return unchanged(text);
-            body = body.substring(0, headerEnd + 1)
-                    + startTag(lagSeconds) + newline
-                    + body.substring(headerEnd + 1);
-            return new Result(body, true, windowSeconds,
-                    declaredTargetDuration, normalizedTargetDuration,
-                    lagSeconds);
+        boolean injectStart = keptStartIndex < 0;
+        if (!injectStart
+                && normalizedTargetDuration == declaredTargetDuration) {
+            // Already pinned by a usable start offset and the target
+            // duration needs no lowering: leave the bytes alone.
+            return unchanged(text);
         }
-        return new Result(out.toString(), true, windowSeconds,
+        String newline = text.contains("\r\n") ? "\r\n" : "\n";
+        List<String> out = new ArrayList<>(lines.length + 1);
+        boolean startInjected = false;
+        int startIndex = -1;
+        for (String rawLine : lines) {
+            String upperLine = rawLine.trim().toUpperCase(Locale.US);
+            if (upperLine.startsWith("#EXT-X-TARGETDURATION:")) {
+                out.add("#EXT-X-TARGETDURATION:" + normalizedTargetDuration);
+                // The first target-duration line is in the header (checked
+                // above), so the injected start tag lands before the
+                // first segment and nowhere else.
+                if (injectStart && !startInjected) {
+                    out.add(startTag(lagSeconds));
+                    startInjected = true;
+                }
+            } else if (upperLine.startsWith("#EXT-X-START:")) {
+                startIndex++;
+                if (startIndex == keptStartIndex) out.add(rawLine);
+            } else {
+                out.add(rawLine);
+            }
+        }
+        if (injectStart && !startInjected) return unchanged(text);
+        return new Result(String.join(newline, out), true, windowSeconds,
                 declaredTargetDuration, normalizedTargetDuration,
-                startUsable ? existingLagSeconds : lagSeconds);
+                injectStart ? lagSeconds : keptLagSeconds);
+    }
+
+    /**
+     * Tags that take a playlist out of scope entirely. Matched per line
+     * (not as substrings) so a segment URI cannot trip the check, and
+     * {@code #EXT-X-DISCONTINUITY} does not match the distinct
+     * {@code #EXT-X-DISCONTINUITY-SEQUENCE} header tag.
+     */
+    private static boolean isExcludedTag(String upperLine) {
+        return upperLine.startsWith("#EXT-X-ENDLIST")
+                || upperLine.startsWith("#EXT-X-STREAM-INF")
+                || upperLine.startsWith("#EXT-X-I-FRAME-STREAM-INF")
+                // EVENT is a growing live window and normalizes like any
+                // other; only a declared VOD playlist is out of scope.
+                || (upperLine.startsWith("#EXT-X-PLAYLIST-TYPE:")
+                        && upperLine.substring(
+                                upperLine.indexOf(':') + 1)
+                                .trim().equals("VOD"))
+                || upperLine.startsWith("#EXT-X-SERVER-CONTROL")
+                || upperLine.startsWith("#EXT-X-PART-INF")
+                || upperLine.startsWith("#EXT-X-PART:")
+                || upperLine.startsWith("#EXT-X-PRELOAD-HINT")
+                || upperLine.startsWith("#EXT-X-I-FRAMES-ONLY")
+                || upperLine.startsWith("#EXT-X-SKIP:");
     }
 
     static double desiredLagSeconds(double windowSeconds) {
@@ -178,20 +238,17 @@ final class ExoLivePlaylistPolicy {
     }
 
     /**
-     * Lag implied by an existing {@code EXT-X-START}: a negative offset is
-     * measured back from the window end (returned as its absolute value,
-     * negated once more by the caller when the window was not yet known),
-     * a positive offset from the window start.
+     * Raw {@code TIME-OFFSET} of an existing {@code EXT-X-START}, or
+     * {@code null} when absent/unparseable. The caller converts it to a
+     * lag once the full window is known: a negative offset is measured
+     * back from the window end, a positive one from the window start.
      */
-    private static Double parseStartLagSeconds(String line, double windowSoFar) {
+    private static Double parseStartOffset(String line) {
         String upper = line.toUpperCase(Locale.US);
         int index = upper.indexOf("TIME-OFFSET=");
         if (index < 0) return null;
-        Double offset = parseLeadingDouble(
+        return parseLeadingDouble(
                 line.substring(index + "TIME-OFFSET=".length()));
-        if (offset == null) return null;
-        if (offset < 0.0) return offset;
-        return windowSoFar > 0.0 ? windowSoFar - offset : null;
     }
 
     private static Double parseLeadingDouble(String value) {

@@ -25,9 +25,11 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -104,6 +106,20 @@ public final class LxHost {
         Prefers.put("music_quality", TextUtils.isEmpty(quality) ? "auto" : quality);
     }
 
+    /** 一次洛雪解析命中：直链 + 尝试键（源+音质），播放器报错时靠尝试键排除这一路再换。 */
+    public static final class Attempt {
+        public final String url;
+        public final String key;
+
+        Attempt(String url, String key) {
+            this.url = url;
+            this.key = key;
+        }
+    }
+
+    /** 洛雪总解析预算：多源多音质逐个试也不能把一首歌拖到分钟级无声等待。 */
+    private static final long RESOLVE_BUDGET_MS = 40_000;
+
     /**
      * 解析播放地址：按顺序尝试全部已导入音源（当前激活源优先，其余按列表顺序）。
      * 某个源加载失败、未声明该平台或解析失败（包括后端域名失效这类网络错误）
@@ -111,25 +127,41 @@ public final class LxHost {
      * 成功解析的源设为激活源，后续歌曲直接用能用的源。
      */
     public static String resolve(MusicTrack track) throws IOException {
+        return resolveAttempt(track, Collections.emptySet()).url;
+    }
+
+    /**
+     * 带排除集的解析（播放器 Source error 后自动换源/换音质用）：
+     * excludedAttempts 里的「源+音质」组合不再重试，其余源/音质照常逐个试。
+     * 解析返回空/无效地址同样视为该路失败，继续换下一路，不直接报错停住。
+     */
+    public static Attempt resolveAttempt(MusicTrack track, Set<String> excludedAttempts) throws IOException {
         if (track == null || TextUtils.isEmpty(track.id)) throw new IOException("歌曲信息无效");
         if (!MusicSourceManager.hasSources()) throw new IOException("未导入音源，请先导入洛雪音源脚本");
         // 只用启用列表容灾（激活源在前）；全部停用时明确提示，不悄悄用停用的源。
         List<MusicSource> ordered = MusicSourceManager.enabledSources();
         if (ordered.isEmpty()) throw new IOException("洛雪音源已全部停用，请先在音源管理中启用");
+        Set<String> excluded = excludedAttempts == null ? Collections.emptySet() : excludedAttempts;
         MusicSource active = MusicSourceManager.getActive();
         String platform = platformOf(track);
-        // 多源时单次分发超时收紧，避免一个死源把整首歌拖太久；单源保持原有 25 秒。
-        long dispatchTimeoutSeconds = ordered.size() > 1 ? 40 : 60;
+        // 单次分发超时：多源 18 秒、单源 25 秒；再叠加总预算封顶（见 RESOLVE_BUDGET_MS），
+        // 避免死源×多音质把整首歌拖太久（旧值 40/60 秒且无总预算，最坏数分钟）。
+        long dispatchTimeoutSeconds = ordered.size() > 1 ? 18 : 25;
+        long deadline = System.currentTimeMillis() + RESOLVE_BUDGET_MS;
         List<String> failures = new ArrayList<>();
         for (MusicSource source : ordered) {
+            if (System.currentTimeMillis() > deadline) {
+                failures.add("解析超时，已停止继续尝试其它音源");
+                break;
+            }
             try {
-                String url = resolveWithSource(source, track, platform, dispatchTimeoutSeconds);
+                Attempt attempt = resolveWithSource(source, track, platform, dispatchTimeoutSeconds, excluded, deadline);
                 if (active == null || !source.id.equals(active.id)) {
                     // 设为激活源：数据源弹窗能看到变化，后续歌曲优先用这个能用的源。
                     // setActive 会 reset 已加载上下文，下一首歌会重载一次该源，之后走缓存。
                     MusicSourceManager.setActive(source.id);
                 }
-                return url;
+                return attempt;
             } catch (IOException e) {
                 Log.w(TAG, "音源解析失败，尝试下一个：" + source.displayName() + "：" + e.getMessage());
                 failures.add(source.displayName() + "：" + e.getMessage());
@@ -139,8 +171,15 @@ public final class LxHost {
         throw new IOException("全部音源解析失败（" + String.join("；", failures) + "），请导入其它音源");
     }
 
+    /** 尝试键口径：lx|平台|歌曲id|音源id|音质，MusicService 排除集与此一致。 */
+    static String attemptKey(MusicTrack track, String sourceId, String quality) {
+        return "lx|" + platformOf(track) + "|" + track.id + "|" + sourceId + "|" + quality;
+    }
+
     /** 用单个音源解析；失败抛 IOException，原因不带源名前缀，由调用方汇总。 */
-    private static String resolveWithSource(MusicSource source, MusicTrack track, String platform, long dispatchTimeoutSeconds) throws IOException {
+    private static Attempt resolveWithSource(MusicSource source, MusicTrack track, String platform,
+                                             long dispatchTimeoutSeconds, Set<String> excluded,
+                                             long deadline) throws IOException {
         ensureLoaded(source);
         synchronized (LOCK) {
             JsonObject sources = object(inited, "sources");
@@ -151,10 +190,18 @@ public final class LxHost {
         List<String> qualities = qualities(platform);
         if (qualities.isEmpty()) throw new IOException("不支持" + platformName(platform) + "或未声明可用音质");
         IOException last = null;
+        boolean anyTried = false;
         for (String quality : qualities) {
+            String key = attemptKey(track, source.id, quality);
+            if (excluded.contains(key)) continue;
+            if (System.currentTimeMillis() > deadline) {
+                last = new IOException("解析超时");
+                break;
+            }
+            anyTried = true;
             try {
-                String url = dispatch(track, quality, dispatchTimeoutSeconds);
-                if (url.startsWith("http://") || url.startsWith("https://")) return url;
+                String url = normalizeUrl(dispatch(track, quality, dispatchTimeoutSeconds));
+                if (url != null) return new Attempt(url, key);
                 last = new IOException("返回了无效的播放地址");
             } catch (IOException e) {
                 last = e;
@@ -163,7 +210,24 @@ public final class LxHost {
                 if (isBackendUnreachable(e)) break;
             }
         }
+        if (!anyTried && last == null) throw new IOException("该音源的音质已全部尝试过");
         throw last == null ? new IOException("解析失败") : last;
+    }
+
+    /** 地址归一化：去首尾空白、协议相对地址补 https、空格编码；非 http(s)/data-m3u8 或含控制符/尖括号视为无效返回 null。 */
+    static String normalizeUrl(String url) {
+        if (url == null) return null;
+        String trimmed = url.trim();
+        if (trimmed.startsWith("//")) trimmed = "https:" + trimmed;
+        boolean playable = trimmed.startsWith("http://") || trimmed.startsWith("https://")
+                || trimmed.startsWith("data:application/vnd.apple.mpegurl")
+                || trimmed.startsWith("data:application/x-mpegurl");
+        if (!playable) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < ' ' || c == '<' || c == '>' || c == '"') return null;
+        }
+        return trimmed.replace(" ", "%20");
     }
 
     /** 是否后端不可达类错误：这类错误与音质无关，继续尝试其它音质只会白等。 */
@@ -215,7 +279,7 @@ public final class LxHost {
         // 否则网络/定时器回调拿不到锁、无法把结果送回 JS，inited 永远不会到。
         boolean ready;
         try {
-            ready = latch.await(30, TimeUnit.SECONDS);
+            ready = latch.await(20, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             ready = false;

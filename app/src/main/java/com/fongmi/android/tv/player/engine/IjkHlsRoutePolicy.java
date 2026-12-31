@@ -36,17 +36,56 @@ final class IjkHlsRoutePolicy {
     }
 
     /**
-     * Whether the URL shape alone marks a live candidate (HLS proxy route or
-     * a realtime scheme), used for live-only timeouts/watchdogs before any
-     * manifest has been observed. Progressive files are not candidates.
+     * Whether the URL shape alone marks a live candidate, used for
+     * live-only timeouts/watchdogs before any manifest has been
+     * observed. Beyond HLS/realtime shapes this covers direct
+     * live transports: the logged 4K channels that crashed / sat
+     * audio-only were direct HTTP with no mime and no playlist
+     * shape, so liveCandidate=false left them with no prepare
+     * watchdog, no stall watchdog and no live buffer floor. A
+     * .ts/.flv path, a /live/ path segment or a live.* host is
+     * that shape; ordinary progressive files (.mp4/.mkv) are not
+     * candidates. This never routes through the HLS proxy.
      */
     static boolean isLiveCandidate(String uri) {
         if (uri == null) return false;
         String lower = uri.toLowerCase(Locale.US);
-        return shouldProxyHls(uri)
+        if (shouldProxyHls(uri)
                 || lower.startsWith("rtsp://") || lower.startsWith("rtsps://")
                 || lower.startsWith("rtmp://") || lower.startsWith("rtmps://")
-                || lower.startsWith("rtp://") || lower.startsWith("udp://");
+                || lower.startsWith("rtp://") || lower.startsWith("udp://")) {
+            return true;
+        }
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return false;
+        }
+        String path = pathOf(lower);
+        if (path.endsWith(".ts") || path.endsWith(".m2ts")
+                || path.endsWith(".flv")) {
+            return true;
+        }
+        if (path.contains("/live/") || path.endsWith("/live")) {
+            return true;
+        }
+        String host = hostOf(lower);
+        return host.startsWith("live.") || host.contains(".live.");
+    }
+
+    private static String hostOf(String lower) {
+        int scheme = lower.indexOf("://");
+        if (scheme < 0) return "";
+        int start = scheme + 3;
+        int end = lower.length();
+        for (int i = start; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (c == '/' || c == ':' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        String host = lower.substring(start, end);
+        int at = host.lastIndexOf('@');
+        return at >= 0 ? host.substring(at + 1) : host;
     }
 
     /** HTTP(S) live candidate, where FFmpeg http options apply. */

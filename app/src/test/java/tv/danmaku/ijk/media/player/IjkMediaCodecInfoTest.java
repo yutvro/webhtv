@@ -50,4 +50,13 @@ public class IjkMediaCodecInfoTest {
         assertEquals(IjkMediaCodecInfo.RANK_NON_STANDARD,
                 IjkMediaCodecInfo.rankForName("some.random.decoder"));
     }
+
+    @Test
+    public void sizeSupportRejectsCodecBelowStreamSize() {
+        assertTrue(IjkMediaCodecInfo.supportsSize(3840, 2160, 3840, 2160));
+        assertTrue(IjkMediaCodecInfo.supportsSize(0, 0, 3840, 2160));
+        assertTrue(IjkMediaCodecInfo.supportsSize(1920, 1080, 0, 0));
+        assertFalse(IjkMediaCodecInfo.supportsSize(1920, 1080, 3840, 2160));
+        assertFalse(IjkMediaCodecInfo.supportsSize(3840, 1080, 3840, 2160));
+    }
 }

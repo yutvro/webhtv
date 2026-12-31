@@ -50,13 +50,16 @@ public class MpvStartupBufferPolicyTest {
     }
 
     @Test
-    public void liveForwardCacheIsCappedAndNeverRaised() {
+    public void liveForwardCacheUsesLiveTargetOnEveryPath() {
+        // Higher configured values are capped, lower ones (the 1s
+        // readahead default that left demuxer cache under ~1s in the
+        // 2026-12-31 device log) are raised to the live target.
         assertEquals(15, MpvStartupBufferPolicy.cacheSeconds(true, 20));
-        assertEquals(3, MpvStartupBufferPolicy.cacheSeconds(true, 3));
+        assertEquals(15, MpvStartupBufferPolicy.cacheSeconds(true, 3));
         assertEquals(20, MpvStartupBufferPolicy.cacheSeconds(false, 20));
         assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(true, 30));
-        assertEquals(1, MpvStartupBufferPolicy.readaheadSeconds(true, 1));
-        assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(false, 10));
+        assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(true, 1));
+        assertEquals(1, MpvStartupBufferPolicy.readaheadSeconds(false, 1));
     }
 
     @Test

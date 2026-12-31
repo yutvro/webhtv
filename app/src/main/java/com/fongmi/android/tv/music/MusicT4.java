@@ -46,8 +46,8 @@ public final class MusicT4 {
     private static final String KEY_SITE_ENABLED_PREFIX = "music_site_enabled_";
     private static final String MODE_T4 = "t4";
     private static final String MODE_LX = "lx";
-    /** ParseJob 自带超时，这里再兜底一个等待上限，避免解析卡死播放。 */
-    private static final long PARSE_WAIT_SECONDS = 120;
+    /** ParseJob 自带 15 秒超时，这里兜底等待上限 25 秒，避免解析卡死播放（旧值 120 秒过长）。 */
+    private static final long PARSE_WAIT_SECONDS = 25;
     /**
      * 音乐站检测站名标志（放宽版）：正规音乐与非正规音频站都算检测到，
      * 是否默认启用由 {@link #EXCLUDED_KEYWORDS} 区分。裸「听」不算（好听影视）。
@@ -301,10 +301,22 @@ public final class MusicT4 {
      * 名称看不懂时保持站点默认序）。后台线程调用，同 {@link #resolve(MusicTrack)}。
      */
     public static Resolved resolvePreferHighest(MusicTrack track) throws IOException {
-        return resolve(track, true);
+        return resolve(track, true, -1);
+    }
+
+    /**
+     * 指定音质下标解析（播放器报错后换音质用）：最高音质地址播不了时，
+     * 按下标逐个试其余音质，而不是整首歌直接失败。下标越界时钳制到可用范围。
+     */
+    public static Resolved resolveQuality(MusicTrack track, int qualityIndex) throws IOException {
+        return resolve(track, false, qualityIndex);
     }
 
     private static Resolved resolve(MusicTrack track, boolean preferHighest) throws IOException {
+        return resolve(track, preferHighest, -1);
+    }
+
+    private static Resolved resolve(MusicTrack track, boolean preferHighest, int forcedQualityIndex) throws IOException {
         if (track == null || !track.isT4()) throw new IOException("不是 T4 歌曲");
         // 成人过滤开时成人站歌曲不解析（旧收藏/队列里的成人站歌曲同样拦）。
         Site owner = VodConfig.get().getSite(track.t4SiteKey);
@@ -327,7 +339,8 @@ public final class MusicT4 {
             String name = result.getUrl().n(i);
             qualityNames.add(TextUtils.isEmpty(name) ? "音质" + (i + 1) : name.trim());
         }
-        int qualityIndex = preferHighest ? highestQualityIndex(qualityNames, result.getUrl().getPosition())
+        int qualityIndex = forcedQualityIndex >= 0 ? forcedQualityIndex
+                : preferHighest ? highestQualityIndex(qualityNames, result.getUrl().getPosition())
                 : track.t4QualityIndex >= 0 ? track.t4QualityIndex
                 : Prefers.getInt(KEY_QUALITY_INDEX, result.getUrl().getPosition());
         if (qualityIndex < 0 || qualityIndex >= Math.max(valueCount, 1)) qualityIndex = Math.min(result.getUrl().getPosition(), Math.max(valueCount - 1, 0));
@@ -336,17 +349,20 @@ public final class MusicT4 {
         track.t4QualityIndex = qualityIndex;
         if (result.needParse() || result.shouldUseParse()) {
             Resolved parsed = parseWithJob(result);
-            if (parsed != null && !TextUtils.isEmpty(parsed.url)) return new Resolved(parsed.url, parsed.headers, qualityNames, qualityIndex);
+            String parsedUrl = parsed == null ? null : LxHost.normalizeUrl(parsed.url);
+            if (parsedUrl != null) return new Resolved(parsedUrl, parsed.headers, qualityNames, qualityIndex);
             // 解析失败兜底：站点给的本身是 http 直链就直接用。
-            String realUrl = result.getRealUrl();
-            if (realUrl.startsWith("http://") || realUrl.startsWith("https://")) {
+            String realUrl = LxHost.normalizeUrl(result.getRealUrl());
+            if (realUrl != null) {
                 return new Resolved(realUrl, result.getHeader(), qualityNames, qualityIndex);
             }
             throw new IOException("播放地址解析失败，请换一首或换线路");
         }
-        String url = result.getUrl().v();
-        if (TextUtils.isEmpty(url)) url = result.getRealUrl();
-        if (TextUtils.isEmpty(url)) throw new IOException("站点解析失败：没有返回播放地址");
+        String url = LxHost.normalizeUrl(result.getUrl().v());
+        if (url == null) url = LxHost.normalizeUrl(result.getRealUrl());
+        // 空/无效地址（提示文字、相对路径、非 http 协议）不丢给播放器报 Source error，
+        // 在这里抛错，统一层据此自动换线路/换音质/换源。
+        if (url == null) throw new IOException("站点解析失败：返回了无效的播放地址");
         return new Resolved(url, result.getHeader(), qualityNames, qualityIndex);
     }
 

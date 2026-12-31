@@ -68,14 +68,25 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     // MEDIA_INFO_VIDEO_RENDERING_START within this window escalates one
     // stage at a time: rebind Surface -> soft-decode rebuild -> engine
     // fallback. Each stage is tried at most once per episode.
-    private static final long FIRST_FRAME_WATCHDOG_MS = 4000;
     private static final long FIRST_FRAME_BUFFERING_DEFER_MS = 2000;
     private static final int FIRST_FRAME_MAX_BUFFERING_DEFERS = 2;
     // Prepare watchdog (live candidates only): the first-frame watchdog
     // arms after onPrepared, so a prepare that never completes (redirect
     // stall, dead token endpoint) previously hung forever with no error
     // for the owner to retry/fall back on.
+    // Logged ready times are 2.4-5.4s; 12s is already generous
+    // for a live candidate, 20s kept for non-candidate VOD.
+    private static final long PREPARE_WATCHDOG_LIVE_MS = 12_000;
     private static final long PREPARE_WATCHDOG_MS = 20_000;
+    // Bounded per-episode memory: size last reported for an
+    // episode (codec selection + picture-queue cap on re-entry)
+    // and episodes whose oversize hard decode already failed, so
+    // switching back does not re-enter the crash/audio-only path.
+    private static final int EPISODE_MEMORY_MAX = 32;
+    private static final java.util.Map<String, int[]> EPISODE_VIDEO_SIZE =
+            new java.util.LinkedHashMap<>();
+    private static final java.util.Set<String> EPISODE_OVERSIZE_HARD_FAILED =
+            new java.util.LinkedHashSet<>();
 
     private static final Commands COMMANDS = new Commands.Builder()
             .add(COMMAND_PLAY_PAUSE)
@@ -160,6 +171,24 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     // video queue) never recovered. Sampled on the 1s state-refresh
     // tick; each recovery stage is tried at most once per episode.
     private boolean liveCandidate;
+    // Per-item live latch: set once this item is judged live from an
+    // authoritative manifest or the candidate short-window fallback,
+    // cleared only when a different episode is set. Scene live alone
+    // needs a fresh media manifest, and the stall itself stops the
+    // refresh that keeps it fresh, so without the latch the live
+    // verdict self-destructs exactly when the guard/tail recovery
+    // need it.
+    // A legacy duration guess never sets it (see
+    // IjkStreamScenePolicy.isLive).
+    private boolean everLiveThisItem;
+    // Previous item on this player was live (channel switch):
+    // provisional-live hint until the new manifest is observed.
+    private boolean previousItemWasLive;
+    private long openStartedAtMs;
+    private boolean released;
+    private int knownVideoWidth;
+    private int knownVideoHeight;
+    private long tailBufferingPositionMs = -1;
     private int stallSuspectSamples;
     private long stallGraceUntilMs;
     private boolean stallRebindTried;
@@ -458,6 +487,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         mediaItem = mediaItems.isEmpty() ? null : mediaItems.get(0);
         String episodeKey = episodeKey(mediaItem);
         if (episodeKey == null || !episodeKey.equals(watchdogEpisodeKey)) {
+            // Channel switch: free the old decoder/audio now, not
+            // whenever prepare happens to run; a wedged 4K hard
+            // decoder otherwise keeps running into the new item.
+            stopNativeForItemChange();
             resetWatchdogForEpisode(episodeKey);
         } else {
             // Same episode re-set (retry/line restart): keep the spent
@@ -491,13 +524,62 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     @Override
     protected ListenableFuture<?> handleReplaceMediaItems(int fromIndex, int toIndex, List<MediaItem> mediaItems) {
         if (mediaItems.isEmpty()) invalidateResourceObservation();
-        mediaItem = mediaItems.isEmpty() ? null : mediaItems.get(0);
+        MediaItem next = mediaItems.isEmpty() ? null : mediaItems.get(0);
+        // Metadata-only replace (same episode) must not stop
+        // playback; a different episode is a channel switch.
+        String nextKey = episodeKey(next);
+        if (nextKey == null || !nextKey.equals(watchdogEpisodeKey)) {
+            stopNativeForItemChange();
+            resetWatchdogForEpisode(nextKey);
+        }
+        mediaItem = next;
         return Futures.immediateVoidFuture();
+    }
+
+    /**
+     * Stop/reset the native player for an item change, each step
+     * guarded so one native failure cannot skip the rest. The
+     * Surface itself is kept for the next bind; only the binding
+     * is dropped.
+     */
+    private void stopNativeForItemChange() {
+        cancelPrepareWatchdog();
+        cancelFirstFrameWatchdog();
+        stopStateRefresh();
+        try {
+            if (playbackState != Player.STATE_IDLE && prepared) ijk.stop();
+        } catch (Throwable ignored) {
+        }
+        try {
+            ijk.reset();
+        } catch (Throwable ignored) {
+        }
+        try {
+            hlsProxy.clear();
+        } catch (Throwable ignored) {
+        }
+        invalidateResourceObservation();
+        boundSurface = null;
+        openStartedAtMs = 0;
+        prepared = false;
+        loading = false;
+        liveCandidate = false;
+        currentDash = false;
+        audioRenderingSeen = false;
+        watchdogVideoSizeSeen = false;
+        renderedFirstFrameSeen = false;
+        newlyRenderedFirstFrame = false;
+        currentTracks = Tracks.EMPTY;
+        selectedVideoFormat = null;
+        selectedAudioFormat = null;
+        videoSize = VideoSize.UNKNOWN;
+        ijk.setExpectedVideoSize(0, 0);
     }
 
     @Override
     protected ListenableFuture<?> handleRemoveMediaItems(int fromIndex, int toIndex) {
         invalidateResourceObservation();
+        stopNativeForItemChange();
         resetWatchdogForEpisode(null);
         mediaItem = null;
         playbackState = Player.STATE_IDLE;
@@ -539,14 +621,33 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     @Override
     protected ListenableFuture<?> handleRelease() {
+        if (released) return Futures.immediateVoidFuture();
+        released = true;
         diagnostics.end("release-request");
+        cancelPrepareWatchdog();
+        cancelFirstFrameWatchdog();
+        stopStateRefresh();
+        firstFrameFallbackListener = null;
         if (currentDash) {
             releaseDashSafely();
             return Futures.immediateVoidFuture();
         }
-        stopInternal(false);
-        hlsProxy.release();
-        ijk.release();
+        try {
+            stopInternal(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            clearVideoOutput();
+        } catch (Throwable ignored) {
+        }
+        try {
+            hlsProxy.release();
+        } catch (Throwable ignored) {
+        }
+        try {
+            ijk.release();
+        } catch (Throwable ignored) {
+        }
         return Futures.immediateVoidFuture();
     }
 
@@ -560,7 +661,13 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         videoSize = VideoSize.UNKNOWN;
         try {
             ijk.resetListeners();
+        } catch (Throwable ignored) {
+        }
+        try {
             clearVideoOutput();
+        } catch (Throwable ignored) {
+        }
+        try {
             ijk.stop();
         } catch (Throwable e) {
             SpiderDebug.log("ijk",
@@ -734,7 +841,14 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             startStateRefresh();
         }
         if (what == IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START) {
+            boolean firstAudio = !audioRenderingSeen;
             audioRenderingSeen = true;
+            if (firstAudio && watchdogArmed && !renderedFirstFrameSeen) {
+                // Audio proves data is flowing; restart the wait
+                // at the shorter audio-only budget instead of
+                // letting the original 4s run out.
+                cancelFirstFrameWatchdog();
+            }
             maybeArmFirstFrameWatchdog();
         }
         if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -821,14 +935,55 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         diagnostics.emit("video.output.format", "ijk-video-size", e -> e.observed("width", width).observed("height", height));
         int oldWidth = videoSize.width;
         int oldHeight = videoSize.height;
+        if (IjkVideoStallPolicy.isAbsurdSize(width, height)) {
+            SpiderDebug.log("ijk-video-size",
+                    "action=absurd-ignored size=%dx%d decode=%d",
+                    width, height, decode);
+            return;
+        }
         videoSize = new VideoSize(width, height);
-        if (width > 0 && height > 0) watchdogVideoSizeSeen = true;
+        if (width > 0 && height > 0) {
+            watchdogVideoSizeSeen = true;
+            rememberVideoSize(width, height);
+        }
+        // Oversize hard decode: a stream that already rendered
+        // at this size has proved itself; leave it. With audio
+        // already rendering and still no frame, the decoder is
+        // wedged (logged shape): downgrade now instead of
+        // waiting inside it. Without audio yet, the watchdog
+        // proof window is shortened (see maybeArm) rather than
+        // downgrading every healthy 4K channel sight unseen.
+        if (!renderedFirstFrameSeen && prepared && playWhenReady
+                && audioRenderingSeen
+                && decode != PlayerEngine.SOFT
+                && IjkVideoStallPolicy.isOversize(width, height)
+                && !watchdogEngineFallbackTried) {
+            rememberOversizeHardFailure();
+            SpiderDebug.log("ijk-video-size",
+                    "action=oversize-downgrade size=%dx%d audioSeen=%s softViable=%s",
+                    width, height, audioRenderingSeen, softDecodeViable());
+            cancelFirstFrameWatchdog();
+            if ((softDecodeViable() || firstFrameFallbackListener == null)
+                    && !watchdogSoftRebuildTried) {
+                watchdogSoftRebuildTried = true;
+                rebuildSoftDecode();
+            } else {
+                engineFallback();
+            }
+            return;
+        }
         // A mid-stream resolution change (ad insertion, variant switch)
         // is the prime suspect when output stops after playing a while:
         // log old -> new with the selected codec, and give
         // mediacodec-handle-resolution-change time to settle before the
         // stall watchdog may count samples. Deliberately no Surface
         // rebind here: rebinding a healthy stream flashes black.
+        if (!renderedFirstFrameSeen && watchdogArmed
+                && decode != PlayerEngine.SOFT
+                && IjkVideoStallPolicy.isOversize(width, height)
+                && !IjkVideoStallPolicy.isOversize(oldWidth, oldHeight)) {
+            cancelFirstFrameWatchdog();
+        }
         if (renderedFirstFrameSeen && width > 0 && height > 0
                 && (width != oldWidth || height != oldHeight)) {
             SpiderDebug.log("ijk-video-size",
@@ -841,7 +996,13 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             stallSuspectSamples = 0;
             logSelectedCodec("video-size-changed");
         }
-        refreshTracks();
+        // Same size again (logged three refreshes in <1s at the
+        // crash tail): rebuilding track groups each time is
+        // allocation churn on the main thread for no new fact.
+        if (width != oldWidth || height != oldHeight
+                || currentTracks.isEmpty()) {
+            refreshTracks();
+        }
         invalidateState();
         maybeArmFirstFrameWatchdog();
     }
@@ -851,7 +1012,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private void openCurrent() {
-        if (mediaItem == null || mediaItem.localConfiguration == null) return;
+        if (released || mediaItem == null
+                || mediaItem.localConfiguration == null) return;
+        openStartedAtMs = SystemClock.elapsedRealtime();
         diagnostics.begin(diagnosticTrace, "foreground");
         lastDiagnosticMs = 0;
         try {
@@ -879,9 +1042,16 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             resourceObservationActive = true;
             boolean dash = isLikelyDash(mediaItem, playableUrl);
             currentDash = dash;
-            // URL shape only, decided before prepare like the other
-            // live-candidate options; gates the stall watchdog.
+            // URL/mime shape only, decided before prepare like the
+            // other live-candidate options; gates the stall watchdog
+            // and the scene policy's short-window fallback. The mime
+            // leg matters: an HLS stream behind a progressive-looking
+            // URL is proxied via shouldProxyHls, so it must also be a
+            // live candidate, or the two verdicts disagree on the
+            // same stream.
+            boolean proxyHls = !dash && shouldProxyHls(mediaItem, playableUrl);
             liveCandidate = dash
+                    || proxyHls
                     || IjkHlsRoutePolicy.isLiveCandidate(sourceUri.toString());
             stallSuspectSamples = 0;
             if (dash) {
@@ -889,7 +1059,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                         playableUrl, headers,
                         PlaybackDiskBufferStore.mediaKey(mediaItem));
                 SpiderDebug.log("ijk", "proxy action=enabled mode=dash");
-            } else if (shouldProxyHls(mediaItem, playableUrl)) {
+            } else if (proxyHls) {
                 playableUrl = hlsProxy.proxy(
                         playableUrl, headers,
                         PlaybackDiskBufferStore.mediaKey(mediaItem));
@@ -915,6 +1085,21 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                     mediaItem.localConfiguration.mimeType,
                     headers.size());
             currentPlayableUrl = playableUrl;
+            // Known oversize episode whose hard decode already
+            // failed (audio-only or worse): do not re-enter hard
+            // decode on switch-back. Soft decode is the downgrade;
+            // if it also produces no frame the first-frame ladder
+            // falls back to another engine.
+            if (decode != PlayerEngine.SOFT
+                    && watchdogEpisodeKey != null
+                    && oversizeHardFailed(watchdogEpisodeKey)) {
+                decode = PlayerEngine.SOFT;
+                watchdogSoftRebuildTried = true;
+                SpiderDebug.log("ijk-first-frame",
+                        "action=oversize-soft-downgrade size=%dx%d",
+                        knownVideoWidth, knownVideoHeight);
+            }
+            ijk.setExpectedVideoSize(knownVideoWidth, knownVideoHeight);
             configureOptions(sourceUri, dash);
             // ijk.reset() may drop the native surface; force the rebind
             // that surfaceChanged dedupe would otherwise skip.
@@ -933,10 +1118,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             ijk.setLooping(repeatOne);
             ijk.setSpeed(playbackParameters.speed);
             ijk.prepareAsync();
-            if (dash || IjkHlsRoutePolicy.isLiveCandidate(
-                    sourceUri.toString())) {
-                armPrepareWatchdog(generation);
-            }
+            // Every item gets a prepare watchdog: the logged 4K
+            // channels were not live candidates by URL shape, so
+            // a hung prepare there hung forever.
+            armPrepareWatchdog(generation);
             invalidateState();
             startStateRefresh();
         } catch (Throwable e) {
@@ -1014,6 +1199,18 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         lastLiveReopenAtMs = 0;
         consecutiveLiveReopens = 0;
         pendingLiveBackoff = false;
+        tailBufferingPositionMs = -1;
+        int[] known = episodeKey == null ? null
+                : rememberedVideoSize(episodeKey);
+        knownVideoWidth = known == null ? 0 : known[0];
+        knownVideoHeight = known == null ? 0 : known[1];
+        // New episode: the live latch belongs to the previous item.
+        // Keep it as a provisional hint for the channel switch,
+        // then clear the latch itself.
+        // Same-episode retries/reopens keep it (they do not come
+        // through here), which is the point of latching.
+        if (everLiveThisItem) previousItemWasLive = true;
+        everLiveThisItem = false;
         lastKnownPositionMs = 0;
         // Undo a soft-decode rebuild forced for the previous episode so
         // each episode starts from the decode the user/engine selected.
@@ -1042,10 +1239,17 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         watchdogArmed = true;
         watchdogBufferingDefers = 0;
         watchdogArmedGeneration = ++watchdogGeneration;
-        App.post(firstFrameWatchdogRunnable, FIRST_FRAME_WATCHDOG_MS);
+        long timeoutMs = IjkVideoStallPolicy.firstFrameTimeoutMs(
+                audioRenderingSeen,
+                decode == PlayerEngine.SOFT && watchdogSoftRebuildTried,
+                decode != PlayerEngine.SOFT
+                        && IjkVideoStallPolicy.isOversize(
+                                videoSize.width, videoSize.height));
+        App.post(firstFrameWatchdogRunnable, timeoutMs);
         SpiderDebug.log("ijk-first-frame",
-                "action=arm timeoutMs=%d audioSeen=%s decode=%d",
-                FIRST_FRAME_WATCHDOG_MS, audioRenderingSeen, decode);
+                "action=arm timeoutMs=%d audioSeen=%s decode=%d size=%dx%d",
+                timeoutMs, audioRenderingSeen, decode,
+                videoSize.width, videoSize.height);
     }
 
     private void cancelFirstFrameWatchdog() {
@@ -1058,7 +1262,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         cancelPrepareWatchdog();
         prepareWatchdogRunnable =
                 () -> onPrepareWatchdogTimeout(generation);
-        App.post(prepareWatchdogRunnable, PREPARE_WATCHDOG_MS);
+        App.post(prepareWatchdogRunnable,
+                liveCandidate || previousItemWasLive
+                        ? PREPARE_WATCHDOG_LIVE_MS : PREPARE_WATCHDOG_MS);
     }
 
     private void cancelPrepareWatchdog() {
@@ -1074,8 +1280,8 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                 || playerError != null) return;
         prepareTimedOutGeneration = generation;
         SpiderDebug.log("ijk-first-frame",
-                "action=prepare-timeout timeoutMs=%d stage=%s decode=%d",
-                PREPARE_WATCHDOG_MS, openStage.label(), decode);
+                "action=prepare-timeout stage=%s decode=%d liveCandidate=%s",
+                openStage.label(), decode, liveCandidate);
         onError(ijk, IMediaPlayer.MEDIA_ERROR_TIMED_OUT, 0);
     }
 
@@ -1087,7 +1293,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         // Paused or output gone (background/PiP): not a decoder fault and
         // no stage is consumed; resume / surface return re-arms.
         if (!playWhenReady || !hasVideoTrack() || !hasValidVideoOutput()) return;
-        if ((loading || playbackState == Player.STATE_BUFFERING)
+        // Buffering deferral only while nothing renders: once
+        // audio is playing the buffering flag is stale evidence
+        // and deferring just extends audio-only.
+        if (!audioRenderingSeen
+                && (loading || playbackState == Player.STATE_BUFFERING)
                 && watchdogBufferingDefers < FIRST_FRAME_MAX_BUFFERING_DEFERS) {
             watchdogBufferingDefers++;
             watchdogArmed = true;
@@ -1098,32 +1308,106 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                     watchdogBufferingDefers, audioRenderingSeen);
             return;
         }
-        if (!watchdogSurfaceRebindTried) {
-            watchdogSurfaceRebindTried = true;
-            SpiderDebug.log("ijk-first-frame",
-                    "action=rebind-surface audioSeen=%s decode=%d",
-                    audioRenderingSeen, decode);
-            rebindVideoOutput();
-            maybeArmFirstFrameWatchdog();
-            return;
+        boolean oversize = IjkVideoStallPolicy.isOversize(
+                videoSize.width, videoSize.height);
+        if (oversize && decode != PlayerEngine.SOFT) {
+            rememberOversizeHardFailure();
         }
-        if (!watchdogSoftRebuildTried) {
+        IjkVideoStallPolicy.FirstFrameAction action =
+                IjkVideoStallPolicy.nextFirstFrameAction(
+                        audioRenderingSeen, watchdogVideoSizeSeen, oversize,
+                        decode != PlayerEngine.SOFT, softDecodeViable(),
+                        watchdogSurfaceRebindTried,
+                        watchdogSoftRebuildTried);
+        switch (action) {
+            case REBIND_SURFACE -> {
+                watchdogSurfaceRebindTried = true;
+                SpiderDebug.log("ijk-first-frame",
+                        "action=rebind-surface audioSeen=%s decode=%d",
+                        audioRenderingSeen, decode);
+                rebindVideoOutput();
+                maybeArmFirstFrameWatchdog();
+            }
+            case SOFT_REBUILD -> {
+                watchdogSoftRebuildTried = true;
+                SpiderDebug.log("ijk-first-frame",
+                        "action=soft-rebuild audioSeen=%s decode=%d position=%d oversize=%s",
+                        audioRenderingSeen, decode,
+                        Math.max(0, position()), oversize);
+                rebuildSoftDecode();
+            }
+            case ENGINE_FALLBACK -> engineFallback();
+        }
+    }
+
+    private void engineFallback() {
+        if (watchdogEngineFallbackTried) return;
+        if (firstFrameFallbackListener == null
+                && !watchdogSoftRebuildTried
+                && decode != PlayerEngine.SOFT) {
+            // No engine to fall back to: a soft attempt, however
+            // unlikely, beats terminal audio-only.
             watchdogSoftRebuildTried = true;
-            SpiderDebug.log("ijk-first-frame",
-                    "action=soft-rebuild audioSeen=%s decode=%d position=%d",
-                    audioRenderingSeen, decode, Math.max(0, position()));
             rebuildSoftDecode();
             return;
         }
-        if (!watchdogEngineFallbackTried) {
-            watchdogEngineFallbackTried = true;
-            SpiderDebug.log("ijk-first-frame",
-                    "action=engine-fallback audioSeen=%s originalDecode=%d listener=%s",
-                    audioRenderingSeen, watchdogOriginalDecode,
-                    firstFrameFallbackListener != null);
-            if (firstFrameFallbackListener != null) {
-                firstFrameFallbackListener
-                        .onFirstFrameFallback(watchdogOriginalDecode);
+        watchdogEngineFallbackTried = true;
+        cancelFirstFrameWatchdog();
+        SpiderDebug.log("ijk-first-frame",
+                "action=engine-fallback audioSeen=%s originalDecode=%d listener=%s size=%dx%d",
+                audioRenderingSeen, watchdogOriginalDecode,
+                firstFrameFallbackListener != null,
+                videoSize.width, videoSize.height);
+        if (firstFrameFallbackListener != null) {
+            firstFrameFallbackListener
+                    .onFirstFrameFallback(watchdogOriginalDecode);
+        }
+    }
+
+    /** Soft decode is a real option only off leanback/32-bit. */
+    private boolean softDecodeViable() {
+        return !Util.isLeanback() && Process.is64Bit();
+    }
+
+    private void rememberOversizeHardFailure() {
+        if (watchdogEpisodeKey == null) return;
+        synchronized (EPISODE_OVERSIZE_HARD_FAILED) {
+            EPISODE_OVERSIZE_HARD_FAILED.add(watchdogEpisodeKey);
+            while (EPISODE_OVERSIZE_HARD_FAILED.size()
+                    > EPISODE_MEMORY_MAX) {
+                java.util.Iterator<String> it =
+                        EPISODE_OVERSIZE_HARD_FAILED.iterator();
+                it.next();
+                it.remove();
+            }
+        }
+    }
+
+    private static boolean oversizeHardFailed(String episodeKey) {
+        synchronized (EPISODE_OVERSIZE_HARD_FAILED) {
+            return EPISODE_OVERSIZE_HARD_FAILED.contains(episodeKey);
+        }
+    }
+
+    private static int[] rememberedVideoSize(String episodeKey) {
+        synchronized (EPISODE_VIDEO_SIZE) {
+            int[] size = EPISODE_VIDEO_SIZE.get(episodeKey);
+            return size == null ? null : size.clone();
+        }
+    }
+
+    private void rememberVideoSize(int width, int height) {
+        knownVideoWidth = width;
+        knownVideoHeight = height;
+        if (watchdogEpisodeKey == null) return;
+        synchronized (EPISODE_VIDEO_SIZE) {
+            EPISODE_VIDEO_SIZE.put(watchdogEpisodeKey,
+                    new int[]{width, height});
+            while (EPISODE_VIDEO_SIZE.size() > EPISODE_MEMORY_MAX) {
+                java.util.Iterator<String> it =
+                        EPISODE_VIDEO_SIZE.keySet().iterator();
+                it.next();
+                it.remove();
             }
         }
     }
@@ -1180,8 +1464,18 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             if (playbackState != Player.STATE_IDLE) ijk.stop();
         } catch (Throwable ignored) {
         }
-        ijk.reset();
-        hlsProxy.clear();
+        try {
+            ijk.reset();
+        } catch (Throwable ignored) {
+        }
+        try {
+            hlsProxy.clear();
+        } catch (Throwable ignored) {
+        }
+        boundSurface = null;
+        audioRenderingSeen = false;
+        watchdogVideoSizeSeen = false;
+        tailBufferingPositionMs = -1;
         invalidateResourceObservation();
         currentDash = false;
         loading = false;
@@ -1228,7 +1522,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private boolean isVideoStallEligible() {
-        return liveCandidate
+        // Candidate shape, or live already latched from a manifest:
+        // either verdict arms the watchdog, so a stream the URL/mime
+        // shape missed is not left unguarded once it proved live.
+        return effectiveLiveForWatchdog()
                 && prepared
                 && renderedFirstFrameSeen
                 && playWhenReady
@@ -1339,7 +1636,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         IjkStreamScenePolicy.Decision scene =
                 streamSceneDecision(durationMs);
         return IjkVideoStallPolicy.isShortLiveWindow(
-                scene.live(), scene.vod(), liveCandidate, durationMs);
+                isLive(),
+                IjkStreamScenePolicy.isAuthoritativeVod(scene),
+                liveCandidate, durationMs);
     }
 
     /**
@@ -1391,22 +1690,33 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     private boolean checkTailBuffering() {
         long durationMs = duration();
         long positionMs = Math.max(0, position());
-        boolean eligible = liveCandidate
+        boolean nearTail = IjkVideoStallPolicy.isNearTail(
+                positionMs, durationMs);
+        // Duration unknown (direct live transports report none):
+        // sustained buffering with a frozen position is the same
+        // tail/wedge shape, judged by position movement below.
+        boolean eligible = effectiveLiveForWatchdog()
                 && prepared
                 && renderedFirstFrameSeen
                 && playWhenReady
                 && playerError == null
                 && (loading || playbackState == Player.STATE_BUFFERING)
                 && positionMs >= 3_000
-                && IjkVideoStallPolicy.isNearTail(positionMs, durationMs)
+                && (nearTail || durationMs == C.TIME_UNSET)
                 && isShortLiveWindow();
         if (!eligible) {
             tailBufferingSinceMs = 0;
+            tailBufferingPositionMs = -1;
             return false;
         }
         long now = SystemClock.elapsedRealtime();
-        if (tailBufferingSinceMs == 0) {
+        if (tailBufferingSinceMs == 0
+                || tailBufferingPositionMs < 0
+                || positionMs - tailBufferingPositionMs > 2_000) {
+            // Position still advancing: buffering is recovering,
+            // restart the sustained-episode clock.
             tailBufferingSinceMs = now;
+            tailBufferingPositionMs = positionMs;
             return false;
         }
         if (now - tailBufferingSinceMs
@@ -1701,8 +2011,9 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         // 500/2000/5000ms unless the user explicitly overrode the water
         // marks in settings.
         //
-        // "Candidate" is URL shape only (HLS/opaque endpoint or a
-        // realtime scheme), so VOD HLS is included: these options are
+        // "Candidate" is URL/mime shape only (HLS/opaque endpoint, an
+        // HLS mime behind a progressive-looking URL, or a realtime
+        // scheme), so VOD HLS is included: these options are
         // set at open, before prepare, when no manifest has been
         // observed and duration is unknown, and the media item carries
         // no reliable live flag either (liveConfiguration is absent
@@ -1714,7 +2025,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         // pause, fewer shallow-resume repeats). Progressive VOD is
         // not a candidate and keeps the configured/automatic values;
         // an explicit user water-mark override also wins.
-        if (!dash && IjkHlsRoutePolicy.isLiveCandidate(url)
+        if (!dash && liveCandidate
                 && !PlaybackPerformanceSetting.isOverridden(
                         PlayerSetting.IJK,
                         PlaybackPerformanceCatalog.IJK_WATER)) {
@@ -1809,7 +2120,10 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect", reconnect ? 1 : 0);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_streamed", reconnect ? 1 : 0);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", reconnect ? 5 : 0);
-        if (IjkHlsRoutePolicy.isHttpLiveCandidate(url)) {
+        String lowerUrl = url.toLowerCase(Locale.US);
+        if (!dash && liveCandidate
+                && (lowerUrl.startsWith("http://")
+                || lowerUrl.startsWith("https://"))) {
             // Recovery reopens start back from the live edge; every
             // other open restores the demuxer default explicitly, since
             // options survive ijk.reset() on the same instance.
@@ -1836,21 +2150,25 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "soundtouch", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "subtitle", 1);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-pictq-size", appliedDecodeControlConfig.pictureQueue());
+        int pictureQueue = IjkVideoStallPolicy.cappedPictureQueue(
+                appliedDecodeControlConfig.pictureQueue(),
+                IjkVideoStallPolicy.isOversize(
+                        knownVideoWidth, knownVideoHeight));
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "video-pictq-size", pictureQueue);
         SpiderDebug.log("ijk-decode",
                 "action=prepare mode=%s requestedDecode=%s narrowMediacodec=%s pictureQueue=%d tune=%s mediacodec=%d avc=%d hevc=%d mpeg2=%d mpeg4=%d allVideos=%d autoRotate=%d handleResolutionChange=%d framedrop=%d packetBuffering=%d overlay=YV12 opensles=0 soundtouch=1 liveCandidate=%s",
                 automaticPictureQueue || automaticSoftTune
                         ? "automatic" : "fixed",
                 decode == PlayerEngine.SOFT ? "software" : "hardware",
                 narrowMediacodec,
-                appliedDecodeControlConfig.pictureQueue(),
+                pictureQueue,
                 appliedDecodeControlConfig.tuneMode().label(),
                 decode, decode, decode, decode, decode,
                 mediacodecExtra, mediacodecExtra, decode,
                 frameDrop, packetBuffering, liveCandidate);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "async,cache,crypto,file,http,https,pipe,rtmp,rtp,tcp,tls,udp,data,ijkinject,ijklongurl,ijksegment,ijkhttphook,ijklivehook,ijktcphook,ijkurlhook,ijkmediadatasource");
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "infbuf", inputBuffer.infiniteBuffer() ? 1 : 0);
-        applyProbeOptions(url);
+        applyProbeOptions(url, dash);
         applyRtspOptions(url);
     }
 
@@ -1876,7 +2194,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         };
     }
 
-    private void applyProbeOptions(String url) {
+    private void applyProbeOptions(String url, boolean dash) {
         // Live candidates default to the classic fast probe
         // (512K / 2s, as in the reference TVBox IJK setup) instead of
         // FFmpeg's 5MB / 5s defaults, which delay first frame and
@@ -1885,7 +2203,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         // keeps the system default under AUTO.
         boolean fast = IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_FAST
                 || (IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_AUTO
-                && IjkHlsRoutePolicy.isLiveCandidate(url));
+                && !dash && liveCandidate);
         if (fast) {
             ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 512_000);
             ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 2_000_000);
@@ -1987,8 +2305,63 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     }
 
     private IjkStreamScenePolicy.Decision streamSceneDecision(long durationMs) {
-        return IjkStreamScenePolicy.resolve(
-                getResourceClassification(), durationMs, SystemClock.elapsedRealtime());
+        IjkStreamScenePolicy.Decision scene = IjkStreamScenePolicy.resolve(
+                getResourceClassification(), durationMs,
+                SystemClock.elapsedRealtime(), liveCandidate);
+        // Latch live for this item, but only on evidence: an
+        // authoritative live manifest, or the candidate short-window
+        // fallback. A legacy duration guess (progressive, duration
+        // unset/short) must not latch, or every progressive VOD
+        // would stay live for the whole item.
+        if (scene.live()
+                && (scene.authoritative()
+                || scene.reason() == IjkStreamScenePolicy.Reason
+                        .CANDIDATE_SHORT_WINDOW_LIVE)) {
+            everLiveThisItem = true;
+        }
+        if (IjkStreamScenePolicy.isAuthoritativeVod(scene)) {
+            // Proven VOD: the channel-switch hint is spent, do
+            // not carry it into later items.
+            previousItemWasLive = false;
+        }
+        return scene;
+    }
+
+    /**
+     * Effective live handed to the shared live guard via the engine:
+     * scene live, or live latched earlier this item and not since
+     * vetoed by an authoritative VOD manifest. Scene live alone
+     * needs a fresh media manifest, so a stall that stops manifest
+     * refresh used to disarm the guard mid-stall.
+     */
+    boolean isLive() {
+        IjkStreamScenePolicy.Decision scene =
+                streamSceneDecision(duration());
+        PlaybackResourceClassifier.Classification classification =
+                getResourceClassification();
+        boolean actualManifest = classification != null
+                && classification.actualManifest();
+        boolean liveHint = previousItemWasLive
+                || (mediaItem != null
+                && mediaItem.liveConfiguration
+                        != MediaItem.LiveConfiguration.UNSET);
+        long msSinceOpen = openStartedAtMs == 0 ? -1
+                : SystemClock.elapsedRealtime() - openStartedAtMs;
+        boolean provisional = IjkStreamScenePolicy.isProvisionalLive(
+                scene, liveCandidate, liveHint, actualManifest,
+                msSinceOpen);
+        return IjkStreamScenePolicy.isLive(
+                scene, everLiveThisItem, provisional);
+    }
+
+    /**
+     * Watchdog eligibility uses effective live, not only the URL
+     * candidate shape: the logged 4K channels were not candidates
+     * by shape, so the stall/tail watchdogs never armed for them
+     * even though the scene judged them live.
+     */
+    private boolean effectiveLiveForWatchdog() {
+        return liveCandidate || everLiveThisItem || isLive();
     }
 
     PlaybackRoute.Resolution getPlaybackRouteResolution() {

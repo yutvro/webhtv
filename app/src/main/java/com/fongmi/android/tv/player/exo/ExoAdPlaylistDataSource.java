@@ -51,8 +51,9 @@ import java.util.function.Supplier;
  * <p>One live exception: a short-window live media playlist is buffered
  * whole (bounded by {@link #MAX_LIVE_PLAYLIST_BYTES}) and run through
  * {@link ExoLivePlaylistPolicy}, which lowers an inflated
- * {@code TARGETDURATION} to the real segment ceiling and pins an
- * {@code EXT-X-START} lag away from both window edges. Without that, a
+ * {@code TARGETDURATION} (never below its floor) and pins an
+ * {@code EXT-X-START} lag away from both window edges; an honest target
+ * duration is left byte-for-byte untouched. Without that, a
  * 14s target duration over a 50s window makes Media3 reload in batches
  * and start at the oldest edge, so playback stalls at the window tail
  * and the next refresh slides the window in one jump. This normalization
@@ -318,14 +319,32 @@ final class ExoAdPlaylistDataSource implements DataSource {
 
     private static void rememberPlaylistKind(byte[] original, @Nullable Uri uri) {
         if (uri == null) return;
-        String text = new String(original, StandardCharsets.UTF_8);
-        String upper = text.toUpperCase(Locale.US);
-        if (upper.contains("#EXT-X-ENDLIST")) {
+        // Byte-level tag search: this runs before finishPlaylist on every
+        // whole-body read, so it must not build a String of a body that
+        // may be far over the live-normalization cap.
+        if (containsAsciiIgnoreCase(original, "#EXT-X-ENDLIST")) {
             KNOWN_LIVE.remove(uri.toString());
-        } else if ((upper.contains("#EXTINF") || upper.contains("#EXT-X-TARGETDURATION"))
-                && !upper.contains("#EXT-X-STREAM-INF")) {
+        } else if ((containsAsciiIgnoreCase(original, "#EXTINF")
+                || containsAsciiIgnoreCase(original, "#EXT-X-TARGETDURATION"))
+                && !containsAsciiIgnoreCase(original, "#EXT-X-STREAM-INF")) {
             markKnownLive(uri);
         }
+    }
+
+    /** Case-insensitive ASCII substring search; {@code needle} is uppercase. */
+    private static boolean containsAsciiIgnoreCase(byte[] haystack, String needle) {
+        int limit = haystack.length - needle.length();
+        for (int i = 0; i <= limit; i++) {
+            int j = 0;
+            while (j < needle.length()) {
+                int c = haystack[i + j] & 0xFF;
+                if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+                if (c != needle.charAt(j)) break;
+                j++;
+            }
+            if (j == needle.length()) return true;
+        }
+        return false;
     }
 
     static void markKnownLive(@Nullable Uri uri) {
@@ -370,29 +389,49 @@ final class ExoAdPlaylistDataSource implements DataSource {
      * else is served byte for byte.
      */
     private byte[] finishPlaylist(byte[] original, @Nullable Uri uri) {
-        String text = new String(original, StandardCharsets.UTF_8);
-        String upper = text.toUpperCase(Locale.US);
-        boolean liveMedia = upper.contains("#EXTINF")
-                && !upper.contains("#EXT-X-ENDLIST")
-                && !upper.contains("#EXT-X-STREAM-INF")
-                && !upper.contains("#EXT-X-I-FRAME-STREAM-INF");
-        if (liveMedia) {
-            if (original.length > MAX_LIVE_PLAYLIST_BYTES) return original;
-            ExoLivePlaylistPolicy.Result result =
-                    ExoLivePlaylistPolicy.normalize(text);
-            if (!result.changed()) return original;
-            if (SpiderDebug.isEnabled()) {
-                SpiderDebug.log("exo-live-playlist",
-                        "normalized windowSec=%.1f targetDuration=%d->%d lagSec=%.1f",
-                        result.windowSeconds(),
-                        result.declaredTargetDuration(),
-                        result.targetDuration(),
-                        result.lagSeconds());
+        try {
+            // Length gate first: a body over the live cap is never turned
+            // into a String just to discover it cannot be normalized.
+            // (It may still be a VOD playlist for ad filtering below,
+            // which builds its own String under the larger spool cap.)
+            if (original.length <= MAX_LIVE_PLAYLIST_BYTES) {
+                String text = new String(original, StandardCharsets.UTF_8);
+                String upper = text.toUpperCase(Locale.US);
+                boolean liveMedia = upper.contains("#EXTINF")
+                        && !upper.contains("#EXT-X-ENDLIST")
+                        && !upper.contains("#EXT-X-STREAM-INF")
+                        && !upper.contains("#EXT-X-I-FRAME-STREAM-INF");
+                if (liveMedia) {
+                    ExoLivePlaylistPolicy.Result result =
+                            ExoLivePlaylistPolicy.normalize(text);
+                    if (!result.changed()) return original;
+                    if (SpiderDebug.isEnabled()) {
+                        SpiderDebug.log("exo-live-playlist",
+                                "normalized windowSec=%.1f targetDuration=%d->%d lagSec=%.1f",
+                                result.windowSeconds(),
+                                result.declaredTargetDuration(),
+                                result.targetDuration(),
+                                result.lagSeconds());
+                    }
+                    return result.text().getBytes(StandardCharsets.UTF_8);
+                }
             }
-            return result.text().getBytes(StandardCharsets.UTF_8);
+            if (!adblockEnabled.getAsBoolean()) return original;
+            return filterPlaylist(original, uri);
+        } catch (Throwable e) {
+            // Normalization/filtering must never take playback down with
+            // it: on any failure serve the playlist exactly as fetched.
+            try {
+                if (SpiderDebug.isEnabled()) {
+                    SpiderDebug.log("exo-live-playlist",
+                            "ignored errorType=%s",
+                            e.getClass().getSimpleName());
+                }
+            } catch (Throwable ignored) {
+                // Logging must not mask the original-bytes fallback.
+            }
+            return original;
         }
-        if (!adblockEnabled.getAsBoolean()) return original;
-        return filterPlaylist(original, uri);
     }
 
     private static byte[] filterPlaylist(byte[] original, @Nullable Uri uri) {

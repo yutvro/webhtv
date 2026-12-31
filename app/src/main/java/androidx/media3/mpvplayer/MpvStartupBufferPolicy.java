@@ -11,22 +11,18 @@ final class MpvStartupBufferPolicy {
     // cache-pause-initial is already "no", so startup itself never waits.
     static final int LIVE_CACHE_PAUSE_WAIT_MAX_MS = 1_000;
 
-    // Live edge cannot supply a VOD-sized forward cache, but the old 6s
-    // cache / 2s readahead cap was shallower than one slow segment: the
-    // demuxer stopped reading ahead, playback drained to the edge, stalled,
-    // recovered on a shallow buffer and repeated. These are ceilings,
-    // not targets, and the two live paths reach them differently:
-    // known-live loadfile options set cache-secs=15 and
-    // demuxer-readahead-secs=10 explicitly, while live only recognised
-    // after FILE_LOADED goes through cacheSeconds()/readaheadSeconds()
-    // below, which only ever lower the configured values
-    // (min(configured, ceiling)). With the current configured defaults
-    // (cache target at least 15s, demuxer readahead
-    // MpvPlayerConfig.DEFAULT_DEMUXER_READAHEAD_SECONDS = 1s) that path
-    // therefore lands at 15s cache but stays at 1s readahead; it does
-    // not get 10s readahead. Cache-pause stays off for live load
-    // options, so startup still never waits to fill the cache and the
-    // player simply uses whatever depth the edge has supplied.
+    // Live edge cannot supply a VOD-sized forward cache, but a shallow
+    // cache/readahead is worse: the demuxer stops reading ahead, playback
+    // drains to the edge, stalls, recovers on a shallow buffer and
+    // repeats. Device logs (2026-12-31) show exactly that shape on the
+    // known-live but non-HLS path: readahead stayed at the configured
+    // 1s default, demuxer-cache-duration never exceeded ~1s, and
+    // rebuffers followed a few seconds of play. Live therefore gets
+    // these values as file-local targets on every path (known-live
+    // loadfile options and the FILE_LOADED correction alike): a lower
+    // configured value is raised, a higher one is capped. VOD keeps the
+    // configured values untouched, and cache-pause stays off for live,
+    // so startup still never waits to fill the cache.
     static final int LIVE_CACHE_SECONDS_MAX = 15;
     static final int LIVE_READAHEAD_SECONDS_MAX = 10;
 
@@ -57,16 +53,16 @@ final class MpvStartupBufferPolicy {
         return live ? Math.min(configured, LIVE_CACHE_PAUSE_WAIT_MAX_MS) : configured;
     }
 
-    /** Forward cache seconds for this file; live only ever lowers it. */
+    /** Forward cache seconds for this file; live uses the live target. */
     static int cacheSeconds(boolean live, int configuredCacheSeconds) {
         int configured = Math.max(0, configuredCacheSeconds);
-        return live ? Math.min(configured, LIVE_CACHE_SECONDS_MAX) : configured;
+        return live ? LIVE_CACHE_SECONDS_MAX : configured;
     }
 
-    /** Demuxer readahead seconds for this file; live only ever lowers it. */
+    /** Demuxer readahead seconds for this file; live uses the live target. */
     static int readaheadSeconds(boolean live, int configuredReadaheadSeconds) {
         int configured = Math.max(0, configuredReadaheadSeconds);
-        return live ? Math.min(configured, LIVE_READAHEAD_SECONDS_MAX) : configured;
+        return live ? LIVE_READAHEAD_SECONDS_MAX : configured;
     }
 
     /**

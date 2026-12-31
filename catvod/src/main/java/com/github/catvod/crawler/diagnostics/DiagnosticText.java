@@ -19,6 +19,9 @@ public final class DiagnosticText {
     private static final Pattern BEARER = Pattern.compile("(?i)\\b(?:bearer|basic)\\s+[a-z0-9+/_.=~-]+");
     private static final Pattern LOCAL_PATH = Pattern.compile("/(?:storage|sdcard|data/user|data/data|mnt/media_rw)/[^\\s\"'<>]*");
     private static final Pattern ADDRESS = Pattern.compile("(?i)\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b|\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b");
+    // Any query parameter value: the SECRET pass stops at '&', so a
+    // masked url=...&id=<token> kept the token (2026-12-31 log).
+    private static final Pattern QUERY_PARAM = Pattern.compile("([?&][^=\\s&]{1,64})=([^\\s&]*)");
 
     private DiagnosticText() {}
 
@@ -30,6 +33,7 @@ public final class DiagnosticText {
         String value = input.substring(0, Math.min(MAX_CHARS, input.length())).replace("\\/", "/");
         value = HEADER.matcher(value).replaceAll("sensitive-header=" + REDACTED);
         value = SECRET.matcher(value).replaceAll("$1" + REDACTED);
+        value = QUERY_PARAM.matcher(value).replaceAll("$1=" + REDACTED);
         value = BEARER.matcher(value).replaceAll(REDACTED);
         value = URI_TEXT.matcher(value).replaceAll("uri:" + REDACTED);
         value = LOCAL_PATH.matcher(value).replaceAll("path:" + REDACTED);

@@ -211,20 +211,35 @@ final class LivePlaybackGuard {
         if (!buffering || !active) return;
         long now = SystemClock.elapsedRealtime();
         if (lastWatchdogAtMs != 0 && now - lastWatchdogAtMs < WATCHDOG_MIN_INTERVAL_MS) {
+            // Re-arm for when the throttle expires: dropping the
+            // watchdog here left a stall that outlived the throttle
+            // with no recovery at all. endBufferingEpisode removes
+            // the callback if playback recovers first.
+            long delayMs = WATCHDOG_MIN_INTERVAL_MS - (now - lastWatchdogAtMs);
             if (SpiderDebug.isEnabled()) {
                 SpiderDebug.log("live-buffer",
-                        "event=watchdog-skipped cycle=%d engine=%s host=%s reason=throttled",
-                        cycle, engineName, host);
+                        "event=watchdog-skipped cycle=%d engine=%s host=%s reason=throttled retryInMs=%d",
+                        cycle, engineName, host, delayMs);
             }
+            App.post(watchdogRunnable, delayMs);
             return;
         }
-        lastWatchdogAtMs = now;
         watchdogFiredThisEpisode = true;
         boolean handled = listener != null && listener.onLiveBufferingWatchdog();
         if (SpiderDebug.isEnabled()) {
             SpiderDebug.log("live-buffer",
                     "event=watchdog cycle=%d bufferedForMs=%d engine=%s host=%s handled=%s",
                     cycle, now - bufferingStartedAtMs, engineName, host, handled);
+        }
+        if (handled) {
+            lastWatchdogAtMs = now;
+        } else if (buffering && active) {
+            // No live screen handled it (e.g. callback not bound yet):
+            // retry on the throttle cadence instead of giving up for
+            // the rest of the episode. lastWatchdogAtMs is only
+            // stamped on a handled reload, so a later handler is not
+            // throttled by an attempt that did nothing.
+            App.post(watchdogRunnable, WATCHDOG_MIN_INTERVAL_MS);
         }
     }
 

@@ -17,15 +17,32 @@ import java.util.concurrent.ConcurrentHashMap;
  * Live-only start/rebuffer thresholds wrapped around the configured
  * (VOD-tuned, possibly high-buffer / learning) load control.
  *
- * <p>Live is detected from {@link LoadControl.Parameters#targetLiveOffsetUs}:
- * Media3 sets it from the live window's live configuration and leaves it
- * {@link C#TIME_UNSET} for VOD, so no app-side live flag is needed and VOD
- * keeps the delegate's thresholds byte for byte. For live, playback starts
- * after {@link #LIVE_START_BUFFER_MS} of playout buffer (rebuffer:
+ * <p>Live is detected from the parameters' timeline window
+ * ({@code isDynamic} / {@code isLive()}), the session live hint, or a set
+ * {@link LoadControl.Parameters#targetLiveOffsetUs}. The target offset
+ * alone is not enough: on TV the MediaItem live configuration deliberately
+ * leaves the target offset unset so the playlist fills it in, and Media3
+ * then reports {@link C#TIME_UNSET} in the load-control parameters even
+ * for a dynamic live window whose playlist-derived target offset is known.
+ * Relying on it alone silently routed every TV live channel through the
+ * delegate, whose learned thresholds (observed start 5s / rebuffer 8s,
+ * ready at ~8s buffered) and loading/memory gates are exactly what this
+ * wrapper exists to bypass. VOD (static window, no live hint) keeps the
+ * delegate's thresholds byte for byte. For live, playback starts after
+ * {@link #LIVE_START_BUFFER_MS} of playout buffer (rebuffer:
  * {@link #LIVE_REBUFFER_MS}), capped at half the target live offset so a
  * low-latency edge is not chased. The delegate's {@code shouldStartPlayback}
  * is deliberately not consulted for live: in the automatic profile that call
  * locks/raises learned thresholds, which must not happen for live.
+ *
+ * <p>A static window no longer than {@link #SHORT_WINDOW_MAX_MS} takes the
+ * same thresholds: some live sources serve a ~10s playlist with
+ * {@code ENDLIST}, so playback reaches {@code ENDED} every cycle and the
+ * caller silently re-fetches the same URL. Classified as VOD, that cycle
+ * paid the delegate's 8s/15s thresholds and ~7s of black/buffering per
+ * ~10s of picture; with live thresholds the re-fetch starts playing as
+ * soon as the first segment lands. A genuinely short VOD clip gets the
+ * same lower start threshold, which is the only side effect.
  *
  * <p>Live on both TV and mobile additionally takes its <em>loading</em>
  * decision from a plain {@link DefaultLoadControl} (Media3 defaults: load
@@ -52,34 +69,114 @@ final class ExoLiveLoadControl implements LoadControl {
 
     static final int LIVE_START_BUFFER_MS = 2_500;
     static final int LIVE_REBUFFER_MS = 5_000;
+    /** Static windows at most this long use the live thresholds (see above). */
+    static final long SHORT_WINDOW_MAX_MS = 15_000L;
 
     private final LoadControl delegate;
     private final DefaultLoadControl plainLiveLoadControl;
     private final Map<PlayerId, Boolean> liveByPlayer = new ConcurrentHashMap<>();
+    // Last timeline window classified, so the frequent load-control calls
+    // do not allocate a Window or re-read the timeline each time. The
+    // timeline object identity changes on every playlist refresh, which
+    // is exactly when reclassification is needed.
+    private Timeline lastTimeline;
+    private int lastWindowIndex = C.INDEX_UNSET;
+    private boolean lastWindowLive;
+    private long lastWindowTargetOffsetUs = C.TIME_UNSET;
 
     ExoLiveLoadControl(LoadControl delegate) {
         this.delegate = delegate;
         this.plainLiveLoadControl = new DefaultLoadControl.Builder().build();
     }
 
-    static boolean isLive(Parameters parameters) {
-        return parameters != null
-                && !PlayerId.PRELOAD.equals(parameters.playerId)
-                && parameters.targetLiveOffsetUs != C.TIME_UNSET;
+    /**
+     * Pure live verdict from the signals available in the parameters:
+     * an explicit target live offset, a dynamic/live timeline window, a
+     * short static window (the ENDED-cycle live source), or the session
+     * live hint. Any one is enough; none present means VOD.
+     */
+    static boolean isLiveSignals(long targetLiveOffsetUs,
+            boolean windowDynamic, boolean windowLive,
+            long windowDurationMs, boolean hintLive) {
+        if (targetLiveOffsetUs != C.TIME_UNSET) return true;
+        if (windowDynamic || windowLive) return true;
+        if (hintLive) return true;
+        return windowDurationMs > 0
+                && windowDurationMs <= SHORT_WINDOW_MAX_MS;
+    }
+
+    private boolean isLive(Parameters parameters) {
+        if (parameters == null
+                || PlayerId.PRELOAD.equals(parameters.playerId)) {
+            return false;
+        }
+        if (parameters.targetLiveOffsetUs != C.TIME_UNSET) return true;
+        classifyWindow(parameters);
+        if (lastWindowLive) return true;
+        return ExoLiveSignal.isLive(ExoLiveSignal.current());
+    }
+
+    /**
+     * Reads (and caches) the live verdict and playlist-derived target
+     * offset of the parameters' timeline window. A missing/empty timeline
+     * (before the manifest lands) leaves the previous verdict untouched
+     * only when it is the same timeline object; a new empty timeline
+     * resets to not-live so a following VOD item cannot inherit it.
+     */
+    private void classifyWindow(Parameters parameters) {
+        Timeline timeline = parameters.timeline;
+        int windowIndex = parameters.mediaPeriodId == null
+                ? C.INDEX_UNSET : parameters.mediaPeriodId.windowIndex;
+        if (timeline == lastTimeline && windowIndex == lastWindowIndex) {
+            return;
+        }
+        lastTimeline = timeline;
+        lastWindowIndex = windowIndex;
+        lastWindowLive = false;
+        lastWindowTargetOffsetUs = C.TIME_UNSET;
+        if (timeline == null || timeline.isEmpty()
+                || windowIndex < 0
+                || windowIndex >= timeline.getWindowCount()) {
+            return;
+        }
+        Timeline.Window window =
+                timeline.getWindow(windowIndex, new Timeline.Window());
+        lastWindowLive = isLiveSignals(C.TIME_UNSET,
+                window.isDynamic, window.isLive(),
+                window.getDurationMs(), false);
+        if (window.liveConfiguration != null
+                && window.liveConfiguration.targetOffsetMs
+                != C.TIME_UNSET) {
+            lastWindowTargetOffsetUs =
+                    window.liveConfiguration.targetOffsetMs * 1_000L;
+        }
+    }
+
+    /** Target offset for the threshold cap: explicit, else playlist-derived. */
+    private long effectiveTargetLiveOffsetUs(Parameters parameters) {
+        if (parameters.targetLiveOffsetUs != C.TIME_UNSET) {
+            return parameters.targetLiveOffsetUs;
+        }
+        classifyWindow(parameters);
+        return lastWindowTargetOffsetUs;
     }
 
     static int liveThresholdMs(boolean rebuffering) {
         return rebuffering ? LIVE_REBUFFER_MS : LIVE_START_BUFFER_MS;
     }
 
-    static boolean usePlainLiveLoading(Parameters parameters) {
-        return isLive(parameters);
-    }
-
     private boolean rememberLive(Parameters parameters) {
         boolean live = isLive(parameters);
         if (parameters != null && parameters.playerId != null
                 && !PlayerId.PRELOAD.equals(parameters.playerId)) {
+            // Within one item (onPrepared clears the entry for the next),
+            // a temporarily empty timeline must not flip a live verdict
+            // back to the delegate mid-channel.
+            if (!live && isLivePlayer(parameters.playerId)
+                    && (parameters.timeline == null
+                    || parameters.timeline.isEmpty())) {
+                live = true;
+            }
             liveByPlayer.put(parameters.playerId, live);
         }
         return live;
@@ -93,6 +190,10 @@ final class ExoLiveLoadControl implements LoadControl {
     @Override
     public void onPrepared(PlayerId playerId) {
         if (playerId != null) liveByPlayer.remove(playerId);
+        lastTimeline = null;
+        lastWindowIndex = C.INDEX_UNSET;
+        lastWindowLive = false;
+        lastWindowTargetOffsetUs = C.TIME_UNSET;
         delegate.onPrepared(playerId);
         plainLiveLoadControl.onPrepared(playerId);
     }
@@ -140,8 +241,7 @@ final class ExoLiveLoadControl implements LoadControl {
 
     @Override
     public boolean shouldContinueLoading(Parameters parameters) {
-        rememberLive(parameters);
-        if (usePlainLiveLoading(parameters)) {
+        if (rememberLive(parameters)) {
             return plainLiveLoadControl.shouldContinueLoading(parameters);
         }
         return delegate.shouldContinueLoading(parameters);
@@ -149,12 +249,13 @@ final class ExoLiveLoadControl implements LoadControl {
 
     @Override
     public boolean shouldStartPlayback(Parameters parameters) {
-        rememberLive(parameters);
-        if (!isLive(parameters)) return delegate.shouldStartPlayback(parameters);
+        if (!rememberLive(parameters)) {
+            return delegate.shouldStartPlayback(parameters);
+        }
         return AutoLoadControl.reachedAdaptiveThreshold(
                 parameters.bufferedDurationUs,
                 parameters.playbackSpeed,
-                parameters.targetLiveOffsetUs,
+                effectiveTargetLiveOffsetUs(parameters),
                 liveThresholdMs(parameters.rebuffering));
     }
 

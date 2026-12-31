@@ -375,6 +375,37 @@ public class ExoUtil {
      * a guessed offset that could pull a low-latency stream backwards.
      * VOD items are left untouched.
      */
+    /**
+     * Whether this spec is known live before playback (live scheme,
+     * session live hint, or a playlist URI previously read without
+     * ENDLIST). Shared by the live-configuration and start-position
+     * decisions so they cannot disagree about live-ness.
+     */
+    public static boolean isKnownLiveSpec(PlaySpec spec) {
+        if (spec == null) return false;
+        String url = spec.getUrl() == null ? "" : spec.getUrl().toLowerCase(java.util.Locale.US);
+        boolean schemeLive = url.startsWith("rtsp://") || url.startsWith("rtmp://")
+                || url.startsWith("rtsps://") || url.startsWith("rtmps://");
+        return schemeLive
+                || ExoLiveSignal.isLive(ExoLiveSignal.current())
+                || ExoAdPlaylistDataSource.isKnownLive(spec.getUri());
+    }
+
+    /**
+     * An inherited start position (e.g. the IJK fallback handing its
+     * window-relative position to EXO) is meaningless across engines:
+     * each fetched its own live window, and a small position lands at
+     * the oldest edge of the new window, far behind the target live
+     * offset, with the first segment load cancelled by the seek
+     * adjustment. For a known-live item such a position is dropped so
+     * playback starts at the playlist default position instead. A
+     * deeper catch-up position and every VOD resume are untouched.
+     */
+    public static boolean shouldUseLiveDefaultPosition(
+            boolean knownLive, long positionMs) {
+        return knownLive && positionMs >= 0 && positionMs < 10_000L;
+    }
+
     private static void applyLiveConfiguration(MediaItem.Builder builder, PlaySpec spec) {
         String url = spec.getUrl() == null ? "" : spec.getUrl().toLowerCase(java.util.Locale.US);
         boolean schemeLive = url.startsWith("rtsp://") || url.startsWith("rtmp://")

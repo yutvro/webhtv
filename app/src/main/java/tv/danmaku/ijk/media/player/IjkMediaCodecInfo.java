@@ -165,8 +165,32 @@ public class IjkMediaCodecInfo {
         return -1;
     }
 
+    /** Pure size check against advertised maxima (0 = unknown). */
+    static boolean supportsSize(
+            int maxWidth, int maxHeight, int width, int height) {
+        if (width <= 0 || height <= 0) return true;
+        if (maxWidth > 0 && width > maxWidth) return false;
+        return maxHeight <= 0 || height <= maxHeight;
+    }
+
     @TargetApi(16)
     public static IjkMediaCodecInfo setupCandidate(MediaCodecInfo mediaCodecInfo, String str) {
+        return setupCandidate(mediaCodecInfo, str, 0, 0, 0, 0);
+    }
+
+    /**
+     * Candidate with the expected stream shape when known (the
+     * player remembers the size from a previous attempt on the
+     * same episode; native only passes mime/profile/level, and
+     * its profile encoding is not Android's, so profile is not
+     * used to reject). A codec that cannot take the size is ranked
+     * NO_SENSE so selection falls to another codec or to soft
+     * decode instead of configuring an impossible MediaCodec.
+     */
+    @TargetApi(16)
+    public static IjkMediaCodecInfo setupCandidate(
+            MediaCodecInfo mediaCodecInfo, String str,
+            int width, int height, int profile, int level) {
         int iIntValue;
         if (mediaCodecInfo == null) {
             return null;
@@ -198,6 +222,27 @@ public class IjkMediaCodecInfo {
                     iIntValue = RANK_SOFTWARE;
                 }
             } catch (Throwable unused) {
+            }
+        }
+        if (iIntValue >= RANK_LAST_CHANCE && width > 0 && height > 0) {
+            try {
+                MediaCodecInfo.CodecCapabilities caps =
+                        mediaCodecInfo.getCapabilitiesForType(str);
+                if (caps != null) {
+                    MediaCodecInfo.VideoCapabilities video =
+                            caps.getVideoCapabilities();
+                    if (video != null
+                            && (!video.isSizeSupported(width, height)
+                            || !supportsSize(
+                                    video.getSupportedWidths().getUpper(),
+                                    video.getSupportedHeights().getUpper(),
+                                    width, height))) {
+                        iIntValue = RANK_NO_SENSE;
+                    }
+                }
+            } catch (Throwable unused) {
+                // Capability query itself failed on this vendor codec;
+                // keep the name rank rather than rejecting everything.
             }
         }
         IjkMediaCodecInfo ijkMediaCodecInfo = new IjkMediaCodecInfo();

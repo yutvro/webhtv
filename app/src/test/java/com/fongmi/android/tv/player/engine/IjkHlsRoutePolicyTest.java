@@ -51,4 +51,20 @@ public class IjkHlsRoutePolicyTest {
         assertFalse(IjkHlsRoutePolicy.isHttpLiveCandidate(
                 "rtsp://host/live"));
     }
+
+    @Test
+    public void directLiveTransportsAreCandidatesButNotProxied() {
+        assertTrue(IjkHlsRoutePolicy.isLiveCandidate(
+                "http://192.168.1.2:8080/channel.ts"));
+        assertTrue(IjkHlsRoutePolicy.isLiveCandidate(
+                "https://host/live/channel1"));
+        assertTrue(IjkHlsRoutePolicy.isLiveCandidate(
+                "https://live.example.com/channel1.flv"));
+        assertFalse(IjkHlsRoutePolicy.shouldProxyHls(
+                "http://192.168.1.2:8080/channel.ts"));
+        assertFalse(IjkHlsRoutePolicy.isLiveCandidate(
+                "https://host/movie.mp4"));
+        assertFalse(IjkHlsRoutePolicy.isLiveCandidate(
+                "file:///storage/live/movie.ts"));
+    }
 }

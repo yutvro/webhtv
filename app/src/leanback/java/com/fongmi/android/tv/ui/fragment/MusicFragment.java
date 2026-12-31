@@ -283,6 +283,20 @@ public class MusicFragment extends BaseFragment {
         binding.favEntry.setOnClickListener(view -> showFavorites());
         binding.recentEntry.setOnClickListener(view -> showRecent());
         binding.searchGo.setOnClickListener(view -> startSearch());
+        // 搜索焦点框画在外层药丸容器上，与白药丸底同界同半径（21dp）；
+        // 焦点仍在 searchInput（打字/软键盘不变），容器只随焦点开关 foreground。
+        binding.searchInput.setOnFocusChangeListener((view, hasFocus) -> {
+            if (binding == null) return;
+            binding.searchBox.setForeground(hasFocus
+                    ? androidx.core.content.ContextCompat.getDrawable(
+                            requireContext(), R.drawable.shape_music_focus_search)
+                    : null);
+        });
+        // 监听挂上前已聚焦时补画一次，免得首帧无框。
+        if (binding.searchInput.hasFocus()) {
+            binding.searchBox.setForeground(androidx.core.content.ContextCompat.getDrawable(
+                    requireContext(), R.drawable.shape_music_focus_search));
+        }
         // TV：搜索框聚焦后按 OK 弹软键盘（方向键不拦截，照常移焦）。
         binding.searchInput.setOnKeyListener((view, keyCode, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
@@ -1312,7 +1326,22 @@ public class MusicFragment extends BaseFragment {
         return base + "（" + String.join("；", failedSources) + "）";
     }
 
+    /** 当前浏览网格是否已有可点卡片（首页含热歌行，分类只算混排卡片）。 */
+    private boolean hasBrowseCards() {
+        return mode == Mode.BROWSE
+                && (!browseItems.isEmpty() || (isHomeGrid() && !hotPlayable.isEmpty()));
+    }
+
     private void setRetryStatus(String text) {
+        // 竞态/残留守卫：分类网格与取歌是并行回调，取歌失败（单歌单暂无歌曲/
+        // 分类汇总为空）可能在卡片上屏之后才到。已有卡片时这不是整页空状态，
+        // 不在卡片上方留「暂无歌曲 点击重试」；改瞬时提示，卡片仍可点、再点即重试。
+        // 不清 retryAction：并行分类页若随后真空，handleEmptyCategory 还要用它重试。
+        if (hasBrowseCards()) {
+            setStatus("");
+            Notify.show(text);
+            return;
+        }
         setStatus(text + "\n点击重试");
         // 只有可重试的失败文案可聚焦，OK 才有动作（A4）。
         if (binding != null) {
@@ -1705,7 +1734,8 @@ public class MusicFragment extends BaseFragment {
                 if (binding == null || !resumed || mode != Mode.BROWSE
                         || playIntent != playIntentGeneration) return;
                 if (list == null || list.isEmpty()) {
-                    setStatus(getString(R.string.music_empty));
+                    // 与取歌失败同口径：网格还有卡片时只瞬时提示，不留空状态残留。
+                    setRetryStatus(getString(R.string.music_empty));
                     return;
                 }
                 setStatus("");
@@ -2433,7 +2463,7 @@ public class MusicFragment extends BaseFragment {
         button.setFocusable(true);
         if (button.getId() == View.NO_ID) button.setId(View.generateViewId());
         button.setForeground(androidx.core.content.ContextCompat.getDrawable(
-                requireContext(), R.drawable.selector_music_light_focus_pill));
+                requireContext(), R.drawable.selector_music_focus_chip));
         styleChip(button, false);
         return button;
     }

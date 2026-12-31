@@ -275,8 +275,9 @@ if (legacy.isFile()) legacy.delete();
 
 private static String read(File file) {
 try {
-return file!= null && file.isFile()
-? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8): "";
+// 歌词缓存正常几 KB；异常大文件（损坏/被写坏）不整读进内存，视为无缓存重新匹配。
+if (file == null || !file.isFile() || file.length() > 1024 * 1024) return "";
+return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
 } catch (Exception e) {
 return "";
 }

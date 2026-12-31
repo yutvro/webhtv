@@ -160,6 +160,15 @@ public class PlayerManager implements ParseCallback {
     private static final float[] SPEED_PRESETS = new float[]{0.5f, 0.75f, 1f, 1.2f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 5f};
     private static final DecimalFormat SPEED_FORMAT = new DecimalFormat("0.##x");
 
+    // Manual decode choice, process-wide: a recreated
+    // PlaybackService/PlayerManager (channel switch after exit, MPV
+    // live-fallback restore) previously rebuilt the engine as HARD,
+    // silently dropping the user's soft decode (2026-12-31 log).
+    // Automatic temporary soft decode (MPV stall ladder) does not
+    // write this; only toggleDecode/switchDecode do. Process death
+    // still resets to HARD.
+    private static volatile int manualDecode = PlayerEngine.HARD;
+
     private final Runnable runnable;
     private final Runnable liveDanmakuMetricsRunnable;
     private final Runnable networkProtectionRunnable;
@@ -364,7 +373,7 @@ public class PlayerManager implements ParseCallback {
             }
         };
         this.playerType = PlayerSetting.getPlayer();
-        this.engine = buildEngine(playerType, PlayerEngine.HARD);
+        this.engine = buildEngine(playerType, manualDecode);
         this.player = engine.getPlayer();
     }
 
@@ -1478,6 +1487,7 @@ public class PlayerManager implements ParseCallback {
     public void toggleDecode() {
         beginIjkRuntimeManualOverride();
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
+        manualDecode = next;
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         hardDecodeSwitchRetryArmed = next == PlayerEngine.HARD;
         beginPlaybackTrace("switch-decode");
@@ -1494,6 +1504,7 @@ public class PlayerManager implements ParseCallback {
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-decode-fresh");
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
+        manualDecode = next;
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         prepareSeq++;
@@ -1519,6 +1530,7 @@ public class PlayerManager implements ParseCallback {
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-decode-result");
         int next = engine.isHard() ? PlayerEngine.SOFT : PlayerEngine.HARD;
+        manualDecode = next;
         boolean resetVideoSurface = playerType == PlayerSetting.EXO && next == PlayerEngine.HARD;
         boolean wasPlayWhenReady = player.getPlayWhenReady();
         prepareSeq++;
@@ -3664,7 +3676,7 @@ public class PlayerManager implements ParseCallback {
         if (PlayerSetting.getPlayer() != PlayerSetting.MPV || isMpv()) return;
         PlayerEngine replacement;
         try {
-            replacement = buildEngine(PlayerSetting.MPV, PlayerEngine.HARD);
+            replacement = buildEngine(PlayerSetting.MPV, manualDecode);
         } catch (Throwable error) {
             SpiderDebug.log("mpv-live-stall",
                     "action=restore result=failed errorType=%s",

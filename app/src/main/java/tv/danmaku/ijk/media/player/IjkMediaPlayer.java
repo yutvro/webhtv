@@ -14,11 +14,9 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
-import java.security.InvalidParameterException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -120,6 +118,12 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
     private SurfaceHolder mSurfaceHolder;
     private boolean mAudioCodecInfoFailureLogged;
     private boolean mVideoCodecInfoFailureLogged;
+    // Expected stream size for codec selection, set by the player
+    // layer when a previous attempt on this episode already
+    // reported one; native select only passes mime/profile/level.
+    private volatile int mExpectedVideoWidth;
+    private volatile int mExpectedVideoHeight;
+    private volatile boolean mReleased;
     private int mVideoHeight;
     private int mVideoSarDen;
     private int mVideoSarNum;
@@ -147,59 +151,93 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
     public static class DefaultMediaCodecSelector implements OnMediaCodecSelectListener {
         public static final DefaultMediaCodecSelector sInstance = new DefaultMediaCodecSelector();
 
+        // Codec inventory does not change at runtime; enumerating
+        // every codec/mime (and logging each) on every channel
+        // switch is pure switch latency. Cache by mime + size
+        // bucket; a null result (no acceptable hardware codec) is
+        // cached as "" so soft fallback is not re-derived either.
+        private static final java.util.Map<String, String> sCache =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
         @Override // tv.danmaku.ijk.media.player.IjkMediaPlayer.OnMediaCodecSelectListener
         public String onMediaCodecSelect(IMediaPlayer iMediaPlayer, String str, int i8, int i9) {
-            String[] supportedTypes;
-            IjkMediaCodecInfo ijkMediaCodecInfo;
             if (TextUtils.isEmpty(str)) {
                 return null;
             }
-            String strAccess$100 = IjkMediaPlayer.access$100();
-            Locale locale = Locale.US;
-            Log.i(strAccess$100, "onSelectCodec: mime=" + str + ", profile=" + i8 + ", level=" + i9);
-            ArrayList arrayList = new ArrayList();
-            int codecCount = MediaCodecList.getCodecCount();
-            for (int i10 = 0; i10 < codecCount; i10++) {
-                MediaCodecInfo codecInfoAt = MediaCodecList.getCodecInfoAt(i10);
-                String strAccess$1002 = IjkMediaPlayer.access$100();
-                Locale locale2 = Locale.US;
-                Log.d(strAccess$1002, "  found codec: " + codecInfoAt.getName());
-                if (!codecInfoAt.isEncoder() && (supportedTypes = codecInfoAt.getSupportedTypes()) != null) {
-                    for (String str2 : supportedTypes) {
-                        if (!TextUtils.isEmpty(str2)) {
-                            String strAccess$1003 = IjkMediaPlayer.access$100();
-                            Locale locale3 = Locale.US;
-                            Log.d(strAccess$1003, "    mime: " + str2);
-                            if (str2.equalsIgnoreCase(str) && (ijkMediaCodecInfo = IjkMediaCodecInfo.setupCandidate(codecInfoAt, str)) != null) {
-                                arrayList.add(ijkMediaCodecInfo);
-                                Log.i(IjkMediaPlayer.access$100(), "candidate codec: " + codecInfoAt.getName() + " rank=" + ijkMediaCodecInfo.mRank);
-                                ijkMediaCodecInfo.dumpProfileLevels(str);
+            int width = 0;
+            int height = 0;
+            if (iMediaPlayer instanceof IjkMediaPlayer ijk) {
+                width = ijk.mExpectedVideoWidth;
+                height = ijk.mExpectedVideoHeight;
+            }
+            String bucket = width <= 0 ? "any"
+                    : width > 2560 || height > 1440 ? "oversize" : "normal";
+            String key = str.toLowerCase(Locale.US) + "|" + bucket
+                    + "|" + width + "x" + height;
+            String cached = sCache.get(key);
+            if (cached != null) {
+                return cached.isEmpty() ? null : cached;
+            }
+            String selected = selectUncached(str, i8, i9, width, height);
+            if (sCache.size() > 32) sCache.clear();
+            sCache.put(key, selected == null ? "" : selected);
+            return selected;
+        }
+
+        private String selectUncached(
+                String str, int profile, int level, int width, int height) {
+            Log.i(IjkMediaPlayer.access$100(),
+                    "onSelectCodec: mime=" + str + ", profile=" + profile
+                            + ", level=" + level
+                            + ", size=" + width + "x" + height);
+            IjkMediaCodecInfo best = null;
+            int codecCount;
+            try {
+                codecCount = MediaCodecList.getCodecCount();
+            } catch (Throwable error) {
+                Log.w(IjkMediaPlayer.access$100(),
+                        "codec list unavailable type="
+                                + error.getClass().getSimpleName());
+                return null;
+            }
+            for (int i = 0; i < codecCount; i++) {
+                try {
+                    MediaCodecInfo codecInfoAt =
+                            MediaCodecList.getCodecInfoAt(i);
+                    if (codecInfoAt == null || codecInfoAt.isEncoder()) {
+                        continue;
+                    }
+                    String[] supportedTypes =
+                            codecInfoAt.getSupportedTypes();
+                    if (supportedTypes == null) continue;
+                    for (String type : supportedTypes) {
+                        if (type != null && type.equalsIgnoreCase(str)) {
+                            IjkMediaCodecInfo candidate =
+                                    IjkMediaCodecInfo.setupCandidate(
+                                            codecInfoAt, str,
+                                            width, height, profile, level);
+                            if (candidate != null && (best == null
+                                    || candidate.mRank > best.mRank)) {
+                                best = candidate;
                             }
                         }
                     }
+                } catch (Throwable unused) {
+                    // One broken vendor codec entry must not abort
+                    // selection (an exception here crosses JNI).
                 }
             }
-            if (arrayList.isEmpty()) {
+            if (best == null || best.mRank < 600) {
+                Log.w(IjkMediaPlayer.access$100(),
+                        "no acceptable codec mime=" + str
+                                + " size=" + width + "x" + height
+                                + " action=soft-fallback");
                 return null;
             }
-            IjkMediaCodecInfo ijkMediaCodecInfo2 = (IjkMediaCodecInfo) arrayList.get(0);
-            Iterator it = arrayList.iterator();
-            while (it.hasNext()) {
-                IjkMediaCodecInfo ijkMediaCodecInfo3 = (IjkMediaCodecInfo) it.next();
-                if (ijkMediaCodecInfo3.mRank > ijkMediaCodecInfo2.mRank) {
-                    ijkMediaCodecInfo2 = ijkMediaCodecInfo3;
-                }
-            }
-            if (ijkMediaCodecInfo2.mRank < 600) {
-                String strAccess$1004 = IjkMediaPlayer.access$100();
-                Locale locale4 = Locale.US;
-                Log.w(strAccess$1004, "unaccetable codec: " + ijkMediaCodecInfo2.mCodecInfo.getName());
-                return null;
-            }
-            String strAccess$1005 = IjkMediaPlayer.access$100();
-            Locale locale5 = Locale.US;
-            Log.i(strAccess$1005, "selected codec: " + ijkMediaCodecInfo2.mCodecInfo.getName() + " rank=" + ijkMediaCodecInfo2.mRank);
-            return ijkMediaCodecInfo2.mCodecInfo.getName();
+            Log.i(IjkMediaPlayer.access$100(),
+                    "selected codec: " + best.mCodecInfo.getName()
+                            + " rank=" + best.mRank);
+            return best.mCodecInfo.getName();
         }
     }
 
@@ -522,30 +560,47 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
     private static boolean onNativeInvoke(Object obj, int i8, Bundle bundle) {
         OnControlMessageListener onControlMessageListener;
         DebugLog.ifmt(TAG, "onNativeInvoke %d", Integer.valueOf(i8));
-        if (!(obj instanceof WeakReference)) {
-            throw new IllegalStateException("<null weakThiz>.onNativeInvoke()");
-        }
-        IjkMediaPlayer ijkMediaPlayer = (IjkMediaPlayer) ((WeakReference) obj).get();
-        if (ijkMediaPlayer == null) {
-            throw new IllegalStateException("<null weakPlayer>.onNativeInvoke()");
-        }
-        OnNativeInvokeListener onNativeInvokeListener = ijkMediaPlayer.mOnNativeInvokeListener;
-        if (onNativeInvokeListener != null && onNativeInvokeListener.onNativeInvoke(i8, bundle)) {
+        // Called from native: an exception crossing JNI here can
+        // abort the process, so every failure degrades to
+        // "not handled" and native error handling takes over.
+        try {
+            if (!(obj instanceof WeakReference)) {
+                return false;
+            }
+            IjkMediaPlayer ijkMediaPlayer =
+                    (IjkMediaPlayer) ((WeakReference) obj).get();
+            if (ijkMediaPlayer == null || ijkMediaPlayer.mReleased) {
+                return false;
+            }
+            OnNativeInvokeListener onNativeInvokeListener =
+                    ijkMediaPlayer.mOnNativeInvokeListener;
+            if (onNativeInvokeListener != null
+                    && onNativeInvokeListener.onNativeInvoke(i8, bundle)) {
+                return true;
+            }
+            if (i8 != 131079
+                    || (onControlMessageListener =
+                            ijkMediaPlayer.mOnControlMessageListener) == null
+                    || bundle == null) {
+                return false;
+            }
+            int i9 = bundle.getInt(
+                    OnNativeInvokeListener.ARG_SEGMENT_INDEX, -1);
+            if (i9 < 0) {
+                return false;
+            }
+            String resolved =
+                    onControlMessageListener.onControlResolveSegmentUrl(i9);
+            if (resolved == null) {
+                return false;
+            }
+            bundle.putString(OnNativeInvokeListener.ARG_URL, resolved);
             return true;
-        }
-        if (i8 != 131079 || (onControlMessageListener = ijkMediaPlayer.mOnControlMessageListener) == null) {
+        } catch (Throwable error) {
+            Log.w(TAG, "onNativeInvoke failed type="
+                    + error.getClass().getSimpleName());
             return false;
         }
-        int i9 = bundle.getInt(OnNativeInvokeListener.ARG_SEGMENT_INDEX, -1);
-        if (i9 < 0) {
-            throw new InvalidParameterException("onNativeInvoke(invalid segment index)");
-        }
-        String strOnControlResolveSegmentUrl = onControlMessageListener.onControlResolveSegmentUrl(i9);
-        if (strOnControlResolveSegmentUrl == null) {
-            throw new RuntimeException(new IOException("onNativeInvoke() = <NULL newUrl>"));
-        }
-        bundle.putString(OnNativeInvokeListener.ARG_URL, strOnControlResolveSegmentUrl);
-        return true;
     }
 
     @CalledByNative
@@ -554,21 +609,38 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
         if (!(obj instanceof WeakReference) || (ijkMediaPlayer = (IjkMediaPlayer) ((WeakReference) obj).get()) == null) {
             return null;
         }
-        OnMediaCodecSelectListener onMediaCodecSelectListener = ijkMediaPlayer.mOnMediaCodecSelectListener;
-        if (onMediaCodecSelectListener == null) {
-            onMediaCodecSelectListener = DefaultMediaCodecSelector.sInstance;
+        try {
+            OnMediaCodecSelectListener listener =
+                    ijkMediaPlayer.mOnMediaCodecSelectListener;
+            if (listener == null) {
+                listener = DefaultMediaCodecSelector.sInstance;
+            }
+            return listener.onMediaCodecSelect(
+                    ijkMediaPlayer, str, i8, i9);
+        } catch (Throwable error) {
+            // Null = native soft-decode fallback; throwing across
+            // JNI risks a native abort instead.
+            Log.w(TAG, "onSelectCodec failed type="
+                    + error.getClass().getSimpleName()
+                    + " action=soft-fallback");
+            return null;
         }
-        return onMediaCodecSelectListener.onMediaCodecSelect(ijkMediaPlayer, str, i8, i9);
     }
 
     @CalledByNative
     private static void postEventFromNative(Object obj, int i8, int i9, int i10, Object obj2) {
         IjkMediaPlayer ijkMediaPlayer;
-        if (obj == null || (ijkMediaPlayer = (IjkMediaPlayer) ((WeakReference) obj).get()) == null) {
+        if (obj == null || !(obj instanceof WeakReference)
+                || (ijkMediaPlayer =
+                        (IjkMediaPlayer) ((WeakReference) obj).get()) == null
+                || ijkMediaPlayer.mReleased) {
             return;
         }
         if (i8 == 200 && i9 == 2) {
-            ijkMediaPlayer.start();
+            try {
+                ijkMediaPlayer.start();
+            } catch (Throwable unused) {
+            }
         }
         EventHandler eventHandler = ijkMediaPlayer.mEventHandler;
         if (eventHandler != null) {
@@ -815,7 +887,18 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
     public void pause() {
         stayAwake(false);
-        _pause();
+        if (!mReleased && LOADER.isAvailable()) {
+            try {
+                _pause();
+            } catch (Throwable unused) {
+            }
+        }
+    }
+
+    /** Expected stream size for codec selection; 0 clears it. */
+    public void setExpectedVideoSize(int width, int height) {
+        mExpectedVideoWidth = Math.max(0, width);
+        mExpectedVideoHeight = Math.max(0, height);
     }
 
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
@@ -825,20 +908,44 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
 
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
     public void release() {
-        stayAwake(false);
-        resetListeners();
-        updateSurfaceScreenOn();
+        if (mReleased) return;
+        mReleased = true;
+        try {
+            stayAwake(false);
+        } catch (Throwable unused) {
+        }
+        try {
+            resetListeners();
+        } catch (Throwable unused) {
+        }
+        try {
+            updateSurfaceScreenOn();
+        } catch (Throwable unused) {
+        }
+        mOnNativeInvokeListener = null;
+        mOnControlMessageListener = null;
+        if (mEventHandler != null) {
+            mEventHandler.removeCallbacksAndMessages(null);
+        }
         if (LOADER.isAvailable()) {
-            _release();
+            try {
+                _release();
+            } catch (Throwable unused) {
+            }
         }
     }
 
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
     public void reset() {
         stayAwake(false);
-        this.mEventHandler.removeCallbacksAndMessages(null);
-        if (LOADER.isAvailable()) {
-            _reset();
+        if (this.mEventHandler != null) {
+            this.mEventHandler.removeCallbacksAndMessages(null);
+        }
+        if (!mReleased && LOADER.isAvailable()) {
+            try {
+                _reset();
+            } catch (Throwable unused) {
+            }
         }
         this.mVideoWidth = 0;
         this.mVideoHeight = 0;
@@ -1007,13 +1114,22 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
 
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
     public void start() {
+        if (mReleased || !LOADER.isAvailable()) return;
         stayAwake(true);
-        _start();
+        try {
+            _start();
+        } catch (Throwable unused) {
+        }
     }
 
     @Override // tv.danmaku.ijk.media.player.IMediaPlayer
     public void stop() {
         stayAwake(false);
-        _stop();
+        if (!mReleased && LOADER.isAvailable()) {
+            try {
+                _stop();
+            } catch (Throwable unused) {
+            }
+        }
     }
 }

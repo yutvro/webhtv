@@ -534,6 +534,16 @@ public class ExoPlayerEngine implements PlayerEngine {
         }
         resetAttemptedFormats();
         PlaybackTrace.log("player-engine", getPlaybackTraceId(), "start decode=%d format=%s position=%d play=%s headers=%s urlLen=%d", decode, spec.getFormat(), position, playWhenReady, spec.getHeaders() == null ? 0 : spec.getHeaders().size(), spec.getUrl() == null ? 0 : spec.getUrl().length());
+        // Known-live with an inherited near-edge position (engine
+        // fallback): start at the playlist default position instead of
+        // the oldest edge of a window this engine has not fetched yet.
+        if (ExoUtil.shouldUseLiveDefaultPosition(
+                ExoUtil.isKnownLiveSpec(spec), position)) {
+            PlaybackTrace.log("player-engine", getPlaybackTraceId(),
+                    "live start position=%d dropped for default position",
+                    position);
+            position = C.TIME_UNSET;
+        }
         startInternal(position, playWhenReady);
     }
 

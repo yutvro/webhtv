@@ -29,10 +29,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -417,12 +420,23 @@ public final class MusicUnified {
         public final MusicTrack candidate;
         public final String sourceLabel;
         public final String qualityLabel;
+        /**
+         * 本次命中的尝试键（来源+线路+音质的唯一标识）。播放器拿到地址后报
+         * Source error 时，MusicService 把它加入排除集再解析，自动换下一路，
+         * 而不是把同一条死链重试一遍后停住。
+         */
+        public final String attemptKey;
 
         ResolvedTrack(MusicT4.Resolved resolved, MusicTrack candidate, String sourceLabel, String qualityLabel) {
+            this(resolved, candidate, sourceLabel, qualityLabel, "");
+        }
+
+        ResolvedTrack(MusicT4.Resolved resolved, MusicTrack candidate, String sourceLabel, String qualityLabel, String attemptKey) {
             this.resolved = resolved;
             this.candidate = candidate;
             this.sourceLabel = sourceLabel;
             this.qualityLabel = qualityLabel;
+            this.attemptKey = attemptKey == null ? "" : attemptKey;
         }
     }
 
@@ -1754,28 +1768,77 @@ public final class MusicUnified {
         return resolve(track == null ? null : track.toPlayableTrack(), callback);
     }
 
+    /** 单次容灾解析总预算（候选逐个试的上限）；单个站点调用本身卡死时靠各层超时，见残余说明。 */
+    private static final long RESOLVE_BUDGET_MS = 60_000;
+    /** 跨源搜索恢复的等待上限：只等这段时间，先到的候选先用，慢源不拖住整首歌。 */
+    private static final long RECOVERY_SEARCH_MS = 15_000;
+    /** 同一首歌跨源搜索恢复的抑制窗口，避免播放器反复失败时一遍遍全源搜索。 */
+    private static final long RECOVERY_SUPPRESS_MS = 10 * 60_000;
+    private static final Map<String, Long> RECOVERY_SEARCHED_AT = new ConcurrentHashMap<>();
+
     /**
      * 同步容灾解析（后台线程调用，MusicService 播放路径用）：
      * track 带 unifiedCandidates 时按音质排序逐个候选试（本地文件优先；
      * T4 候选内先试高音质线路并自动选最高音质；洛雪候选走多音源容灾），
-     * 无候选时只试 track 本身（兼容旧队列/收藏/下载）。全部失败抛汇总原因。
+     * 无候选时只试 track 本身（兼容旧队列/收藏/下载）。
+     * 全部候选失败时再按歌名+歌手跨源搜索同名歌曲补候选继续试（单源歌单/
+     * 收藏/最近里的歌点播失败也能自动换源），仍失败才抛汇总原因。
      */
     public static ResolvedTrack resolveSync(MusicTrack track) throws IOException {
+        return resolveSync(track, Collections.emptySet(), new HashSet<>(), true);
+    }
+
+    /**
+     * 带排除集的容灾解析（播放器 Source error/缓冲超时后自动换路用）：
+     * excludedAttempts 是已播失败的尝试键（见 {@link ResolvedTrack#attemptKey}），
+     * 这些来源+线路+音质组合不再重试，自动换下一音质/线路/来源；
+     * skippedCandidates 是本首歌已解析失败的候选标识（入参兼出参，调用方跨多次
+     * 换路复用同一集合），避免每次换路把已确认失败的候选从头再试一遍。
+     */
+    public static ResolvedTrack resolveSyncExcluding(MusicTrack track, Set<String> excludedAttempts,
+                                                     Set<String> skippedCandidates) throws IOException {
+        return resolveSync(track,
+                excludedAttempts == null ? Collections.emptySet() : excludedAttempts,
+                skippedCandidates == null ? new HashSet<>() : skippedCandidates,
+                true);
+    }
+
+    private static ResolvedTrack resolveSync(MusicTrack track, Set<String> excluded,
+                                             Set<String> skipped, boolean allowRecovery) throws IOException {
         if (track == null) throw new IOException("歌曲信息无效");
         List<MusicTrack> candidates = new ArrayList<>();
         if (!track.candidates().isEmpty()) candidates.addAll(track.candidates());
         else candidates.add(track);
         candidates.sort(Comparator.comparingInt(MusicUnified::candidateRank).reversed());
         List<String> failures = new ArrayList<>();
+        long deadline = System.currentTimeMillis() + RESOLVE_BUDGET_MS;
+        ResolvedTrack resolved = tryCandidates(track, candidates, excluded, skipped, failures, deadline);
+        if (resolved != null) return resolved;
+        if (allowRecovery) {
+            resolved = recoverBySearch(track, excluded, skipped, failures, deadline);
+            if (resolved != null) return resolved;
+        }
+        if (failures.isEmpty()) throw new IOException("播放解析失败：没有可用来源");
+        if (failures.size() == 1) throw new IOException(failures.get(0));
+        throw new IOException("全部来源解析失败（" + String.join("；", failures.subList(0, Math.min(4, failures.size()))) + "）");
+    }
+
+    /** 逐个候选试解析；成功回填代表 track 的音质/来源信息并返回，全部失败返回 null 并汇总原因。 */
+    private static ResolvedTrack tryCandidates(MusicTrack track, List<MusicTrack> candidates,
+                                               Set<String> excluded, Set<String> skipped,
+                                               List<String> failures, long deadline) {
         Set<String> tried = new HashSet<>();
         for (MusicTrack candidate : candidates) {
             if (candidate == null) continue;
-            String identity = candidate.source + "|" + candidate.t4SiteKey + "|" + candidate.t4Flag
-                    + "|" + candidate.t4EpisodeUrl + "|" + candidate.id + "|" + candidate.localPath;
-            if (!tried.add(identity)) continue;
+            String identity = candidateIdentity(candidate);
+            if (skipped.contains(identity) || !tried.add(identity)) continue;
+            if (System.currentTimeMillis() > deadline) {
+                failures.add("解析超时，已停止继续尝试其它来源");
+                break;
+            }
             String label = TextUtils.isEmpty(candidate.sourceLabel) ? labelOf(candidate) : candidate.sourceLabel;
             try {
-                ResolvedTrack resolved = resolveCandidate(candidate, label);
+                ResolvedTrack resolved = resolveCandidate(candidate, label, excluded, deadline);
                 // 把实际音质信息回填代表 track，播放页音质入口据此展示。
                 if (resolved.resolved.qualityNames != null && !resolved.resolved.qualityNames.isEmpty()) {
                     track.t4QualityNames = new ArrayList<>(resolved.resolved.qualityNames);
@@ -1786,20 +1849,121 @@ public final class MusicUnified {
                 return resolved;
             } catch (Exception e) {
                 failures.add(label + "：" + messageOf(e));
+                // 本首歌内该候选已确认不可用（解析失败或尝试全部被排除），
+                // 后续播放器换路不再重复试它；用户手动重播时集合重置。
+                skipped.add(identity);
             }
         }
-        if (failures.size() == 1) throw new IOException(failures.get(0));
-        throw new IOException("全部来源解析失败（" + String.join("；", failures.subList(0, Math.min(4, failures.size()))) + "）");
+        return null;
     }
 
-    private static ResolvedTrack resolveCandidate(MusicTrack candidate, String label) throws Exception {
+    /** 候选唯一标识：来源+站点+线路+集链接+歌曲id+本地路径。 */
+    private static String candidateIdentity(MusicTrack candidate) {
+        return candidate.source + "|" + candidate.t4SiteKey + "|" + candidate.t4Flag
+                + "|" + candidate.t4EpisodeUrl + "|" + candidate.id + "|" + candidate.localPath;
+    }
+
+    /**
+     * 跨源搜索恢复：原候选全部失败后，按歌名+歌手在全部已启用来源里搜同名同歌手
+     * 的歌，补进候选继续试。只认歌名归一化完全一致（歌手已知时还要歌手吻合），
+     * 不拿同名异歌/翻唱冒充。找到的候选挂回 track，后续播放器换路可继续排除续试。
+     * 同一首歌 10 分钟内只搜一次，防反复失败时全源搜索刷屏。
+     */
+    private static ResolvedTrack recoverBySearch(MusicTrack track, Set<String> excluded,
+                                                 Set<String> skipped, List<String> failures, long deadline) {
+        if (TextUtils.isEmpty(track.name) || normalize(track.name).isEmpty()) return null;
+        String singerKey = singerKey(track, track.sourceLabel);
+        String recoveryKey = normalize(track.name) + "|" + singerKey;
+        long now = System.currentTimeMillis();
+        Long searchedAt = RECOVERY_SEARCHED_AT.get(recoveryKey);
+        if (searchedAt != null && now - searchedAt < RECOVERY_SUPPRESS_MS) return null;
+        RECOVERY_SEARCHED_AT.put(recoveryKey, now);
+        String singer = singerKey.isEmpty() || track.singer == null ? ""
+                : track.singer.split("[/、&，,;；|]")[0].trim();
+        String query = singer.isEmpty() ? track.name.trim() : track.name.trim() + " " + singer;
+        long searchDeadline = Math.min(deadline, now + RECOVERY_SEARCH_MS);
+        if (searchDeadline - now < 3_000) return null;
+        List<Future<List<Candidate>>> futures = new ArrayList<>();
+        for (Site site : MusicT4.audioSites()) {
+            futures.add(EXECUTOR.submit((java.util.concurrent.Callable<List<Candidate>>) () -> searchSite(site, query)));
+        }
+        if (MusicSourceManager.hasEnabledSources()) {
+            for (MusicPlatforms.Platform platform : MusicPlatforms.all()) {
+                futures.add(EXECUTOR.submit((java.util.concurrent.Callable<List<Candidate>>) () -> searchPlatform(platform, query)));
+            }
+        }
+        List<Candidate> found = new ArrayList<>();
+        for (Future<List<Candidate>> future : futures) {
+            long remaining = searchDeadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                future.cancel(true);
+                continue;
+            }
+            try {
+                List<Candidate> result = future.get(remaining, TimeUnit.MILLISECONDS);
+                if (result != null) found.addAll(result);
+            } catch (Exception e) {
+                future.cancel(true);
+            }
+        }
+        if (found.isEmpty()) return null;
+        UnifiedTrack match = null;
+        for (UnifiedTrack unified : merge(found, query)) {
+            if (!normalize(unified.name).equals(normalize(track.name))) continue;
+            if (!singerKey.isEmpty() && !singerMatches(unified, singerKey)) continue;
+            match = unified;
+            break;
+        }
+        if (match == null) return null;
+        List<MusicTrack> recovered = new ArrayList<>();
+        for (Candidate candidate : match.candidates) {
+            if (recovered.size() >= MAX_CANDIDATES_PER_TRACK) break;
+            MusicTrack copy = candidate.track.copy();
+            copy.unifiedCandidates = new ArrayList<>();
+            if (TextUtils.isEmpty(copy.sourceLabel)) copy.sourceLabel = candidate.sourceLabel;
+            if (TextUtils.isEmpty(copy.qualityLabel)) copy.qualityLabel = candidate.qualityLabel;
+            recovered.add(copy);
+        }
+        if (recovered.isEmpty()) return null;
+        // 挂回代表 track（与原候选合并去重），播放器再报错时能沿着这批候选继续换路。
+        ArrayList<MusicTrack> attached = new ArrayList<>();
+        Set<String> attachedIds = new HashSet<>();
+        for (MusicTrack candidate : track.candidates()) {
+            if (candidate != null && attachedIds.add(candidateIdentity(candidate))) attached.add(candidate);
+        }
+        for (MusicTrack candidate : recovered) {
+            if (attachedIds.add(candidateIdentity(candidate))) attached.add(candidate);
+        }
+        track.unifiedCandidates = attached;
+        recovered.sort(Comparator.comparingInt(MusicUnified::candidateRank).reversed());
+        ResolvedTrack resolved = tryCandidates(track, recovered, excluded, skipped, failures,
+                Math.max(deadline, System.currentTimeMillis() + 30_000));
+        if (resolved == null) failures.add("已自动搜索其它来源仍无法播放");
+        return resolved;
+    }
+
+    /** 搜索恢复的歌手吻合判断：展示歌手或任一候选的第一歌手与原歌一致。 */
+    private static boolean singerMatches(UnifiedTrack unified, String singerKey) {
+        String display = normalize(unified.singer);
+        if (!display.isEmpty() && (display.contains(singerKey) || singerKey.contains(display))) return true;
+        for (Candidate candidate : unified.candidates) {
+            if (singerKey.equals(singerKey(candidate.track, candidate.sourceLabel))) return true;
+        }
+        return false;
+    }
+
+    private static ResolvedTrack resolveCandidate(MusicTrack candidate, String label,
+                                                  Set<String> excluded, long deadline) throws Exception {
         if (candidate.isLocal() && new File(candidate.localPath).exists()) {
+            String key = "local|" + candidate.localPath;
+            if (excluded.contains(key)) throw new IOException("本地文件播放失败");
             return new ResolvedTrack(
                     new MusicT4.Resolved(Uri.fromFile(new File(candidate.localPath)).toString(), null),
-                    candidate, TextUtils.isEmpty(label) ? "本地" : label, "本地文件");
+                    candidate, TextUtils.isEmpty(label) ? "本地" : label, "本地文件", key);
         }
         if (candidate.isT4()) {
-            // 站内线路（音质）按等级降序逐个试，线路内再自动选最高音质。
+            // 站内线路（音质）按等级降序逐个试，线路内再自动选最高音质；
+            // 最高音质已被播放器排除（播不了）时，逐个试其余音质再换线路。
             List<String[]> variants = new ArrayList<>();
             variants.add(new String[]{candidate.t4Flag == null ? "" : candidate.t4Flag, candidate.t4EpisodeUrl,
                     TextUtils.isEmpty(candidate.qualityLabel) ? "" : candidate.qualityLabel});
@@ -1816,6 +1980,10 @@ public final class MusicUnified {
             Set<String> tried = new HashSet<>();
             for (String[] variant : variants) {
                 if (TextUtils.isEmpty(variant[1]) || !tried.add(variant[0] + "|" + variant[1])) continue;
+                if (System.currentTimeMillis() > deadline) {
+                    failures.add("解析超时");
+                    break;
+                }
                 MusicTrack clone = candidate.copy();
                 clone.unifiedCandidates = new ArrayList<>();
                 clone.t4Flag = variant[0];
@@ -1823,22 +1991,60 @@ public final class MusicUnified {
                 clone.t4QualityIndex = -1;
                 try {
                     MusicT4.Resolved resolved = siteCall(candidate.t4SiteKey, () -> MusicT4.resolvePreferHighest(clone));
-                    String quality = variant[2];
-                    if (resolved.qualityNames != null && resolved.qualityIndex >= 0
-                            && resolved.qualityIndex < resolved.qualityNames.size()) {
-                        quality = resolved.qualityNames.get(resolved.qualityIndex);
+                    String attemptKey = t4AttemptKey(candidate, variant, resolved.qualityIndex);
+                    if (!excluded.contains(attemptKey) && LxHost.normalizeUrl(resolved.url) != null) {
+                        return t4Resolved(resolved, candidate, label, variant[2], attemptKey);
                     }
-                    if (TextUtils.isEmpty(quality)) quality = "自动音质";
-                    return new ResolvedTrack(resolved, candidate, label, quality);
+                    // 这一路音质播不了/地址无效：同线路其余音质按等级降序逐个试。
+                    List<Integer> indexes = new ArrayList<>();
+                    for (int i = 0; i < resolved.qualityNames.size(); i++) {
+                        if (i != resolved.qualityIndex) indexes.add(i);
+                    }
+                    indexes.sort(Comparator.comparingInt(
+                            (Integer i) -> MusicT4.qualityRank(resolved.qualityNames.get(i))).reversed());
+                    boolean anyQualityTried = false;
+                    for (int index : indexes) {
+                        String qualityKey = t4AttemptKey(candidate, variant, index);
+                        if (excluded.contains(qualityKey)) continue;
+                        if (System.currentTimeMillis() > deadline) break;
+                        anyQualityTried = true;
+                        try {
+                            MusicT4.Resolved other = siteCall(candidate.t4SiteKey,
+                                    () -> MusicT4.resolveQuality(clone, index));
+                            if (LxHost.normalizeUrl(other.url) != null) {
+                                return t4Resolved(other, candidate, label, variant[2], qualityKey);
+                            }
+                            failures.add("返回了无效的播放地址");
+                        } catch (Exception e) {
+                            failures.add(messageOf(e));
+                        }
+                    }
+                    if (!anyQualityTried) failures.add("该线路的音质已全部尝试过");
                 } catch (Exception e) {
                     failures.add(messageOf(e));
                 }
             }
             throw new IOException(failures.isEmpty() ? "站点解析失败" : failures.get(0));
         }
-        String url = LxHost.resolve(candidate);
+        LxHost.Attempt attempt = LxHost.resolveAttempt(candidate, excluded);
         String quality = TextUtils.isEmpty(candidate.qualityLabel) ? "洛雪自动" : candidate.qualityLabel;
-        return new ResolvedTrack(new MusicT4.Resolved(url, null), candidate, label, quality);
+        return new ResolvedTrack(new MusicT4.Resolved(attempt.url, null), candidate, label, quality, attempt.key);
+    }
+
+    /** T4 尝试键：候选标识+线路+集链接+音质下标。 */
+    private static String t4AttemptKey(MusicTrack candidate, String[] variant, int qualityIndex) {
+        return "t4|" + candidateIdentity(candidate) + "|" + variant[0] + "|" + variant[1] + "|q" + qualityIndex;
+    }
+
+    private static ResolvedTrack t4Resolved(MusicT4.Resolved resolved, MusicTrack candidate,
+                                            String label, String variantQuality, String attemptKey) {
+        String quality = variantQuality;
+        if (resolved.qualityNames != null && resolved.qualityIndex >= 0
+                && resolved.qualityIndex < resolved.qualityNames.size()) {
+            quality = resolved.qualityNames.get(resolved.qualityIndex);
+        }
+        if (TextUtils.isEmpty(quality)) quality = "自动音质";
+        return new ResolvedTrack(resolved, candidate, label, quality, attemptKey);
     }
 
     /** 候选有效音质等级：本地最高；T4 看最高线路/音质提示；洛雪可用时按 320K 档、未导入垫底。 */
