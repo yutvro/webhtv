@@ -95,6 +95,10 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     private void pollAdSplice() {
         if (mService == null || !isOwner() || !Setting.isAdblock()) return;
         if (!player().isExo() && !player().isIjk()) return;
+        // Splice points only exist for filtered VOD playlists; never seek
+        // in live, where a stale point would jump the live edge and
+        // rebuffer. The seek itself logs under "ad-splice" when it fires.
+        if (player().isLive()) return;
         if (player().getPlaybackState() != Player.STATE_READY) return;
         long target = adSpliceSkipPolicy.poll(
                 player().getPosition(), player().getDuration(),

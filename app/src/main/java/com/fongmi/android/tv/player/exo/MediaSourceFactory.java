@@ -78,6 +78,19 @@ public class MediaSourceFactory implements MediaSource.Factory {
     // retry policy instead of succeeding on the first attempt.
     private static final long CONNECT_TIMEOUT_MS = 10_000L;
     private static final long READ_TIMEOUT_MS = 15_000L;
+    // Manifest/playlist requests get plain-Media3 timeouts (8s) instead:
+    // a hung live playlist refresh otherwise holds the loader for the
+    // 15s read timeout per attempt, and with the load-error policy's
+    // retries a single refresh can outlive a short live window (50s
+    // total, ~25s left from the default position). When the refresh
+    // finally lands, the window has slid past the playhead, playback
+    // falls behind the live window and recovery seeks back to the
+    // default position — the window tail return loop. Failing a hung
+    // refresh at 8s keeps recovery inside the window. Segments and
+    // progressive media keep the looser timeouts above; only requests
+    // {@link #bypassCache(Uri)} already classifies as manifest/live
+    // playlist are tightened.
+    private static final long MANIFEST_TIMEOUT_MS = 8_000L;
     private static volatile OkHttpClient playbackHttpClient;
 
     private static StandaloneDatabaseProvider databaseProvider;
@@ -93,6 +106,17 @@ public class MediaSourceFactory implements MediaSource.Factory {
                             .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                             .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                             .writeTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            .addInterceptor(chain -> {
+                                okhttp3.Request request = chain.request();
+                                if (!bypassCache(Uri.parse(request.url().toString()))) {
+                                    return chain.proceed(request);
+                                }
+                                return chain
+                                        .withConnectTimeout((int) MANIFEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                                        .withReadTimeout((int) MANIFEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                                        .withWriteTimeout((int) MANIFEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                                        .proceed(request);
+                            })
                             .build();
                     playbackHttpClient = client;
                 }

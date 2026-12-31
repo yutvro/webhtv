@@ -25,6 +25,7 @@ import com.fongmi.android.tv.player.AudioPlaybackDiagnostics;
 import com.fongmi.android.tv.player.PlaybackTrace;
 import com.fongmi.android.tv.player.PlaybackResourceClassifier;
 import com.fongmi.android.tv.player.exo.ErrorMsgProvider;
+import com.fongmi.android.tv.player.exo.ExoAdSpliceRegistry;
 import com.fongmi.android.tv.player.exo.ExoAudioOutputState;
 import com.fongmi.android.tv.player.exo.ExoDecoderRuntimeProfiles;
 import com.fongmi.android.tv.player.exo.ExoDecoderRuntimeSession;
@@ -123,6 +124,7 @@ public class ExoPlayerEngine implements PlayerEngine {
 
         @Override
         public void onPlaybackStateChanged(int state) {
+            logLiveWindow("state=" + state);
             if (state == Player.STATE_READY && player.isPlaying() && firstFrameRendered) {
                 armTunnelingProgressWatchdog();
                 armDecoderRuntimeStableWindow();
@@ -133,7 +135,20 @@ public class ExoPlayerEngine implements PlayerEngine {
         }
 
         @Override
+        public void onTimelineChanged(@androidx.annotation.NonNull Timeline timeline, int reason) {
+            logLiveWindow("timeline reason=" + reason);
+        }
+
+        @Override
         public void onPositionDiscontinuity(Player.PositionInfo oldPosition, Player.PositionInfo newPosition, int reason) {
+            // A live window tail return (playhead reaches the window end,
+            // then jumps back to the default position) is only separable
+            // from a watchdog/error reload by this line: reason SEEK with
+            // no preceding error means an app seek, INTERNAL/SEEK_ADJUSTMENT
+            // means Media3 moved the playhead itself (window slide-out).
+            logLiveWindow("discontinuity reason=" + reason
+                    + " old=" + oldPosition.positionMs
+                    + " new=" + newPosition.positionMs);
             if (player.isPlaying() && firstFrameRendered) armTunnelingProgressWatchdog();
         }
 
@@ -488,6 +503,7 @@ public class ExoPlayerEngine implements PlayerEngine {
 
     @Override
     public void start(PlaySpec spec, boolean playWhenReady) {
+        ExoAdSpliceRegistry.clear();
         prepareDolbyVisionForStart(spec);
         finishDecoderRuntimeAttempt();
         lockCompatibleFrameSchedulingDecision();
@@ -505,6 +521,7 @@ public class ExoPlayerEngine implements PlayerEngine {
 
     @Override
     public void start(PlaySpec spec, long position, boolean playWhenReady) {
+        ExoAdSpliceRegistry.clear();
         prepareDolbyVisionForStart(spec);
         finishDecoderRuntimeAttempt();
         lockCompatibleFrameSchedulingDecision();
@@ -522,6 +539,7 @@ public class ExoPlayerEngine implements PlayerEngine {
 
     @Override
     public void restart(PlaySpec spec, long position, boolean playWhenReady) {
+        ExoAdSpliceRegistry.clear();
         prepareDolbyVisionForStart(spec);
         finishDecoderRuntimeAttempt();
         this.spec = spec;
@@ -642,6 +660,11 @@ public class ExoPlayerEngine implements PlayerEngine {
     @Override
     public Tracks getCurrentTracks() {
         return player.getCurrentTracks();
+    }
+
+    @Override
+    public List<Long> getAdSplicePointsMs() {
+        return ExoAdSpliceRegistry.splicePointsMs();
     }
 
     @Override
@@ -1159,7 +1182,64 @@ public class ExoPlayerEngine implements PlayerEngine {
         }
     }
 
+    /**
+     * Debug-only live window snapshot, so one device round can tell why
+     * the playhead returned from the window tail: the window duration and
+     * default position (where recovery lands), the target live offset and
+     * speed pin actually in force, and how far the playhead sat from the
+     * live edge when the event fired. No-op unless the Debug switch is on
+     * and the current item is live.
+     */
+    private void logLiveWindow(String event) {
+        if (!SpiderDebug.isEnabled() || player == null) return;
+        try {
+            if (!player.isCurrentMediaItemLive()) return;
+            Timeline timeline = player.getCurrentTimeline();
+            int index = player.getCurrentMediaItemIndex();
+            long windowDurationMs = C.TIME_UNSET;
+            long defaultPositionMs = C.TIME_UNSET;
+            boolean dynamic = false;
+            long targetOffsetMs = C.TIME_UNSET;
+            float minSpeed = Float.NaN;
+            float maxSpeed = Float.NaN;
+            if (!timeline.isEmpty() && index >= 0 && index < timeline.getWindowCount()) {
+                Timeline.Window window = timeline.getWindow(index, new Timeline.Window());
+                windowDurationMs = window.getDurationMs();
+                defaultPositionMs = window.getDefaultPositionMs();
+                dynamic = window.isDynamic;
+                if (window.liveConfiguration != null) {
+                    targetOffsetMs = window.liveConfiguration.targetOffsetMs;
+                    minSpeed = window.liveConfiguration.minPlaybackSpeed;
+                    maxSpeed = window.liveConfiguration.maxPlaybackSpeed;
+                }
+            }
+            SpiderDebug.log("exo-live-window",
+                    "event=%s position=%d duration=%d windowDuration=%d defaultPosition=%d dynamic=%s targetOffset=%d liveOffset=%d buffered=%d speed=%.3f minSpeed=%.3f maxSpeed=%.3f state=%d",
+                    event,
+                    player.getCurrentPosition(),
+                    player.getDuration(),
+                    windowDurationMs,
+                    defaultPositionMs,
+                    dynamic,
+                    targetOffsetMs,
+                    player.getCurrentLiveOffset(),
+                    player.getTotalBufferedDuration(),
+                    player.getPlaybackParameters().speed,
+                    minSpeed,
+                    maxSpeed,
+                    player.getPlaybackState());
+        } catch (Throwable ignored) {
+            // Diagnostics must never disturb playback.
+        }
+    }
+
     private ErrorAction seekToDefaultPosition() {
+        // Behind-live-window recovery: the playhead fell out of the
+        // sliding window (segments expired while buffering, or a delayed
+        // playlist refresh jumped the window past it). Seeking to the
+        // default position is Media3's standard recovery; log the window
+        // first so the return point can be matched against it.
+        logLiveWindow("behind-live-window seek-default");
         player.seekToDefaultPosition();
         player.prepare();
         return ErrorAction.RECOVERED;

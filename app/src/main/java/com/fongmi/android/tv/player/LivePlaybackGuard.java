@@ -37,9 +37,14 @@ import java.util.List;
  *       the user paused themselves are never touched; an item the user
  *       manually resumes during live is left running.</li>
  *   <li>Log every buffering episode (cycle number, interval since the
- *       previous episode, duration, buffered duration, engine, channel
- *       host) under Debug, so the next device round can tell a fixed
- *       period (power/timer) from a network-shaped one.</li>
+ *       previous episode, READY time played before the stall, duration,
+ *       buffered duration, engine, channel host, whether the watchdog
+ *       was armed and whether it fired) under Debug, so the next device
+ *       round can tell a fixed period (power/timer), state flapping
+ *       that keeps cancelling the watchdog, and a watchdog reload cycle
+ *       apart. Buffering on an item the engine does not report as live
+ *       logs once per item, so a missing live classification is visible
+ *       instead of looking like a clean log.</li>
  *   <li>If one rebuffer episode lasts {@link #WATCHDOG_MS}, ask the
  *       listener to re-fetch the channel URL once (throttled), instead
  *       of waiting forever on a dead connection/token.</li>
@@ -72,6 +77,11 @@ final class LivePlaybackGuard {
     private long bufferingStartedAtMs;
     private long lastBufferingStartedAtMs;
     private long lastWatchdogAtMs;
+    private int prevState = Player.STATE_IDLE;
+    private long readySinceMs;
+    private long playedBeforeMs = -1;
+    private boolean watchdogFiredThisEpisode;
+    private boolean loggedNotLive;
     private String engineName = "";
     private String host = "";
 
@@ -85,6 +95,10 @@ final class LivePlaybackGuard {
         seenReady = false;
         cycle = 0;
         lastBufferingStartedAtMs = 0;
+        prevState = Player.STATE_IDLE;
+        readySinceMs = 0;
+        playedBeforeMs = -1;
+        loggedNotLive = false;
     }
 
     void update(int state, boolean live, boolean playWhenReady,
@@ -103,7 +117,25 @@ final class LivePlaybackGuard {
                 resumeDownloads();
             }
         }
-        if (state == Player.STATE_READY) seenReady = true;
+        if (state == Player.STATE_READY) {
+            seenReady = true;
+            if (prevState != Player.STATE_READY) {
+                readySinceMs = SystemClock.elapsedRealtime();
+            }
+        }
+        prevState = state;
+        if (!live && state == Player.STATE_BUFFERING && playWhenReady && !loggedNotLive) {
+            // One line per item: buffering the guard cannot see because the
+            // engine does not report live (token/script live addresses are
+            // the usual suspects). Without it, "no live-buffer lines" is
+            // indistinguishable from Debug being off or playback being fine.
+            loggedNotLive = true;
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log("live-buffer",
+                        "event=buffering-not-live engine=%s host=%s guard=inactive",
+                        engineName, host);
+            }
+        }
         if (live && state == Player.STATE_BUFFERING && playWhenReady) {
             startBufferingEpisode(bufferedMs);
         } else if (buffering) {
@@ -126,6 +158,10 @@ final class LivePlaybackGuard {
         seenReady = false;
         cycle = 0;
         lastBufferingStartedAtMs = 0;
+        prevState = Player.STATE_IDLE;
+        readySinceMs = 0;
+        playedBeforeMs = -1;
+        loggedNotLive = false;
     }
 
     private void startBufferingEpisode(long bufferedMs) {
@@ -137,10 +173,19 @@ final class LivePlaybackGuard {
                 ? -1 : now - lastBufferingStartedAtMs;
         bufferingStartedAtMs = now;
         lastBufferingStartedAtMs = now;
+        watchdogFiredThisEpisode = false;
+        // How long READY actually played before this stall: a short
+        // playedBeforeMs with a short intervalMs is state flapping (each
+        // READY blip cancels the watchdog), a long one is a genuine
+        // play-then-stall cycle. The two need different fixes.
+        playedBeforeMs = seenReady && readySinceMs > 0
+                ? Math.max(0, now - readySinceMs) : -1;
         if (SpiderDebug.isEnabled()) {
             SpiderDebug.log("live-buffer",
-                    "event=start cycle=%d intervalMs=%d bufferedMs=%d engine=%s host=%s rebuffer=%s",
-                    cycle, intervalMs, Math.max(0, bufferedMs), engineName, host, seenReady);
+                    "event=start cycle=%d intervalMs=%d playedBeforeMs=%d bufferedMs=%d engine=%s host=%s rebuffer=%s watchdog=%s",
+                    cycle, intervalMs, playedBeforeMs, Math.max(0, bufferedMs),
+                    engineName, host, seenReady,
+                    seenReady ? "armed" : "not-armed-startup");
         }
         // Only a rebuffer (playback had reached READY) arms the watchdog:
         // startup stalls already have per-engine prepare/first-frame
@@ -156,8 +201,9 @@ final class LivePlaybackGuard {
                 SystemClock.elapsedRealtime() - bufferingStartedAtMs);
         if (SpiderDebug.isEnabled()) {
             SpiderDebug.log("live-buffer",
-                    "event=end cycle=%d durationMs=%d bufferedMs=%d engine=%s host=%s reason=%s",
-                    cycle, durationMs, Math.max(0, bufferedMs), engineName, host, reason);
+                    "event=end cycle=%d durationMs=%d playedBeforeMs=%d bufferedMs=%d engine=%s host=%s reason=%s watchdogFired=%s",
+                    cycle, durationMs, playedBeforeMs, Math.max(0, bufferedMs),
+                    engineName, host, reason, watchdogFiredThisEpisode);
         }
     }
 
@@ -173,6 +219,7 @@ final class LivePlaybackGuard {
             return;
         }
         lastWatchdogAtMs = now;
+        watchdogFiredThisEpisode = true;
         boolean handled = listener != null && listener.onLiveBufferingWatchdog();
         if (SpiderDebug.isEnabled()) {
             SpiderDebug.log("live-buffer",

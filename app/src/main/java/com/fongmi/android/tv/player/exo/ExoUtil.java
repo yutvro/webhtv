@@ -389,11 +389,22 @@ public class ExoUtil {
         // was remembered. The guessed 15s target offset only applied
         // from the second entry on and could clamp the start position
         // to the oldest edge of a short IPTV window, looping rebuffer.
-        // No speed chase is enforced separately by the player builder's
-        // fallback live speed control (1.0/1.0), so returning here no
-        // longer re-enables Media3's 0.97-1.03 catch-up. RTSP/RTMP and
-        // low-latency keep their explicit configuration below.
-        if (com.fongmi.android.tv.utils.Util.isLeanback() && !schemeLive && !lowLatency) return;
+        // The offsets therefore stay unset here (the playlist fills the
+        // target offset in), but the playback speeds are pinned to
+        // 1.0/1.0 explicitly: the player builder's fallback live speed
+        // control (also 1.0/1.0) only applies while the window's live
+        // configuration leaves the speeds unset, so an explicit pin is
+        // the only guarantee that no playlist-derived configuration
+        // re-enables Media3's 0.97-1.03 catch-up and eats the live
+        // offset down to the window edge. RTSP/RTMP and low-latency
+        // keep their explicit configuration below.
+        if (com.fongmi.android.tv.utils.Util.isLeanback() && !schemeLive && !lowLatency) {
+            builder.setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(1.0f)
+                    .setMaxPlaybackSpeed(1.0f)
+                    .build());
+            return;
+        }
         // TV live: no speed chase (1.0/1.0, like a plain player) and a
         // deeper target offset, so catch-up never eats the thin live
         // buffer. Mobile keeps the previous offsets/speeds.

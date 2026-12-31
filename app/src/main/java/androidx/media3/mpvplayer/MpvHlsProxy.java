@@ -796,7 +796,10 @@ public final class MpvHlsProxy extends NanoHTTPD {
                         target.url(), SystemClock.elapsedRealtime());
             }
             String forwardedRange = targetPlaylist ? null : range;
-            if (!targetPlaylist && target.cacheable) {
+            // Cache reads are VOD-only, matching the write-through gate: a
+            // live segment must always be fetched fresh, never replayed
+            // from disk under a reused segment URL.
+            if (!targetPlaylist && target.cacheable && stats(target.sessionId).vod) {
                 Response cached = serveCached(owner, target.url, range, foreground);
                 if (cached != null) {
                     recordCachedTarget(owner, target);
@@ -930,6 +933,24 @@ public final class MpvHlsProxy extends NanoHTTPD {
             @Nullable HlsPlaylistRewriter.Variant variant, boolean videoPlaylist) {
         if (!Setting.isAdblock() || !isVodPlaylist(text)) return text;
         if (kernel == PlayerSetting.MPV && !videoPlaylist) return text;
+        // A short ENDLIST window is a sliding live window served as VOD
+        // (token live sources do this: ~50s window, discontinuity-bounded
+        // ad insertion, program-date-time), not a programme. Deleting
+        // segments from it on every refresh shifts the timeline under the
+        // demuxer. The heuristic pass already refuses to keep under 120s;
+        // apply the same floor before the vendored detector, whose own
+        // guards are not visible here. Short genuine VOD keeps its ads.
+        double windowSeconds = playlistWindowSeconds(text);
+        if (windowSeconds > 0 && windowSeconds < 120) {
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log(TAG,
+                        "adblock skipped short-window session=%d windowSec=%.1f discontinuity=%d pdt=%s url=%s",
+                        session, windowSeconds,
+                        countOccurrences(text, "#EXT-X-DISCONTINUITY"),
+                        text.contains("#EXT-X-PROGRAM-DATE-TIME"), shortUrl(url));
+            }
+            return text;
+        }
         try {
             String filtered = HlsAdsParser.process(text);
             // Second conservative pass for gambling/pre-roll blocks the vendored
@@ -1000,6 +1021,21 @@ public final class MpvHlsProxy extends NanoHTTPD {
         if (directLiveSegments) {
             SpiderDebug.log(TAG, "live playlist direct segments session=%d url=%s",
                     session, shortUrl(playlistUrl));
+        }
+        // Shape line for ad-insertion live sources only (discontinuity or
+        // program-date-time present), so a stall report can be matched to
+        // the exact playlist form each kernel received: window length,
+        // ENDLIST or not, and whether segments stayed proxied.
+        if (SpiderDebug.isEnabled()
+                && (text.contains("#EXT-X-DISCONTINUITY")
+                || text.contains("#EXT-X-PROGRAM-DATE-TIME"))) {
+            SpiderDebug.log(TAG,
+                    "playlist-shape session=%d kernel=%d endList=%s windowSec=%.1f discontinuity=%d pdt=%s authQuery=%s directLive=%s url=%s",
+                    session, kernel, isVodPlaylist(text),
+                    playlistWindowSeconds(text),
+                    countOccurrences(text, "#EXT-X-DISCONTINUITY"),
+                    text.contains("#EXT-X-PROGRAM-DATE-TIME"),
+                    authQuery, directLiveSegments, shortUrl(playlistUrl));
         }
         HlsPlaylistRewriter.Result result = HlsPlaylistRewriter.rewrite(text, inheritedVariant, (uri, cacheable, context) -> {
             String targetUrl = resolve(playlistUrl, uri);
@@ -1528,6 +1564,37 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
     private static boolean isVodPlaylist(String text) {
         return text != null && text.toUpperCase(Locale.US).contains("#EXT-X-ENDLIST");
+    }
+
+    /** Sum of EXTINF durations; 0 for a master playlist or unparseable text. */
+    private static double playlistWindowSeconds(String text) {
+        if (text == null) return 0;
+        double total = 0;
+        for (String line : text.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("#EXTINF:")) continue;
+            int comma = trimmed.indexOf(',');
+            try {
+                double duration = Double.parseDouble(
+                        trimmed.substring(8, comma < 0 ? trimmed.length() : comma).trim());
+                if (duration > 0 && Double.isFinite(duration)) total += duration;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return total;
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        if (text == null || needle == null || needle.isEmpty()) return 0;
+        int count = 0;
+        int from = 0;
+        while (from < text.length()) {
+            int index = text.indexOf(needle, from);
+            if (index < 0) break;
+            count++;
+            from = index + needle.length();
+        }
+        return count;
     }
 
     private static boolean isHttpUrl(String url) {
