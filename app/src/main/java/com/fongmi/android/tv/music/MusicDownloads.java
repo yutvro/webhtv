@@ -53,7 +53,12 @@ public final class MusicDownloads {
         writeRecords(list);
     }
 
-    /** 全部已下载：记录在前（文件还在的），无记录的旧文件扫描补列。 */
+    /**
+     * 全部已下载（展示用）：记录在前（文件还在的），无记录的旧文件扫描补列。
+     * 成人屏蔽开启时 explicit 条目整条不展示（标题/封面都不上屏、点不开），
+     * 但文件与 downloads.json 记录原样保留，关屏蔽后恢复可见可播；
+     * 入口封面/已下载判定同走本列表，explicit 封面不会借入口露出。
+     */
     public static synchronized List<MusicTrack> all() {
         List<MusicTrack> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -64,7 +69,7 @@ public final class MusicDownloads {
             if (TextUtils.isEmpty(item.id)) item.id = "local:" + item.localPath;
             if (TextUtils.isEmpty(item.source)) item.source = "local";
             seen.add(file.getAbsolutePath());
-            result.add(item);
+            if (!MusicUnified.isAdultBlockedStoredTrack(item)) result.add(item);
         }
         File[] files = dir().listFiles();
         if (files != null) {
@@ -72,7 +77,8 @@ public final class MusicDownloads {
             for (File file : files) {
                 if (!file.isFile() || file.length() <= 0 || seen.contains(file.getAbsolutePath())) continue;
                 if (!isAudio(file.getName())) continue;
-                result.add(fromFile(file));
+                MusicTrack scanned = fromFile(file);
+                if (!MusicUnified.isAdultBlockedStoredTrack(scanned)) result.add(scanned);
             }
         }
         return result;
@@ -135,6 +141,7 @@ public final class MusicDownloads {
         item.album = track.album;
         item.albumId = track.albumId;
         item.cover = track.cover;
+        item.playlistCover = track.playlistCover;
         item.durationMs = track.durationMs;
         item.source = track.source;
         item.hash = track.hash;
@@ -144,6 +151,14 @@ public final class MusicDownloads {
         item.t4EpisodeUrl = track.t4EpisodeUrl;
         item.t4QualityIndex = track.t4QualityIndex;
         if (track.t4QualityNames != null) item.t4QualityNames = new java.util.ArrayList<>(track.t4QualityNames);
+        if (track.t4FlagNames != null) item.t4FlagNames = new java.util.ArrayList<>(track.t4FlagNames);
+        if (track.t4FlagKeys != null) item.t4FlagKeys = new java.util.ArrayList<>(track.t4FlagKeys);
+        if (track.t4FlagUrls != null) item.t4FlagUrls = new java.util.ArrayList<>(track.t4FlagUrls);
+        item.sourceLabel = track.sourceLabel;
+        item.qualityLabel = track.qualityLabel;
+        // explicit 标记必须随记录保存：只靠歌名/专辑标记会漏掉 Apple 字段
+        // 标 explicit、歌名干净的版本，屏蔽开启后已下载列表仍会露出。
+        item.explicit = track.explicit;
         return item;
     }
 

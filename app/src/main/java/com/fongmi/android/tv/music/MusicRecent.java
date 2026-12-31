@@ -24,7 +24,10 @@ public final class MusicRecent {
 
     public static synchronized void record(MusicTrack track) {
         if (track == null || TextUtils.isEmpty(track.id) || track.isAppleOnly()) return;
-        List<MusicTrack> list = all();
+        // 成人屏蔽开启时 explicit 歌不记最近（旧队列切到也不进列表）；
+        // 已有记录原样保留、关屏蔽后恢复，不因记录新歌被顺手清掉。
+        if (MusicUnified.isAdultBlockedStoredTrack(track)) return;
+        List<MusicTrack> list = rawAll();
         for (int i = 0; i < list.size(); i++) {
             if (same(list.get(i), track)) {
                 list.remove(i);
@@ -36,7 +39,18 @@ public final class MusicRecent {
         Prefers.put(KEY, new Gson().toJson(list));
     }
 
+    /**
+     * 最近列表（展示用）：成人屏蔽开启时 explicit 条目整条不展示，
+     * 存储原样保留，关屏蔽后恢复；内部读写走 rawAll()。
+     */
     public static synchronized List<MusicTrack> all() {
+        List<MusicTrack> list = rawAll();
+        list.removeIf(MusicUnified::isAdultBlockedStoredTrack);
+        return list;
+    }
+
+    /** 存储原样读取（只清旧版无可播源 Apple 条目，与既有口径一致）。 */
+    private static synchronized List<MusicTrack> rawAll() {
         String json = Prefers.getString(KEY, "");
         if (TextUtils.isEmpty(json)) return new ArrayList<>();
         try {

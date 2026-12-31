@@ -33,6 +33,7 @@ import com.fongmi.android.tv.music.MusicLyrics;
 import com.fongmi.android.tv.music.MusicFavorites;
 import com.fongmi.android.tv.music.MusicPlayer;
 import com.fongmi.android.tv.music.MusicT4;
+import com.fongmi.android.tv.music.MusicUnified;
 import com.fongmi.android.tv.music.api.MusicPlatforms;
 import com.fongmi.android.tv.music.bean.MusicLyric;
 import com.fongmi.android.tv.music.bean.MusicTrack;
@@ -1044,8 +1045,9 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             return;
         }
         String key = downloadTrackKey(track);
-        // 无可播源条目：下载置灰，无全曲可下。
-        boolean local = !value(track.localPath).isEmpty() || track.isAppleOnly();
+        // 无可播源条目、成人屏蔽开启时的 explicit 条目：下载置灰，无全曲可下。
+        boolean local = !value(track.localPath).isEmpty() || track.isAppleOnly()
+                || MusicUnified.isAdultBlockedStoredTrack(track);
         if (!key.equals(downloadStateKey)) {
             downloadStateKey = key;
             currentDownloaded = local;
@@ -1119,6 +1121,14 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
             Notify.show("暂无可下载的全曲来源");
             return;
         }
+        // 成人屏蔽开启时 explicit 歌不下载（旧收藏/最近点进播放页同样拦）；
+        // 候选混有 explicit 版时改下干净候选，不直解代表曲（见 downloadableTrack）。
+        final MusicTrack downloadTrack = MusicUnified.downloadableTrack(track);
+        if (downloadTrack == null) {
+            Notify.show("该歌曲已被成人内容屏蔽，不能下载");
+            refreshDownloadButton(track);
+            return;
+        }
         if (!value(track.localPath).isEmpty()
                 || (currentDownloaded && downloadTrackKey(track).equals(downloadStateKey))) {
             refreshDownloadButton(track);
@@ -1130,18 +1140,22 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
         Task.execute(() -> {
             File part = null;
             try {
-                MusicT4.Resolved resolved = track.isT4()
-                        ? MusicT4.resolve(track)
-                        : new MusicT4.Resolved(LxHost.resolve(track), null);
+                // 解析前再复查一次：点击后、解析前开启屏蔽也不下 explicit 全曲。
+                if (MusicUnified.isAdultBlockedStoredTrack(downloadTrack)) {
+                    throw new IllegalStateException("该歌曲已被成人内容屏蔽，不能下载");
+                }
+                MusicT4.Resolved resolved = downloadTrack.isT4()
+                        ? MusicT4.resolve(downloadTrack)
+                        : new MusicT4.Resolved(LxHost.resolve(downloadTrack), null);
                 String url = resolved.url;
                 File dir = new File(Path.tv(), "music");
                 if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建下载目录");
-                String base = fileBaseName(track);
+                String base = fileBaseName(downloadTrack);
                 String ext = extensionFromUrl(url);
                 if (ext != null) {
                     File existing = new File(dir, base + "." + ext);
                     if (existing.exists() && existing.length() > 0) {
-                        MusicDownloads.record(track, existing);
+                        MusicDownloads.record(downloadTrack, existing);
                         finishDownload("已下载：" + existing.getAbsolutePath(), true, track);
                         return;
                     }
@@ -1159,7 +1173,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (ext == null) ext = extensionFromContentType(body.contentType() == null ? "" : body.contentType().toString());
                     File target = new File(dir, base + "." + ext);
                     if (target.exists() && target.length() > 0) {
-                        MusicDownloads.record(track, target);
+                        MusicDownloads.record(downloadTrack, target);
                         finishDownload("已下载：" + target.getAbsolutePath(), true, track);
                         return;
                     }
@@ -1186,7 +1200,7 @@ public class MusicPlayerActivity extends BaseActivity implements MusicPlayer.Lis
                     if (target.exists()) target.delete();
                     if (!part.renameTo(target)) throw new IllegalStateException("下载失败：无法保存文件");
                     part = null;
-                    MusicDownloads.record(track, target);
+                    MusicDownloads.record(downloadTrack, target);
                     finishDownload("下载完成：" + target.getAbsolutePath(), true, track);
                 }
             } catch (Exception e) {

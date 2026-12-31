@@ -37,7 +37,7 @@ public class MusicTrack implements Serializable {
     public String sourceLabel = "";
     /** 已知音质提示（如无损FLAC/高品质320K），未知为空，播放页/搜索徽标用；不保证解析后一致。 */
     public String qualityLabel = "";
-    /** Apple explicit 标记（trackExplicitness/collectionExplicitness="explicit"）；成人屏蔽开启时聚合搜索丢弃。 */
+    /** Apple explicit 标记（trackExplicitness/collectionExplicitness="explicit"）；屏蔽开启时聚合搜索只作抑制标记不上屏。 */
     public boolean explicit;
     /**
      * 统一搜索合并出的多源候选（同一首歌在各 T4 站/洛雪平台的 MusicTrack，含自身）。

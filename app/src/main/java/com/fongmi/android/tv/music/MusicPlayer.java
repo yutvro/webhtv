@@ -49,13 +49,16 @@ public final class MusicPlayer {
 
     public static synchronized void play(List<MusicTrack> tracks, int startIndex) {
         if (tracks == null || tracks.isEmpty()) return;
-        // 无可播源的 Apple 条目（旧队列/旧收藏等）不进队列、不播；
-        // 起始下标换算到过滤后位置，被滤掉时落到其前最近一首可播曲。
+        // 无可播源的 Apple 条目、成人屏蔽开启时的 explicit 条目（旧队列/
+        // 旧收藏/已下载等）不进队列、不播；代表名干净且有干净候选的保留，
+        // explicit 候选由解析层剔除。起始下标换算到过滤后位置，
+        // 被滤掉时落到其前最近一首可播曲；全被滤掉则不播、不清旧队列。
         List<MusicTrack> playable = new ArrayList<>();
         int start = -1;
         for (int i = 0; i < tracks.size(); i++) {
             MusicTrack track = tracks.get(i);
-            if (track == null || track.isAppleOnly()) continue;
+            if (track == null || track.isAppleOnly()
+                    || MusicUnified.isAdultBlockedStoredTrack(track)) continue;
             if (i <= startIndex) start = playable.size();
             playable.add(track);
         }

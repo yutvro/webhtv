@@ -58,9 +58,13 @@ import java.util.regex.Pattern;
  *
  * <p>成人过滤不绕过：T4 数据全部经 SiteApi（内部 AdultFilter + 黑名单，音乐口径不变），
  * 洛雪平台歌单/榜单/歌手与歌曲、T4 歌曲名再按 AdultFilter 明确成人词口径复查一遍，
- * 热歌榜同样过滤。歌名/专辑带 explicit 整词标记的国内源版本与 Apple explicit
- * 条目同口径：屏蔽开启时在合并前整条过滤，干净版独立保留可播，explicit 版
- * 不得借干净版卡名/徽标混入候选播放（见 isAdultBlockedTrack/pruneAdultTrack）。
+ * 热歌榜同样过滤。歌名/专辑带 explicit 整词标记的国内源版本屏蔽开启时在
+ * 合并前整条过滤，explicit 版不得借干净版卡名/徽标混入候选播放（见
+ * isAdultBlockedTrack/pruneAdultTrack）。国内源 explicit 音频常歌名干净
+ * 无标记，故 Apple explicit 条目屏蔽开启时不直接丢弃、只作抑制标记参与
+ * 聚合搜索匹配：同歌名+歌手只有 explicit 版、无干净版 Apple 条目时，
+ * 匹配的国内卡整卡不上屏（不可播/不可下）；有干净版时干净卡保留。
+ * 抑制标记本身不上屏、不挂徽标、不作补搜目标；关屏蔽后恢复正常条目。
  */
 public final class MusicUnified {
 
@@ -120,6 +124,38 @@ public final class MusicUnified {
     }
 
     /**
+     * 是否 explicit 版条目（Apple explicit 字段，或歌名/专辑带 explicit
+     * 整词标记），不看屏蔽开关：屏蔽开启时 Apple 此类条目保留为抑制标记
+     * （见 attachApple），国内源此类条目仍整条过滤；仅命中成人词、非
+     * explicit 版的 Apple 条目不作标记（国内同名卡自会被成人词过滤）。
+     */
+    private static boolean isExplicitVersionTrack(MusicTrack track) {
+        return track != null && (track.explicit
+                || hasExplicitMarker(track.name, track.album));
+    }
+
+    /** 括号内只有 explicit/clean 版本词的整段，如 (Explicit)/[Clean Version]。 */
+    private static final Pattern EXPLICIT_CLEAN_BRACKET_PATTERN = Pattern.compile(
+            "(?i)[(（\\[【]\\s*(explicit|clean|cleaned)(\\s+version)?\\s*[)）\\]】]");
+    /** 横线/空格后缀的 explicit/clean 版本词，如「- Explicit」「 Clean Version」。 */
+    private static final Pattern EXPLICIT_CLEAN_SUFFIX_PATTERN = Pattern.compile(
+            "(?i)[\\s\\-–—]+(explicit|clean|cleaned)(\\s+version)?\\s*$");
+
+    /**
+     * explicit 抑制匹配用歌名形：剥掉 explicit/clean 版本词段后与干净名
+     * 对齐——Apple 干净版常标 (Clean)、explicit 版常标 (Explicit)，国内卡
+     * 多为无标记干净名，三边须先归到同一歌名再比歌手/时长，否则干净版
+     * 救不回、explicit 标记也压不住带标记的国内卡。Live/伴奏等其它版本
+     * 括号保留（variantKey 口径不变），不把不同版本混成一首。
+     */
+    private static String explicitAgnosticName(String name) {
+        if (TextUtils.isEmpty(name)) return "";
+        String text = EXPLICIT_CLEAN_BRACKET_PATTERN.matcher(name).replaceAll(" ");
+        text = EXPLICIT_CLEAN_SUFFIX_PATTERN.matcher(text).replaceAll(" ");
+        return text.trim();
+    }
+
+    /**
      * 歌曲是否被成人屏蔽（屏蔽关闭恒 false）：Apple explicit 字段、歌名/专辑
      * explicit 整词标记、或 AdultFilter 明确成人词（歌名/歌手/专辑）任一命中。
      * 歌手名本身叫 Explicit 不单独触发（只查歌名/专辑标记），防艺名误杀；
@@ -148,6 +184,58 @@ public final class MusicUnified {
             if (candidate != null && isAdultBlockedTrack(candidate.track)) return true;
         }
         return false;
+    }
+
+    /**
+     * 已存条目（已下载/收藏/最近/旧队列）是否被成人屏蔽：代表名/歌手/专辑
+     * 或 explicit 标记命中即算；代表名干净但候选全是 explicit 版也算
+     * （标题虽干净，点开无干净音频可播/可下，列表层整条不展示）。
+     * 代表名干净且混有干净候选时不算：干净版独立保留可播，explicit
+     * 候选由解析层（resolveSync）与下载选源（downloadableTrack）剔除。
+     * 只做展示/播放/下载判定，不删文件与存储，关屏蔽后原样恢复。
+     */
+    public static boolean isAdultBlockedStoredTrack(MusicTrack track) {
+        if (track == null || !AdultFilter.isEnabled()) return false;
+        if (isAdultBlockedTrack(track)) return true;
+        List<MusicTrack> candidates = track.candidates();
+        if (candidates.isEmpty()) return false;
+        for (MusicTrack candidate : candidates) {
+            if (candidate != null && !isAdultBlockedTrack(candidate)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * 下载选源：被屏蔽条目返回 null（不下载）；无候选或候选无 explicit
+     * 时原样返回（音质偏好/线路选择不变）；候选混有 explicit 版时改下
+     * 第一个干净候选——代表曲可能正是 explicit 候选的拷贝（卡名被干净
+     * 名覆盖、标记丢失），直解代表曲会把 explicit 全曲下下来。
+     * 干净候选沿用代表曲的干净歌名/歌手/封面作文件名与下载记录。
+     */
+    public static MusicTrack downloadableTrack(MusicTrack track) {
+        if (track == null || isAdultBlockedStoredTrack(track)) return null;
+        List<MusicTrack> candidates = track.candidates();
+        boolean hasBlocked = false;
+        MusicTrack clean = null;
+        for (MusicTrack candidate : candidates) {
+            if (candidate == null) continue;
+            if (isAdultBlockedTrack(candidate)) hasBlocked = true;
+            else if (clean == null) clean = candidate;
+        }
+        if (!hasBlocked || clean == null) return track;
+        MusicTrack target = clean.copy();
+        target.unifiedCandidates = new ArrayList<>();
+        target.localPath = "";
+        if (!TextUtils.isEmpty(track.name)) target.name = track.name;
+        if (!TextUtils.isEmpty(track.singer)) target.singer = track.singer;
+        if (TextUtils.isEmpty(target.album) && !TextUtils.isEmpty(track.album)) {
+            target.album = track.album;
+        }
+        if (TextUtils.isEmpty(target.cover) && !TextUtils.isEmpty(track.cover)) {
+            target.cover = track.cover;
+        }
+        if (target.durationMs <= 0) target.durationMs = track.durationMs;
+        return target;
     }
 
     /**
@@ -685,16 +773,22 @@ public final class MusicUnified {
          * 补搜转可播后以国内卡形态出现在后续快照 tracks 里。
          */
         final List<UnifiedTrack> appleOnlyTargets;
+        /**
+         * 当前无可用国内源（已启用音乐站为空且无已启用洛雪源）：聚合搜索
+         * 只剩 Apple 元数据、转不了可播，0 首时 UI 据此说明原因，
+         * 不只显示「这里什么都没有」。快照时现读启停状态。
+         */
+        public final boolean noPlayableSource;
 
         SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
                      int doneSources, int totalSources, boolean complete) {
             this(keyword, tracks, failedSources, doneSources, totalSources, complete, false,
-                    new ArrayList<>());
+                    new ArrayList<>(), false);
         }
 
         SearchResult(String keyword, List<UnifiedTrack> tracks, List<String> failedSources,
                      int doneSources, int totalSources, boolean complete, boolean backfilling,
-                     List<UnifiedTrack> appleOnlyTargets) {
+                     List<UnifiedTrack> appleOnlyTargets, boolean noPlayableSource) {
             this.keyword = keyword;
             this.tracks = tracks;
             this.appleOnlyTargets = appleOnlyTargets == null ? new ArrayList<>() : appleOnlyTargets;
@@ -703,6 +797,7 @@ public final class MusicUnified {
             this.totalSources = totalSources;
             this.complete = complete;
             this.backfilling = backfilling;
+            this.noPlayableSource = noPlayableSource;
         }
     }
 
@@ -1816,6 +1911,32 @@ public final class MusicUnified {
      * 迟到回调与国内源共用同一 Token，页面切走/新搜即丢弃，不自动打开播放。
      */
     public static Token search(String keyword, SearchCallback callback, boolean includeApple) {
+        return search(keyword, callback, includeApple, null);
+    }
+
+    /**
+     * 歌手页聚合搜索：artistFilter 非空时补搜名额只给该歌手的未匹配条目
+     * （别名/繁简靠 singerMatches），不被同名歌/合作歌手的条目占掉
+     * {@link #MAX_BACKFILL_TRACKS} 个名额导致该歌手歌很少；主搜与上屏
+     * 过滤口径不变，仍由歌手页按歌手过滤展示。
+     */
+    public static Token search(String keyword, SearchCallback callback, boolean includeApple,
+                               String artistFilter) {
+        return searchInternal(keyword, callback, includeApple, artistFilter, false);
+    }
+
+    /**
+     * TV 统一搜索 + Apple explicit 抑制：并发 Apple 三区只取 explicit 标记
+     * 压住无标记 explicit 国内卡，不挂徽标、不补搜、不改 TV 排序口径，
+     * 与手机屏蔽口径一致（未成年人看 TV，宁可过拦）。
+     */
+    public static Token searchWithAppleSuppression(String keyword, SearchCallback callback) {
+        return searchInternal(keyword, callback, true, null, true);
+    }
+
+    private static Token searchInternal(String keyword, SearchCallback callback,
+                                        boolean includeApple, String artistFilter,
+                                        boolean appleSuppressionOnly) {
         Token token = new Token();
         String query = keyword == null ? "" : keyword.trim();
         if (query.isEmpty()) {
@@ -1831,7 +1952,8 @@ public final class MusicUnified {
         }
         int appleRegions = includeApple ? AppleMusicApi.COUNTRIES.length : 0;
         SearchState state = new SearchState(sites.size() + platforms.size() + appleRegions,
-                includeApple, sites, platforms);
+                includeApple && !appleSuppressionOnly, sites, platforms, artistFilter,
+                appleSuppressionOnly);
         for (Site site : sites) {
             EXECUTOR.execute(() -> {
                 List<Candidate> found = new ArrayList<>();
@@ -1903,9 +2025,12 @@ public final class MusicUnified {
 
     /**
      * Apple 单区搜索：成人过滤口径与洛雪平台歌曲一致（明确成人词），不绕过屏蔽；
-     * 另加 Apple 自带 explicit 标记（track/collectionExplicitness），屏蔽开启时
-     * explicit 条目整条丢弃（不挂徽标、不作补搜目标），关闭时保留。
-     * 收藏/最近的既有条目不走这里；explicit 版在解析层另有守卫（见 resolveSync）。
+     * 另加 Apple 自带 explicit 标记（track/collectionExplicitness）。
+     * 屏蔽开启时 explicit 条目保留入池、只作抑制标记（attachApple 里压住
+     * 同歌名+歌手、无干净版 Apple 条目的国内干净名卡；标记本身不上屏、
+     * 不挂徽标、不作补搜目标），仅命中成人词的条目整条丢弃；关闭时
+     * explicit 条目恢复正常保留。收藏/最近的既有条目不走这里；explicit
+     * 版在解析层另有守卫（见 resolveSync）。
      */
     private static List<MusicTrack> searchApple(String country, String query) throws IOException {
         List<MusicTrack> tracks = AppleMusicApi.search(query, country);
@@ -1913,7 +2038,7 @@ public final class MusicUnified {
         if (tracks == null) return kept;
         for (MusicTrack track : tracks) {
             if (track == null || TextUtils.isEmpty(track.name)) continue;
-            if (isAdultBlockedTrack(track)) continue;
+            if (isAdultBlockedTrack(track) && !isExplicitVersionTrack(track)) continue;
             kept.add(track);
         }
         return kept;
@@ -2013,6 +2138,10 @@ public final class MusicUnified {
         /** 补搜可用的国内源（与主搜同一批已启用站/平台，执行时再现读启停）。 */
         final List<Site> sites;
         final List<MusicPlatforms.Platform> platforms;
+        /** 歌手页补搜过滤（歌手名）；空表示普通搜索，补搜不限歌手。 */
+        final String artistFilter;
+        /** TV 模式：Apple 条目只作 explicit 抑制标记，不挂徽标/不补搜。 */
+        final boolean appleSuppressionOnly;
         int done;
         // ---- 补搜状态（全部在 this 锁内读写）----
         boolean backfillStarted;
@@ -2028,11 +2157,14 @@ public final class MusicUnified {
         final Set<String> backfillCandidateIds = new HashSet<>();
 
         SearchState(int total, boolean aggregate, List<Site> sites,
-                    List<MusicPlatforms.Platform> platforms) {
+                    List<MusicPlatforms.Platform> platforms, String artistFilter,
+                    boolean appleSuppressionOnly) {
             this.total = total;
             this.aggregate = aggregate;
             this.sites = sites == null ? new ArrayList<>() : sites;
             this.platforms = platforms == null ? new ArrayList<>() : platforms;
+            this.artistFilter = artistFilter == null ? "" : artistFilter.trim();
+            this.appleSuppressionOnly = appleSuppressionOnly;
         }
 
         /** 调用方须持有 this 锁。每次按已到达候选全量重合并，增量快照自洽。 */
@@ -2051,7 +2183,7 @@ public final class MusicUnified {
                 if (sourceEnabled) visibleFailures.add(entry.getValue());
             }
             List<UnifiedTrack> merged = pruneDisabledTracks(merge(visible, query, aggregate));
-            if (!appleTracks.isEmpty()) merged = attachApple(merged, appleTracks, query);
+            if (!appleTracks.isEmpty()) merged = attachApple(merged, appleTracks, query, appleSuppressionOnly);
             // 上屏只给可播卡；Apple 未匹配条目单独留作补搜目标（相关性序不变），
             // 补搜转可播后以国内卡形态进后续快照，转不了始终不显示、不留空卡。
             List<UnifiedTrack> playable = new ArrayList<>();
@@ -2062,7 +2194,7 @@ public final class MusicUnified {
             }
             return new SearchResult(query, playable,
                     visibleFailures, done, total, done >= total && !backfilling, backfilling,
-                    appleOnly);
+                    appleOnly, enabledKeys.isEmpty() && !lxEnabled);
         }
     }
 
@@ -2102,7 +2234,8 @@ public final class MusicUnified {
         if (!state.aggregate || state.backfillStarted || state.done < state.total
                 || token.isCancelled()) return snapshot;
         if (state.sites.isEmpty() && state.platforms.isEmpty()) return snapshot;
-        List<UnifiedTrack> targets = backfillTargets(snapshot.appleOnlyTargets);
+        List<UnifiedTrack> targets = backfillTargets(snapshot.appleOnlyTargets,
+                state.artistFilter);
         if (targets.isEmpty()) return snapshot;
         state.backfillTargets = targets;
         // 截止不在提交时定死：首个单元实际启动时才起算（见 claimBackfillDeadline），
@@ -2123,13 +2256,20 @@ public final class MusicUnified {
         return state.snapshot(query);
     }
 
-    /** 补搜目标：相关性序前 N 首 Apple 未匹配条目；成人屏蔽开启时明确成人词条目不补搜。 */
-    private static List<UnifiedTrack> backfillTargets(List<UnifiedTrack> tracks) {
+    /**
+     * 补搜目标：相关性序前 N 首 Apple 未匹配条目；成人屏蔽开启时明确成人词
+     * 条目不补搜。歌手页（artistFilter 非空）只取该歌手的条目，名额不被
+     * 别的歌手占掉；普通搜索不限歌手，口径不变。
+     */
+    private static List<UnifiedTrack> backfillTargets(List<UnifiedTrack> tracks,
+                                                      String artistFilter) {
         List<UnifiedTrack> targets = new ArrayList<>();
         for (UnifiedTrack track : tracks) {
             if (targets.size() >= MAX_BACKFILL_TRACKS) break;
             if (!track.isAppleOnly()) continue;
             if (isAdultBlockedTrack(track)) continue;
+            if (!TextUtils.isEmpty(artistFilter)
+                    && !singerMatches(track.singer, artistFilter)) continue;
             targets.add(track);
         }
         return targets;
@@ -2413,6 +2553,12 @@ public final class MusicUnified {
      * 只作内部补搜目标、不上屏（见 SearchState.snapshot 分流）。
      * 歌手与时长双未知（两边都无从核对、只剩歌名相同）时不匹配，宁可留作
      * 补搜目标，也不误挂徽标/封面；单未知照旧放行。
+     * <p>成人屏蔽开启时 Apple explicit 条目只作抑制标记：国内卡与标记
+     * 同歌（explicit/clean 版本词剥离后歌名对齐、歌手别名主名、时长容差
+     * 同 sameSongMatch；国内歌手未知时靠歌名+时长不矛盾判定，宁可过拦）
+     * 且无同歌干净版 Apple 条目时整卡不上屏——国内 explicit 音频常歌名
+     * 干净无标记，靠 Apple 标记才能压住；有干净版时干净卡保留。标记本身
+     * 不成卡、不挂徽标、不进补搜目标；关屏蔽后 explicit 条目照常参与。
      * 排序：相关性主排序（sortByRelevance），可播只在同档内排前。
      * <p>本方法在 SearchState 锁内被调用：每条 Apple/国内卡的 matchKey/singerKey
      * 只预计算一次，比较全用缓存值，不在锁内反复跑正则或分配 sourceLabels；
@@ -2420,10 +2566,17 @@ public final class MusicUnified {
      */
     static List<UnifiedTrack> attachApple(List<UnifiedTrack> domestic,
                                           List<MusicTrack> appleTracks, String query) {
-        // 成人屏蔽在匹配前双边过滤：explicit 的 Apple 条目不挂徽标/不成卡，
-        // explicit 的国内卡（或混有 explicit 候选的卡先修剪）不与干净版
-        // Apple 合并成可播卡；干净版国内卡/Apple 条目独立保留。
-        // 入池层已过滤，这里兜住屏蔽中途开启时已入池的旧条目。
+        return attachApple(domestic, appleTracks, query, false);
+    }
+
+    static List<UnifiedTrack> attachApple(List<UnifiedTrack> domestic,
+                                          List<MusicTrack> appleTracks, String query,
+                                          boolean suppressionOnly) {
+        // 成人屏蔽在匹配前双边处理：explicit 的国内卡（或混有 explicit
+        // 候选的卡先修剪）整条过滤/修剪，不与干净版 Apple 合并成可播卡；
+        // explicit 的 Apple 条目不挂徽标/不成卡，只留作抑制标记（下）；
+        // 仅命中成人词的 Apple 条目整条丢弃。干净版两边独立保留。
+        // 入池层已处理，这里兜住屏蔽中途开启时已入池的旧条目。
         List<UnifiedTrack> domesticCards = new ArrayList<>();
         for (UnifiedTrack track : domestic) {
             UnifiedTrack pruned = pruneAdultTrack(track);
@@ -2431,9 +2584,11 @@ public final class MusicUnified {
         }
         // 三区定序：US→HK→CN 稳定排序，代表条目/徽标序固定，不看哪区先返回。
         List<MusicTrack> ordered = new ArrayList<>();
+        List<MusicTrack> explicitMarkers = new ArrayList<>();
         for (MusicTrack apple : appleTracks) {
-            if (apple != null && !TextUtils.isEmpty(apple.name)
-                    && !isAdultBlockedTrack(apple)) ordered.add(apple);
+            if (apple == null || TextUtils.isEmpty(apple.name)) continue;
+            if (!isAdultBlockedTrack(apple)) ordered.add(apple);
+            else if (isExplicitVersionTrack(apple)) explicitMarkers.add(apple);
         }
         ordered.sort(Comparator.comparingInt(MusicUnified::appleRegionRank));
         // 预计算国内卡匹配键（knownSinger 只算一次，且不分配 sourceLabels）。
@@ -2476,6 +2631,29 @@ public final class MusicUnified {
                 }
             }
         }
+        if (!explicitMarkers.isEmpty()) {
+            // explicit 抑制：命中的国内卡在挂徽标/补搜分流前整卡剔除，
+            // 快照上屏、点播队列与下载入口都拿不到它；干净版救回的保留。
+            boolean[] suppressed = explicitSuppressedCards(domesticCards,
+                    domesticSingerKeys, deduped, explicitMarkers);
+            List<UnifiedTrack> keptCards = new ArrayList<>();
+            List<String> keptNameKeys = new ArrayList<>();
+            List<String> keptVariantKeys = new ArrayList<>();
+            List<String> keptSingerKeys = new ArrayList<>();
+            for (int i = 0; i < domesticCards.size(); i++) {
+                if (suppressed[i]) continue;
+                keptCards.add(domesticCards.get(i));
+                keptNameKeys.add(domesticNameKeys.get(i));
+                keptVariantKeys.add(domesticVariantKeys.get(i));
+                keptSingerKeys.add(domesticSingerKeys.get(i));
+            }
+            domesticCards = keptCards;
+            domesticNameKeys = keptNameKeys;
+            domesticVariantKeys = keptVariantKeys;
+            domesticSingerKeys = keptSingerKeys;
+        }
+        // TV 抑制模式到此为止：不挂徽标、不产 appleOnly 补搜目标、不重排。
+        if (suppressionOnly) return domesticCards;
         List<UnifiedTrack> result = new ArrayList<>(domesticCards);
         // 国内卡的 Apple 附加信息（下标对齐 result 前段），匹配后统一重建不可变卡。
         Map<Integer, List<String>> matchedLabels = new HashMap<>();
@@ -2534,6 +2712,71 @@ public final class MusicUnified {
         }
         sortByRelevance(result, query);
         return result;
+    }
+
+    /**
+     * explicit 抑制判定（与 domesticCards 下标对齐）：国内卡与任一 Apple
+     * explicit 标记同歌、且没有同歌干净版 Apple 条目时抑制整卡。
+     * 同歌口径同 sameSongMatch（歌名先剥 explicit/clean 版本词对齐，
+     * 歌手别名主名，时长差 ≤3 秒过、3–5 秒须歌手强一致、&gt;5 秒不过）；
+     * 与挂徽标不同，这里不做歌手/时长双未知守卫——国内 T4 卡歌手常为
+     * 来源名兜底、时长常为 0，只剩歌名相同时宁可过拦也不放 explicit
+     * 音频上屏；歌手两边已知且不一致（同名不同歌手）不抑制。
+     * 干净版救回须双重同歌：干净条目既与国内卡同歌、又与命中的标记
+     * 同歌（同歌手），同名异歌手的干净条目救不回，避免借名放行。
+     */
+    private static boolean[] explicitSuppressedCards(List<UnifiedTrack> domesticCards,
+                                                     List<String> domesticSingerKeys,
+                                                     List<AppleEntry> cleanEntries,
+                                                     List<MusicTrack> explicitMarkers) {
+        List<AppleEntry> markers = new ArrayList<>();
+        for (MusicTrack marker : explicitMarkers) {
+            String agnostic = explicitAgnosticName(marker.name);
+            markers.add(new AppleEntry(marker, matchKey(agnostic), variantKey(agnostic),
+                    matchSingerKey(marker.singer), 0));
+        }
+        List<String> cleanNameKeys = new ArrayList<>(cleanEntries.size());
+        List<String> cleanVariantKeys = new ArrayList<>(cleanEntries.size());
+        for (AppleEntry entry : cleanEntries) {
+            String agnostic = explicitAgnosticName(entry.track.name);
+            cleanNameKeys.add(matchKey(agnostic));
+            cleanVariantKeys.add(variantKey(agnostic));
+        }
+        boolean[] suppressed = new boolean[domesticCards.size()];
+        for (int i = 0; i < domesticCards.size(); i++) {
+            UnifiedTrack card = domesticCards.get(i);
+            String agnostic = explicitAgnosticName(card.name);
+            String cardNameKey = matchKey(agnostic);
+            String cardVariantKey = variantKey(agnostic);
+            String cardSingerKey = domesticSingerKeys.get(i);
+            List<AppleEntry> hits = new ArrayList<>();
+            for (AppleEntry marker : markers) {
+                if (sameSongMatch(cardNameKey, cardVariantKey, cardSingerKey,
+                        card.durationMs, marker.nameKey, marker.variantKey,
+                        marker.singerKey, marker.track.durationMs)) {
+                    hits.add(marker);
+                }
+            }
+            if (hits.isEmpty()) continue;
+            boolean hasCleanVersion = false;
+            for (int c = 0; c < cleanEntries.size() && !hasCleanVersion; c++) {
+                AppleEntry clean = cleanEntries.get(c);
+                if (!sameSongMatch(cardNameKey, cardVariantKey, cardSingerKey,
+                        card.durationMs, cleanNameKeys.get(c), cleanVariantKeys.get(c),
+                        clean.singerKey, clean.track.durationMs)) continue;
+                for (AppleEntry marker : hits) {
+                    if (sameSongMatch(cleanNameKeys.get(c), cleanVariantKeys.get(c),
+                            clean.singerKey, clean.track.durationMs,
+                            marker.nameKey, marker.variantKey,
+                            marker.singerKey, marker.track.durationMs)) {
+                        hasCleanVersion = true;
+                        break;
+                    }
+                }
+            }
+            suppressed[i] = !hasCleanVersion;
+        }
+        return suppressed;
     }
 
     /** Apple 去重条目 + 预计算匹配键（锁内比较只用缓存值）。 */
@@ -3162,6 +3405,9 @@ public final class MusicUnified {
      */
     public static ResolvedTrack resolveSync(MusicTrack track) throws IOException {
         if (track == null) throw new IOException("歌曲信息无效");
+        // 代表名本身是 explicit 版（旧收藏/最近/已下载）整首不播，
+        // 不拿干净候选音频顶 explicit 标题；代表名干净时只剔 explicit 候选。
+        if (isAdultBlockedTrack(track)) throw new IOException("该歌曲已被成人内容屏蔽");
         List<MusicTrack> candidates = new ArrayList<>();
         if (!track.candidates().isEmpty()) candidates.addAll(track.candidates());
         else candidates.add(track);
