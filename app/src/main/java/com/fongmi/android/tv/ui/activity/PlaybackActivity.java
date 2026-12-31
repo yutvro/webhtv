@@ -310,6 +310,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         onError(msg);
     }
 
+    /** Live rebuffer watchdog: only live screens re-fetch the channel. */
+    protected boolean onLiveBufferingWatchdog() {
+        return false;
+    }
+
     protected void onPlayingChanged(boolean isPlaying) {
     }
 
@@ -699,6 +704,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         @Override
         public void onReload(String msg) {
             if (isOwner()) PlaybackActivity.this.onReload(msg);
+        }
+
+        @Override
+        public boolean onLiveBufferingWatchdog() {
+            return isOwner() && PlaybackActivity.this.onLiveBufferingWatchdog();
         }
 
         @Override

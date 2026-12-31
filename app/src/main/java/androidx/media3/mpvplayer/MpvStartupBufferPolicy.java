@@ -11,12 +11,24 @@ final class MpvStartupBufferPolicy {
     // cache-pause-initial is already "no", so startup itself never waits.
     static final int LIVE_CACHE_PAUSE_WAIT_MAX_MS = 1_000;
 
-    // Live edge cannot supply a VOD-sized forward cache: cache-secs=20 makes
-    // the demuxer chase segments that do not exist yet, so playback shows a
-    // first frame, stalls at the edge and dies on network-timeout. Cap the
-    // live forward cache/readahead to a couple of segments instead.
-    static final int LIVE_CACHE_SECONDS_MAX = 6;
-    static final int LIVE_READAHEAD_SECONDS_MAX = 2;
+    // Live edge cannot supply a VOD-sized forward cache, but the old 6s
+    // cache / 2s readahead cap was shallower than one slow segment: the
+    // demuxer stopped reading ahead, playback drained to the edge, stalled,
+    // recovered on a shallow buffer and repeated. These are ceilings,
+    // not targets, and the two live paths reach them differently:
+    // known-live loadfile options set cache-secs=15 and
+    // demuxer-readahead-secs=10 explicitly, while live only recognised
+    // after FILE_LOADED goes through cacheSeconds()/readaheadSeconds()
+    // below, which only ever lower the configured values
+    // (min(configured, ceiling)). With the current configured defaults
+    // (cache target at least 15s, demuxer readahead
+    // MpvPlayerConfig.DEFAULT_DEMUXER_READAHEAD_SECONDS = 1s) that path
+    // therefore lands at 15s cache but stays at 1s readahead; it does
+    // not get 10s readahead. Cache-pause stays off for live load
+    // options, so startup still never waits to fill the cache and the
+    // player simply uses whatever depth the edge has supplied.
+    static final int LIVE_CACHE_SECONDS_MAX = 15;
+    static final int LIVE_READAHEAD_SECONDS_MAX = 10;
 
     private MpvStartupBufferPolicy() {
     }

@@ -580,7 +580,11 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
         PowerManager.WakeLock wakeLock = this.mWakeLock;
         if (wakeLock != null) {
             if (z6 && !wakeLock.isHeld()) {
-                this.mWakeLock.acquire(600000L);
+                // No timeout: the old 10-minute expiry dropped the lock
+                // mid-live-session and nothing re-acquired it until the
+                // next start(), letting the CPU/radio power-save in a
+                // stall cycle. pause/stop/release call stayAwake(false).
+                this.mWakeLock.acquire();
             } else if (!z6 && this.mWakeLock.isHeld()) {
                 this.mWakeLock.release();
             }
@@ -997,7 +1001,7 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
         this.mWakeLock = wakeLockNewWakeLock;
         wakeLockNewWakeLock.setReferenceCounted(false);
         if (z6) {
-            this.mWakeLock.acquire(600000L);
+            this.mWakeLock.acquire();
         }
     }
 

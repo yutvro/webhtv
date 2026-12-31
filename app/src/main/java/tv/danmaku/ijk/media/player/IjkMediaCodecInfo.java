@@ -1,6 +1,7 @@
 package tv.danmaku.ijk.media.player;
 
 import android.annotation.TargetApi;
+import android.os.Build;
 import android.media.MediaCodecInfo;
 import android.text.TextUtils;
 import android.util.Log;
@@ -118,6 +119,52 @@ public class IjkMediaCodecInfo {
         return i8 != 1 ? i8 != 2 ? i8 != 4 ? i8 != 8 ? i8 != 16 ? i8 != 32 ? i8 != 64 ? "Unknown" : "High444" : "High422" : "High10" : "High" : "Extends" : "Main" : "Baseline";
     }
 
+    /**
+     * Rank by codec name alone (pure, unit-testable). Codec2 hardware
+     * decoders (c2.mtk.avc.decoder, c2.qti.avc.decoder, ...) used to fall
+     * into the non-"omx." bucket at rank 100 and were rejected by the
+     * rank &lt; 600 gate in IjkMediaPlayer, so TV SoCs whose only AVC
+     * decoder is Codec2 never engaged hardware decode (soft decode /
+     * audio-only). c2.android.* / c2.google.* are the software Codec2
+     * components and stay below the gate. The known-codec table is
+     * consulted first and matches case-insensitively (TreeMap with
+     * String.CASE_INSENSITIVE_ORDER), so a tabled software/secure entry
+     * cannot be promoted by a generic prefix rule.
+     */
+    static int rankForName(String name) {
+        if (name == null) return RANK_NO_SENSE;
+        String lowerCase = name.toLowerCase(Locale.US);
+        Integer known = getKnownCodecList().get(lowerCase);
+        if (known != null) return known.intValue();
+        if (lowerCase.endsWith(".secure") || lowerCase.contains(".secure.")) {
+            return RANK_SECURE;
+        }
+        if (lowerCase.startsWith("c2.")) {
+            if (lowerCase.startsWith("c2.android.") || lowerCase.startsWith("c2.google.")
+                    || lowerCase.contains(".sw.") || lowerCase.contains("software")) {
+                return RANK_SOFTWARE;
+            }
+            return lowerCase.contains("low_latency") || lowerCase.contains("low-latency")
+                    ? RANK_MAX : RANK_TESTED;
+        }
+        if (!lowerCase.startsWith("omx.")) {
+            return RANK_NON_STANDARD;
+        }
+        if (lowerCase.startsWith("omx.pv") || lowerCase.startsWith("omx.google.")
+                || lowerCase.startsWith("omx.ffmpeg.") || lowerCase.startsWith("omx.k3.ffmpeg.")
+                || lowerCase.startsWith("omx.avcodec.") || lowerCase.contains(".sw.")
+                || lowerCase.contains(".soft.")) {
+            return RANK_SOFTWARE;
+        }
+        if (lowerCase.startsWith("omx.ittiam.")) {
+            return RANK_NO_SENSE;
+        }
+        if (lowerCase.startsWith("omx.mtk.")) {
+            return RANK_TESTED;
+        }
+        return -1;
+    }
+
     @TargetApi(16)
     public static IjkMediaCodecInfo setupCandidate(MediaCodecInfo mediaCodecInfo, String str) {
         int iIntValue;
@@ -128,27 +175,29 @@ public class IjkMediaCodecInfo {
         if (TextUtils.isEmpty(name)) {
             return null;
         }
-        String lowerCase = name.toLowerCase(Locale.US);
-        if (!lowerCase.startsWith("omx.")) {
-            iIntValue = 100;
-        } else if (lowerCase.startsWith("omx.pv") || lowerCase.startsWith("omx.google.") || lowerCase.startsWith("omx.ffmpeg.") || lowerCase.startsWith("omx.k3.ffmpeg.") || lowerCase.startsWith("omx.avcodec.")) {
-            iIntValue = 200;
-        } else if (lowerCase.startsWith("omx.ittiam.")) {
-            iIntValue = 0;
-        } else if (lowerCase.startsWith("omx.mtk.")) {
-            iIntValue = 800;
-        } else {
-            Integer num = getKnownCodecList().get(lowerCase);
-            if (num != null) {
-                iIntValue = num.intValue();
-            } else {
-                iIntValue = RANK_LAST_CHANCE;
-                try {
-                    if (mediaCodecInfo.getCapabilitiesForType(str) != null) {
-                        iIntValue = 700;
-                    }
-                } catch (Throwable unused) {
+        iIntValue = rankForName(name);
+        if (iIntValue < 0) {
+            // Unknown omx.* vendor decoder: acceptable only if it really
+            // advertises capabilities for this mime type.
+            iIntValue = RANK_LAST_CHANCE;
+            try {
+                if (mediaCodecInfo.getCapabilitiesForType(str) != null) {
+                    iIntValue = RANK_ACCEPTABLE;
                 }
+            } catch (Throwable unused) {
+            }
+        } else if (iIntValue >= RANK_LAST_CHANCE && Build.VERSION.SDK_INT >= 29
+                && name.toLowerCase(Locale.US).startsWith("c2.")) {
+            // Cross-check only the new Codec2 name heuristic against the
+            // platform flag: a c2.* component the system reports as not
+            // hardware-accelerated must not win over a real hardware
+            // decoder. Established omx.* names keep their tabled rank
+            // even if a vendor reports the flag wrong.
+            try {
+                if (!mediaCodecInfo.isHardwareAccelerated()) {
+                    iIntValue = RANK_SOFTWARE;
+                }
+            } catch (Throwable unused) {
             }
         }
         IjkMediaCodecInfo ijkMediaCodecInfo = new IjkMediaCodecInfo();

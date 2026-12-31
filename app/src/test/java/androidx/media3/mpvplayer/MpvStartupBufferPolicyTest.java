@@ -51,10 +51,10 @@ public class MpvStartupBufferPolicyTest {
 
     @Test
     public void liveForwardCacheIsCappedAndNeverRaised() {
-        assertEquals(6, MpvStartupBufferPolicy.cacheSeconds(true, 20));
+        assertEquals(15, MpvStartupBufferPolicy.cacheSeconds(true, 20));
         assertEquals(3, MpvStartupBufferPolicy.cacheSeconds(true, 3));
         assertEquals(20, MpvStartupBufferPolicy.cacheSeconds(false, 20));
-        assertEquals(2, MpvStartupBufferPolicy.readaheadSeconds(true, 10));
+        assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(true, 30));
         assertEquals(1, MpvStartupBufferPolicy.readaheadSeconds(true, 1));
         assertEquals(10, MpvStartupBufferPolicy.readaheadSeconds(false, 10));
     }

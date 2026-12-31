@@ -40,6 +40,24 @@ public class CookieStore {
         COOKIES.put(host, merge(COOKIES.get(host), cookie));
     }
 
+    /** Drop one cookie (server expired it via Max-Age=0 / past Expires). */
+    public static void remove(String host, String name) {
+        if (host == null || name == null) return;
+        String key = host.toLowerCase(Locale.ROOT);
+        String existing = COOKIES.get(key);
+        if (existing == null) return;
+        StringBuilder builder = new StringBuilder();
+        for (String part : existing.split(";")) {
+            String item = part.trim();
+            if (item.isEmpty() || !item.contains("=")) continue;
+            if (item.split("=", 2)[0].trim().equals(name)) continue;
+            if (builder.length() > 0) builder.append("; ");
+            builder.append(item);
+        }
+        if (builder.length() == 0) COOKIES.remove(key);
+        else COOKIES.put(key, builder.toString());
+    }
+
     public static String get(String host) {
         if (host == null || host.trim().isEmpty()) return "";
         return COOKIES.getOrDefault(host.toLowerCase(Locale.ROOT), "");

@@ -10,8 +10,6 @@ import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
 
-import com.fongmi.android.tv.utils.Util;
-
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -38,18 +36,22 @@ import java.util.concurrent.ConcurrentHashMap;
  * live data in the allocator; on a weak TV that combination lets the
  * forward buffer sit shallower than a plain player and can stop loading
  * minutes into a channel, drain, recover and repeat. The same delegate
- * gates exist on mobile, so the plain loading decision is shared; only
- * the start/rebuffer thresholds differ (TV 2.5s/5s, mobile 1s/2s). All
+ * gates exist on mobile, so the plain loading decision is shared. All
  * VOD keeps the delegate exactly as before. The plain control's own
  * allocator is never used for allocation ({@link #getAllocator} still
  * returns the delegate's), so its byte target never binds and only its
  * time thresholds decide. Live loading is bounded by the live window, so
  * the 50s plain target does not grow memory beyond what the window holds.
+ *
+ * <p>Start/rebuffer thresholds are the same on TV and mobile
+ * (2.5s/5s): resuming live at 1s/2s on the phone drained within half a
+ * second on a weak network and looped stall-play-stall exactly like the
+ * TV did before its thresholds were raised.
  */
 final class ExoLiveLoadControl implements LoadControl {
 
-    static final int LIVE_START_BUFFER_MS = 1_000;
-    static final int LIVE_REBUFFER_MS = 2_000;
+    static final int LIVE_START_BUFFER_MS = 2_500;
+    static final int LIVE_REBUFFER_MS = 5_000;
 
     private final LoadControl delegate;
     private final DefaultLoadControl plainLiveLoadControl;
@@ -66,14 +68,7 @@ final class ExoLiveLoadControl implements LoadControl {
                 && parameters.targetLiveOffsetUs != C.TIME_UNSET;
     }
 
-    // TV live aligns with plain Media3/OK影视 defaults (2.5s start, 5s
-    // after rebuffer): resuming at 1s/2s on a weak TV network drains in
-    // half a second and loops stall-play-stall. Mobile keeps 1s/2s.
-    static final int TV_LIVE_START_BUFFER_MS = 2_500;
-    static final int TV_LIVE_REBUFFER_MS = 5_000;
-
     static int liveThresholdMs(boolean rebuffering) {
-        if (Util.isLeanback()) return rebuffering ? TV_LIVE_REBUFFER_MS : TV_LIVE_START_BUFFER_MS;
         return rebuffering ? LIVE_REBUFFER_MS : LIVE_START_BUFFER_MS;
     }
 

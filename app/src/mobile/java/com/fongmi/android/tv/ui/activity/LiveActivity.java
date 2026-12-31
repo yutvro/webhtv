@@ -122,6 +122,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private String mPlaybackKey;
     private String mPendingReloadUrl;
     private String mPendingReloadMsg;
+    private boolean mPendingReloadSilent;
     private Channel mChannel;
     private Group mGroup;
     private Runnable mR1;
@@ -1211,9 +1212,12 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         String realUrl = result.getRealUrl();
         if (isSameReloadUrl(realUrl)) {
             String msg = mPendingReloadMsg;
+            boolean silent = mPendingReloadSilent;
             clearPendingReload();
-            handleSameReloadUrl(msg);
-            return;
+            if (handleSameReloadUrl(msg, silent)) return;
+            // Silent watchdog reload, single line, same URL: fall
+            // through and retry the same URL below instead of showing
+            // an (empty) error box for a stall that may recover.
         }
         clearPendingReload();
         mPlaybackKey = realUrl;
@@ -1229,14 +1233,23 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void clearPendingReload() {
         mPendingReloadUrl = null;
         mPendingReloadMsg = null;
+        mPendingReloadSilent = false;
     }
 
-    private void handleSameReloadUrl(String msg) {
+    /**
+     * @return true when handled here (next line, or the error box for a
+     * real error reload); false only for a silent watchdog reload on a
+     * single-line channel, where the caller retries the same URL
+     * without surfacing an error.
+     */
+    private boolean handleSameReloadUrl(String msg, boolean silent) {
         if (mChannel != null && !mChannel.isOnly()) {
             nextLine(true);
-        } else {
-            onError(msg);
+            return true;
         }
+        if (silent) return false;
+        onError(msg);
+        return true;
     }
 
     private void checkControl() {
@@ -1386,10 +1399,28 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         }
         mPendingReloadUrl = mPlaybackKey != null ? mPlaybackKey : player().getUrl();
         mPendingReloadMsg = msg;
+        mPendingReloadSilent = false;
         player().resetTrack();
         player().reset();
         player().stop();
         fetch();
+    }
+
+    @Override
+    protected boolean onLiveBufferingWatchdog() {
+        // ~20s of continuous live rebuffer: re-fetch the channel URL
+        // (fresh token/line) through the same flow as an error reload,
+        // without surfacing an error message for a stall that may
+        // recover on the new URL.
+        if (mChannel == null) return false;
+        mPendingReloadUrl = mPlaybackKey != null ? mPlaybackKey : player().getUrl();
+        mPendingReloadMsg = null;
+        mPendingReloadSilent = true;
+        player().resetTrack();
+        player().reset();
+        player().stop();
+        fetch();
+        return true;
     }
 
     @Override

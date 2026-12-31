@@ -33,6 +33,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.player.cache.PlaybackDiskBufferStore;
 import com.fongmi.android.tv.player.exo.ExoUtil;
 import com.fongmi.android.tv.player.PlaybackResourceClassifier;
+import com.fongmi.android.tv.player.PlayerHelper;
 import com.fongmi.android.tv.player.PlaybackRoute;
 import com.fongmi.android.tv.player.ijk.IjkBufferPolicy;
 import com.fongmi.android.tv.player.ijk.IjkDecodePressurePolicy;
@@ -48,6 +49,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -862,7 +864,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             // them being merged/forwarded twice.
             boolean proxied = !playableUrl.equals(sourceUri.toString());
             ijk.setDataSource(App.get(), Uri.parse(playableUrl),
-                    proxied ? Map.of() : headers);
+                    proxied ? Map.of() : withDefaultUa(playableUrl, headers));
             advanceOpenStage(IjkPlayerEngine.OpenStage.SOURCE_SET);
             ijk.setAudioStreamType(AudioManager.STREAM_MUSIC);
             ijk.setScreenOnWhilePlaying(true);
@@ -901,6 +903,26 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
             stopStateRefresh();
             invalidateState();
         }
+    }
+
+    /**
+     * Direct (non-proxied) HTTP playback must carry a User-Agent: some
+     * live CDNs reject or throttle the native demuxer's default
+     * Lavf UA, and not every entry path runs PlaySpec.checkUa() before
+     * the media item is built. An explicit source UA always wins.
+     */
+    private static Map<String, String> withDefaultUa(String url, Map<String, String> headers) {
+        String lower = url == null ? "" : url.toLowerCase(Locale.US);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return headers;
+        if (headers != null) {
+            for (String key : headers.keySet()) {
+                if (key != null && key.equalsIgnoreCase("User-Agent")
+                        && !TextUtils.isEmpty(headers.get(key))) return headers;
+            }
+        }
+        Map<String, String> copy = headers == null ? new HashMap<>() : new HashMap<>(headers);
+        copy.put("User-Agent", PlayerHelper.getUa());
+        return copy;
     }
 
     private String episodeKey(MediaItem item) {
@@ -1268,6 +1290,40 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                     appliedInputBufferConfig,
                     PlayerSetting.getBufferBytes(PlayerSetting.IJK));
         }
+        // Live stability floor: the automatic watermarks can sit at
+        // 100/500/1000ms for a 2s-target playlist, so one slow segment
+        // drains the queue, playback resumes on a shallow buffer and the
+        // stall-play-stall cycle repeats. Live candidates keep at least
+        // 500/2000/5000ms unless the user explicitly overrode the water
+        // marks in settings.
+        //
+        // "Candidate" is URL shape only (HLS/opaque endpoint or a
+        // realtime scheme), so VOD HLS is included: these options are
+        // set at open, before prepare, when no manifest has been
+        // observed and duration is unknown, and the media item carries
+        // no reliable live flag either (liveConfiguration is absent
+        // for first-time live and for TV HLS/DASH live by design).
+        // There is no signal here that separates live HLS from VOD
+        // HLS without risking the live floor, so VOD HLS deliberately
+        // gets the same floor: first frame may wait for up to 500ms
+        // buffered and a rebuffer resumes on a deeper buffer (longer
+        // pause, fewer shallow-resume repeats). Progressive VOD is
+        // not a candidate and keeps the configured/automatic values;
+        // an explicit user water-mark override also wins.
+        if (!dash && IjkHlsRoutePolicy.isLiveCandidate(url)
+                && !PlaybackPerformanceSetting.isOverridden(
+                        PlayerSetting.IJK,
+                        PlaybackPerformanceCatalog.IJK_WATER)) {
+            appliedInputBufferConfig = new IjkBufferPolicy.Config(
+                    appliedInputBufferConfig.bufferMb(),
+                    Math.max(appliedInputBufferConfig.firstWaterMs(), 500),
+                    Math.max(appliedInputBufferConfig.nextWaterMs(), 2_000),
+                    Math.max(appliedInputBufferConfig.lastWaterMs(), 5_000));
+            inputBuffer = IjkBufferOptionPolicy.withConfig(
+                    inputBuffer,
+                    appliedInputBufferConfig,
+                    PlayerSetting.getBufferBytes(PlayerSetting.IJK));
+        }
         boolean automaticPictureQueue = PlaybackPerformanceSetting.isAuto(
                 PlayerSetting.IJK,
                 PlaybackPerformanceCatalog.IJK_PICTURE_QUEUE);
@@ -1312,10 +1368,12 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "first-high-water-mark-ms", appliedInputBufferConfig.firstWaterMs());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "next-high-water-mark-ms", appliedInputBufferConfig.nextWaterMs());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "last-high-water-mark-ms", appliedInputBufferConfig.lastWaterMs());
-        // Leanback / 32-bit: keep mediacodec + mediacodec-hevc only. The
-        // all-videos / auto-rotate / resolution-change extras are the
-        // usual black-screen-with-audio suspects on TV SoCs; mobile
-        // 64-bit keeps the previous behaviour.
+        // Leanback / 32-bit: narrow all-videos / auto-rotate (the usual
+        // black-screen-with-audio suspects on TV SoCs), but keep
+        // handle-resolution-change on: live channels switch resolution
+        // mid-stream (ad insertion, variant change) and with it off the
+        // MediaCodec surface never reconfigures, leaving audio-only or a
+        // frozen picture until the next channel switch.
         boolean narrowMediacodec = Util.isLeanback() || !Process.is64Bit();
         int mediacodecExtra = narrowMediacodec ? 0 : decode;
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", decode);
@@ -1330,9 +1388,13 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg4", decode);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", mediacodecExtra);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", mediacodecExtra);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", mediacodecExtra);
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", decode);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0);
-        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_RV32);
+        // YV12 instead of RV32: soft decode no longer converts every frame
+        // to 32-bit RGB on the CPU (a full extra pass at 1080p on armv7
+        // TV), which was eating the headroom the demux/network threads
+        // need. Hardware decode renders to the surface either way.
+        ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_YV12);
         // "reconnect" is an FFmpeg http protocol option, not an ijkplayer
         // player option (absent from libijkplayer, present in
         // libijkffmpeg): setting it under OPT_CATEGORY_PLAYER was a
@@ -1344,7 +1406,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         if (IjkHlsRoutePolicy.isHttpLiveCandidate(url)) {
             // Bound a stalled live read (microseconds) so reconnect/error
             // handling can fire instead of hanging on a dead connection.
-            ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 15_000_000);
+            // Must stay above the HLS proxy's 30s upstream readTimeout:
+            // at 15s the native side aborted reads the proxy was still
+            // legitimately waiting on, tearing down the connection
+            // mid-segment on a slow-but-alive CDN.
+            ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "rw_timeout", 35_000_000);
         }
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "soundtouch", 1);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 1);
@@ -1360,7 +1426,7 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
                 appliedDecodeControlConfig.tuneMode().label());
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "async,cache,crypto,file,http,https,pipe,rtmp,rtp,tcp,tls,udp,data,ijkinject,ijklongurl,ijksegment,ijkhttphook,ijklivehook,ijktcphook,ijkurlhook,ijkmediadatasource");
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "infbuf", inputBuffer.infiniteBuffer() ? 1 : 0);
-        applyProbeOptions();
+        applyProbeOptions(url);
         applyRtspOptions(url);
     }
 
@@ -1386,8 +1452,17 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         };
     }
 
-    private void applyProbeOptions() {
-        if (IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_FAST) {
+    private void applyProbeOptions(String url) {
+        // Live candidates default to the classic fast probe
+        // (512K / 2s, as in the reference TVBox IJK setup) instead of
+        // FFmpeg's 5MB / 5s defaults, which delay first frame and
+        // pull extra segment data before playback starts. An
+        // explicit user probe setting still wins; progressive VOD
+        // keeps the system default under AUTO.
+        boolean fast = IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_FAST
+                || (IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_AUTO
+                && IjkHlsRoutePolicy.isLiveCandidate(url));
+        if (fast) {
             ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 512_000);
             ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 2_000_000);
         } else if (IjkPerformanceSetting.getProbeMode() == IjkPerformanceSetting.PROBE_FULL) {

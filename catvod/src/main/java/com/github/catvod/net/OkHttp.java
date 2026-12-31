@@ -12,6 +12,8 @@ import com.github.catvod.net.interceptor.RequestInterceptor;
 import com.github.catvod.net.interceptor.ResponseInterceptor;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -24,6 +26,8 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Call;
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
 import okhttp3.Connection;
 import okhttp3.EventListener;
 import okhttp3.FormBody;
@@ -105,6 +109,12 @@ public class OkHttp {
     public static synchronized OkHttpClient player() {
         if (get().player != null) return get().player;
         return get().player = getBuilder()
+                // Live CDNs commonly set a session cookie on the playlist
+                // response and require it on segment requests; without a
+                // jar every segment was a fresh anonymous request and some
+                // edges throttled/rejected them in a stall cycle. The jar
+                // is backed by the existing CookieStore (host-keyed).
+                .cookieJar(new PlayerCookieJar())
                 .addInterceptor(new KuaishouMediaFallbackInterceptor())
                 .eventListenerFactory(call -> SpiderDebug.isEnabled() ? new DebugEventListener() : EventListener.NONE)
                 .build();
@@ -348,6 +358,36 @@ public class OkHttp {
         authInterceptor().clear();
         requestInterceptor().clear();
         responseInterceptor().clear();
+    }
+
+    private static class PlayerCookieJar implements CookieJar {
+
+        @Override
+        public void saveFromResponse(@NonNull HttpUrl url, @NonNull List<Cookie> cookies) {
+            long now = System.currentTimeMillis();
+            for (Cookie cookie : cookies) {
+                if (cookie.expiresAt() <= now) {
+                    CookieStore.remove(url.host(), cookie.name());
+                } else {
+                    CookieStore.save(url, cookie.name() + "=" + cookie.value());
+                }
+            }
+        }
+
+        @NonNull
+        @Override
+        public List<Cookie> loadForRequest(@NonNull HttpUrl url) {
+            String stored = CookieStore.get(url.host());
+            if (stored.isEmpty()) return List.of();
+            List<Cookie> cookies = new ArrayList<>();
+            for (String part : stored.split(";")) {
+                String item = part.trim();
+                if (item.isEmpty() || !item.contains("=")) continue;
+                Cookie cookie = Cookie.parse(url, item);
+                if (cookie != null) cookies.add(cookie);
+            }
+            return cookies;
+        }
     }
 
     private static class Loader {

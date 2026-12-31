@@ -169,6 +169,7 @@ public class PlayerManager implements ParseCallback {
     private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener;
     private final BroadcastReceiver noisyReceiver;
     private final PlaybackBufferingTracker playbackBufferingTracker;
+    private final LivePlaybackGuard liveGuard;
     private final PlaybackTrace playbackTrace;
     private final PlaybackAutoContextStore playbackAutoContextStore;
     private final PlaybackTelemetryCoordinator playbackTelemetryCoordinator;
@@ -316,6 +317,8 @@ public class PlayerManager implements ParseCallback {
         this.networkProtectionRunnable = this::evaluateNetworkProtection;
         this.playbackTelemetryRunnable = this::publishPlaybackTelemetryTick;
         this.playbackBufferingTracker = new PlaybackBufferingTracker();
+        this.liveGuard = new LivePlaybackGuard(
+                () -> callback != null && callback.onLiveBufferingWatchdog());
         this.playbackTrace = new PlaybackTrace();
         this.playbackAutoContextStore = PlaybackAutoContextStore.process();
         this.playbackTelemetryCoordinator = PlaybackTelemetryCoordinator.process();
@@ -366,6 +369,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void release() {
+        liveGuard.release();
         prepareSeq++;
         lutApplySeq++;
         prepareTerminalRelease();
@@ -650,6 +654,36 @@ public class PlayerManager implements ParseCallback {
         return engine.isVod();
     }
 
+    private boolean isLiveSafe() {
+        try {
+            return engine != null && engine.isLive()
+                    && spec != null && !spec.isOffline();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean liveSpeedPinApplies() {
+        try {
+            return !Util.isLeanback() && isLiveSafe() && !engine.isVod();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void updateLiveGuard(int state) {
+        if (player == null) return;
+        long bufferedMs;
+        try {
+            bufferedMs = getBufferedDuration();
+        } catch (Throwable ignored) {
+            bufferedMs = 0;
+        }
+        liveGuard.update(state, isLiveSafe(), player.getPlayWhenReady(),
+                isExo() ? "exo" : isIjk() ? "ijk" : "mpv",
+                getUrl(), bufferedMs);
+    }
+
     public boolean haveTrack(int type) {
         return engine.haveTrack(type);
     }
@@ -802,7 +836,9 @@ public class PlayerManager implements ParseCallback {
     }
 
     public String getSpeedText() {
-        return SPEED_FORMAT.format(getSpeed());
+        // Display the effective speed: under the mobile live pin that
+        // is 1.0 even though the saved user speed is preserved.
+        return SPEED_FORMAT.format(liveSpeedPinApplies() ? 1f : getSpeed());
     }
 
     public String getDecodeText() {
@@ -1033,24 +1069,44 @@ public class PlayerManager implements ParseCallback {
 
     public String setSpeed(float speed) {
         if (!player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) return getSpeedText();
-        if (Math.abs(speed - userPlaybackSpeed) >= 0.001f) {
-            invalidatePlaybackProfileAssessments(
-                    PlaybackProfileAbCoordinator.InvalidationReason.USER_SPEED);
+        // Mobile live effective speed is pinned to 1.0: playing live
+        // faster than realtime drains the shallow forward buffer to the
+        // edge, stalls, recovers and repeats. Catchup/VOD (isVod) keeps
+        // user speed. The pin only caps the effective speed: it must
+        // not overwrite userPlaybackSpeed, or a speed restore / live
+        // entry under the pin would eat the saved VOD default speed
+        // down to 1.0. The requested speed is ignored while pinned
+        // (live entry passes 1.0, restores pass the saved speed; both
+        // leave the saved speed intact) and applies again once
+        // playback is no longer pinned live.
+        boolean pinned = liveSpeedPinApplies();
+        if (!pinned) {
+            if (Math.abs(speed - userPlaybackSpeed) >= 0.001f) {
+                invalidatePlaybackProfileAssessments(
+                        PlaybackProfileAbCoordinator.InvalidationReason.USER_SPEED);
+            }
+            userPlaybackSpeed = speed;
         }
-        userPlaybackSpeed = speed;
         resetNetworkProtectionSession("user-speed");
-        if (Math.abs(speed - 1f) < 0.001f) scheduleNetworkProtection(0);
+        if (pinned || Math.abs(speed - 1f) < 0.001f) scheduleNetworkProtection(0);
         return getSpeedText();
     }
 
     private void applyEffectiveSpeed(float speed, String reason) {
+        // Mobile live pin caps only the effective speed; the saved
+        // user speed stays untouched (see setSpeed). The rescue-confound
+        // invalidation below therefore compares the requested speed
+        // against the user speed, not the pinned 1.0, or every apply
+        // under the pin would invalidate profile assessments.
+        float requested = speed;
+        if (liveSpeedPinApplies()) speed = 1f;
         if (player == null || !player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
             logNetworkGuard("apply skipped reason=" + reason + " player=" + (player != null)
                     + " command=" + (player != null && player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)));
             return;
         }
         float current = player.getPlaybackParameters().speed;
-        if (Math.abs(speed - userPlaybackSpeed) >= 0.001f) {
+        if (Math.abs(requested - userPlaybackSpeed) >= 0.001f) {
             invalidatePlaybackProfileAssessments(
                     PlaybackProfileAbCoordinator.InvalidationReason
                             .SPEED_RESCUE_CONFOUND);
@@ -1281,16 +1337,19 @@ public class PlayerManager implements ParseCallback {
     public void play() {
         startNativeAudioSession(true);
         player.play();
+        updateLiveGuard(player.getPlaybackState());
     }
 
     public void pause() {
         invalidatePlaybackProfileAssessments(
                 PlaybackProfileAbCoordinator.InvalidationReason.PAUSED);
         player.pause();
+        liveGuard.deactivate("pause");
         stopNativeAudioSession();
     }
 
     public void stop() {
+        liveGuard.deactivate("stop");
         stopNativeAudioSession();
         clearDanmaku("stop");
         engine.stop();
@@ -1298,6 +1357,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void clearMediaItems() {
+        liveGuard.deactivate("clear");
         stopNativeAudioSession();
         clearDanmaku("clear_media_items");
         mpvAutoGpuPinnedForSession = false;
@@ -5462,6 +5522,8 @@ public class PlayerManager implements ParseCallback {
             parse(spec.getKey(), spec.getParseResult(), true, spec.getMetadata(), playWhenReady, positionMs);
             return;
         }
+        liveGuard.deactivate("start");
+        liveGuard.onNewItem();
         endPlaybackTelemetrySession("replace-start");
         prepareIjkRuntimeForUserPlayback();
         clearPendingSwitchRestore();
@@ -5493,6 +5555,8 @@ public class PlayerManager implements ParseCallback {
             start(PlaySpec.from(result, key, metadata), Constant.TIMEOUT_PLAY, playWhenReady, positionMs);
             return;
         }
+        liveGuard.deactivate("parse");
+        liveGuard.onNewItem();
         endPlaybackTelemetrySession("replace-parse");
         prepareIjkRuntimeForUserPlayback();
         stopParse();
@@ -7953,6 +8017,14 @@ public class PlayerManager implements ParseCallback {
 
         void onReload(String msg);
 
+        /**
+         * Live rebuffer lasted ~20s: re-fetch the channel URL.
+         * Only the live screens implement this; default is unhandled.
+         */
+        default boolean onLiveBufferingWatchdog() {
+            return false;
+        }
+
         default void onPlayerRenderRequired() {
         }
 
@@ -7969,6 +8041,11 @@ public class PlayerManager implements ParseCallback {
     }
 
     private final Player.Listener listener = new Player.Listener() {
+
+        @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            if (player != null) updateLiveGuard(player.getPlaybackState());
+        }
 
         @Override
         public void onIsPlayingChanged(boolean isPlaying) {
@@ -8025,6 +8102,14 @@ public class PlayerManager implements ParseCallback {
                 resetNetworkProtectionSession(state == Player.STATE_ENDED ? "ended" : "inactive");
             }
             recordBufferingState(state);
+            updateLiveGuard(state);
+            if (state == Player.STATE_READY && liveSpeedPinApplies()
+                    && Math.abs(getEffectiveSpeed() - 1f) >= 0.001f) {
+                // Pull the effective speed back to the pinned 1.0;
+                // applyEffectiveSpeed applies the pin itself and the
+                // saved user speed is left intact for VOD/catchup.
+                applyEffectiveSpeed(userPlaybackSpeed, "live-speed-pin");
+            }
             publishPlaybackTelemetry();
             if (state == Player.STATE_ENDED) {
                 App.removeCallbacks(playbackTelemetryRunnable);

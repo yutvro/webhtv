@@ -542,6 +542,14 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
     }
 
     @Override
+    public boolean onLiveBufferingWatchdog() {
+        for (PlayerCallback callback : playerCallbacks) {
+            if (callback.onLiveBufferingWatchdog()) return true;
+        }
+        return false;
+    }
+
+    @Override
     public void onPlayerRenderRequired() {
         playerCallbacks.forEach(PlayerCallback::onPlayerRenderRequired);
     }
@@ -657,6 +665,10 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
         }
 
         default void onReload(String msg) {
+        }
+
+        default boolean onLiveBufferingWatchdog() {
+            return false;
         }
 
         default void onPlayerRenderRequired() {
