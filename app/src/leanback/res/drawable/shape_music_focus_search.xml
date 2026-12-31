@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 蓝圈焦点（搜索药丸/搜索按钮/全部源）：半径 21dp 与药丸底 shape_music_v6_search 及按钮 cornerRadius 一致，高 42dp -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="21dp" />
+    <stroke android:width="3dp" android:color="#0A84FF" />
+</shape>

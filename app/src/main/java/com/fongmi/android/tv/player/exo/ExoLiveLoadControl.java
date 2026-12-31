@@ -125,8 +125,7 @@ final class ExoLiveLoadControl implements LoadControl {
      */
     private void classifyWindow(Parameters parameters) {
         Timeline timeline = parameters.timeline;
-        int windowIndex = parameters.mediaPeriodId == null
-                ? C.INDEX_UNSET : parameters.mediaPeriodId.windowIndex;
+        int windowIndex = windowIndexOf(timeline, parameters);
         if (timeline == lastTimeline && windowIndex == lastWindowIndex) {
             return;
         }
@@ -150,6 +149,25 @@ final class ExoLiveLoadControl implements LoadControl {
             lastWindowTargetOffsetUs =
                     window.liveConfiguration.targetOffsetMs * 1_000L;
         }
+    }
+
+    /**
+     * Window index for the parameters' media period. MediaPeriodId has no
+     * windowIndex field in Media3; resolve it through the timeline by
+     * period uid. Returns {@link C#INDEX_UNSET} when unresolvable.
+     */
+    private static int windowIndexOf(Timeline timeline, Parameters parameters) {
+        if (timeline == null || timeline.isEmpty()
+                || parameters.mediaPeriodId == null
+                || parameters.mediaPeriodId.periodUid == null) {
+            return C.INDEX_UNSET;
+        }
+        int periodIndex = timeline.getIndexOfPeriod(
+                parameters.mediaPeriodId.periodUid);
+        if (periodIndex < 0 || periodIndex >= timeline.getPeriodCount()) {
+            return C.INDEX_UNSET;
+        }
+        return timeline.getPeriod(periodIndex, new Timeline.Period()).windowIndex;
     }
 
     /** Target offset for the threshold cap: explicit, else playlist-derived. */

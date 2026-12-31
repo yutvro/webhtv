@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 蓝圈焦点（分类药丸）：半径 17dp 与 chip cornerRadius 一致，高 34dp -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="17dp" />
+    <stroke android:width="3dp" android:color="#0A84FF" />
+</shape>

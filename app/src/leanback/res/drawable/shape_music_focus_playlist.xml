@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 蓝圈焦点（歌单卡）：半径 20dp，包住内边距内的封面（16dp，同心）+ 标题 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="20dp" />
+    <stroke android:width="3dp" android:color="#0A84FF" />
+</shape>
