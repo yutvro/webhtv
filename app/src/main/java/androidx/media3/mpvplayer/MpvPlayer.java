@@ -163,6 +163,20 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             + ",demuxer-readahead-secs=" + MpvStartupBufferPolicy.LIVE_READAHEAD_SECONDS_MAX
             + ",cache-pause=no,cache-pause-initial=no,cache-pause-wait=1";
     private static final String DASH_LOAD_OPTIONS = "demuxer=lavf,demuxer-lavf-format=dash,demuxer-lavf-probesize=10485760,demuxer-lavf-analyzeduration=5";
+    // Short live window tail/freeze recovery, mirroring the IJK stall
+    // policy values: a 44-52s sliding window that plays to its tail
+    // EOFs or freezes in READY/BUFFERING with no state change the
+    // shared live guard can arm on, and ENDED would switch line or
+    // channel. Reload the same item silently, starting back from the
+    // live edge so the tail is not reached again within seconds.
+    private static final long LIVE_SHORT_WINDOW_MAX_MS = 120_000L;
+    private static final long LIVE_TAIL_REMAINING_MS = 15_000L;
+    private static final long LIVE_TAIL_BUFFERING_MS = 12_000L;
+    private static final long LIVE_FROZEN_READY_MS = 8_000L;
+    private static final long LIVE_RELOAD_MIN_INTERVAL_MS = 15_000L;
+    private static final long LIVE_RELOAD_BACKOFF_MS = 30_000L;
+    private static final long LIVE_HEALTHY_RESET_MS = 45_000L;
+    private static final int LIVE_MAX_CONSECUTIVE_RELOADS = 4;
     private static final int RECENT_LOG_LIMIT = 32;
     private static final Object NATIVE_CONTEXT_LOCK = new Object();
     private static final AtomicLong NATIVE_REQUEST_IDS = new AtomicLong(1);
@@ -358,6 +372,16 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     // load options. Must be captured before the proxy rewrites the URI to
     // 127.0.0.1, which erases the auth query the check depends on.
     private boolean currentAuthQueryEndpoint;
+    private long lastLiveReloadAtMs;
+    private int consecutiveLiveReloads;
+    private long liveFreezePositionMs = -1;
+    private long liveFreezeSinceMs;
+    private long liveTailBufferingSinceMs;
+    private long liveHealthySinceMs;
+    // Next loadfile is a live recovery reload: start back from the
+    // edge via the HLS demuxer's live_start_index (relative to the
+    // fresh playlist, unlike a start position in the old window).
+    private boolean pendingLiveStartIndex;
     private boolean preloadCacheOverlayApplied;
     private boolean sawNoAvData;
     private boolean sawInvalidData;
@@ -643,6 +667,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         currentOpaqueEndpoint = false;
         currentKnownLive = false;
         currentAuthQueryEndpoint = false;
+        lastLiveReloadAtMs = 0;
+        consecutiveLiveReloads = 0;
+        liveFreezePositionMs = -1;
+        liveFreezeSinceMs = 0;
+        liveTailBufferingSinceMs = 0;
+        liveHealthySinceMs = 0;
+        pendingLiveStartIndex = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
         recentLogs.clear();
@@ -2977,6 +3008,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     return;
                 }
                 fileLoaded = true;
+                pendingLiveStartIndex = false;
                 // Resolve the actual native chain once at this lifecycle
                 // boundary. Property-change delivery may follow FILE_LOADED;
                 // an earlier cached false must not trigger an App rebuild.
@@ -3177,7 +3209,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             fail(nativeEndFileError(reason, error, errorText), nativeEndFilePlaybackExceptionCode(error));
             return;
         } else if (isSuccessfulNaturalEof(reason, error)) {
-            playbackState = Player.STATE_ENDED;
+            if (!tryLiveTailReload("end-file-eof")) {
+                playbackState = Player.STATE_ENDED;
+            }
         } else if (isFailedLoadedMedia()) {
             fail(new IOException(failedLoadedMediaMessage()), PlaybackException.ERROR_CODE_DECODING_FAILED);
             return;
@@ -3194,7 +3228,158 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (resumeReplacement) resumeMediaReplacement("stop-ack");
     }
 
+
+    /**
+     * Whether EOF/freeze at the tail should silently reload instead of
+     * ending. Classified VOD (ENDLIST observed) never reloads; known
+     * live always does; an unclassified HLS/DASH/opaque candidate only
+     * does so inside a short window, the shape that plays to the tail
+     * and stops.
+     */
+    private boolean isShortLiveWindow() {
+        PlaybackResourceClassifier.Classification classification =
+                getResourceClassification();
+        PlaybackAutoContext.StreamKind streamKind = classification == null
+                ? PlaybackAutoContext.StreamKind.UNKNOWN
+                : classification.streamKind();
+        if (streamKind == PlaybackAutoContext.StreamKind.VOD) return false;
+        if (currentKnownLive || currentOpaqueEndpoint
+                || currentAuthQueryEndpoint) return true;
+        return (currentLikelyHls || currentLikelyDash)
+                && cachedDurationMs > 0
+                && cachedDurationMs <= LIVE_SHORT_WINDOW_MAX_MS;
+    }
+
+    /**
+     * Silent reload of the same item back from the live edge,
+     * throttled and capped so a stream that ends immediately every
+     * time still surfaces ENDED instead of looping forever. Reuses the
+     * initial-seek load path, so the reload starts at
+     * duration - backoff inside the window rather than sticking to the
+     * edge and reaching the tail again within seconds.
+     */
+    private boolean tryLiveTailReload(String reason) {
+        if (released || stopping || !playWhenReady || repeatOne
+                || playerError != null || mediaItem == null
+                || !fileLoaded || !playbackRestarted
+                || discNavigationActive || hlsAdFreezeActive
+                || seekPositionState.hasTarget()
+                || playbackState == Player.STATE_ENDED
+                || cachedPositionMs < 3_000
+                || !isShortLiveWindow()) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (lastLiveReloadAtMs != 0
+                && now - lastLiveReloadAtMs < LIVE_RELOAD_MIN_INTERVAL_MS) {
+            SpiderDebug.log("mpv-stall",
+                    "action=tail-reload-skipped reason=%s cause=throttled positionMs=%d durationMs=%d",
+                    reason, cachedPositionMs, cachedDurationMs);
+            return false;
+        }
+        if (consecutiveLiveReloads >= LIVE_MAX_CONSECUTIVE_RELOADS) {
+            SpiderDebug.log("mpv-stall",
+                    "action=tail-reload-skipped reason=%s cause=exhausted consecutive=%d positionMs=%d durationMs=%d",
+                    reason, consecutiveLiveReloads, cachedPositionMs,
+                    cachedDurationMs);
+            return false;
+        }
+        long durationMs = cachedDurationMs;
+        long startMs = durationMs > LIVE_RELOAD_BACKOFF_MS + 5_000
+                ? durationMs - LIVE_RELOAD_BACKOFF_MS : 0;
+        lastLiveReloadAtMs = now;
+        consecutiveLiveReloads++;
+        liveFreezePositionMs = -1;
+        liveFreezeSinceMs = 0;
+        liveTailBufferingSinceMs = 0;
+        liveHealthySinceMs = 0;
+        // HLS/opaque reloads back off via live_start_index on the
+        // fresh playlist; other live shapes seek inside the window.
+        pendingLiveStartIndex = currentLikelyHls || currentOpaqueEndpoint;
+        initialSeekPositionMs = !pendingLiveStartIndex && startMs > 0
+                ? startMs : C.TIME_UNSET;
+        cachedPositionMs = startMs;
+        SpiderDebug.log("mpv-stall",
+                "action=tail-reload reason=%s consecutive=%d startMs=%d durationMs=%d knownLive=%s",
+                reason, consecutiveLiveReloads, startMs, durationMs,
+                currentKnownLive);
+        openCurrent(mediaReplacementCoordinator.generation());
+        invalidateState();
+        return true;
+    }
+
+    /**
+     * One freeze sample per state-refresh tick. READY with a position
+     * that does not advance, or BUFFERING pinned at the tail of a
+     * short live window, produces no state change for the shared live
+     * guard to arm on. Sustained healthy advance resets the
+     * consecutive-reload budget. Returns true only when a reload
+     * happened.
+     */
+    private boolean checkLiveFreeze() {
+        boolean eligible = playWhenReady && !repeatOne
+                && fileLoaded && playbackRestarted
+                && !discNavigationActive && !hlsAdFreezeActive
+                && !initialTrackSelectionGateActive
+                && !seekPositionState.hasTarget()
+                && cachedPositionMs >= 3_000
+                && isShortLiveWindow();
+        if (!eligible) {
+            liveFreezePositionMs = -1;
+            liveFreezeSinceMs = 0;
+            liveTailBufferingSinceMs = 0;
+            liveHealthySinceMs = 0;
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (playbackState == Player.STATE_READY && !loading) {
+            liveTailBufferingSinceMs = 0;
+            if (liveFreezePositionMs < 0
+                    || Math.abs(cachedPositionMs - liveFreezePositionMs)
+                            > 2_000) {
+                liveFreezePositionMs = cachedPositionMs;
+                liveFreezeSinceMs = now;
+                if (liveHealthySinceMs == 0) liveHealthySinceMs = now;
+                if (now - liveHealthySinceMs >= LIVE_HEALTHY_RESET_MS
+                        && consecutiveLiveReloads > 0) {
+                    SpiderDebug.log("mpv-stall",
+                            "action=budget-reset consecutive=%d",
+                            consecutiveLiveReloads);
+                    consecutiveLiveReloads = 0;
+                    liveHealthySinceMs = now;
+                }
+                return false;
+            }
+            liveHealthySinceMs = 0;
+            if (now - liveFreezeSinceMs < LIVE_FROZEN_READY_MS) {
+                return false;
+            }
+            return tryLiveTailReload("frozen-ready");
+        }
+        liveFreezePositionMs = -1;
+        liveFreezeSinceMs = 0;
+        liveHealthySinceMs = 0;
+        boolean tailBuffering = playbackState == Player.STATE_BUFFERING
+                && cachedDurationMs > 0
+                && cachedDurationMs - cachedPositionMs
+                        <= LIVE_TAIL_REMAINING_MS;
+        if (!tailBuffering) {
+            liveTailBufferingSinceMs = 0;
+            return false;
+        }
+        if (liveTailBufferingSinceMs == 0) {
+            liveTailBufferingSinceMs = now;
+            return false;
+        }
+        if (now - liveTailBufferingSinceMs < LIVE_TAIL_BUFFERING_MS) {
+            return false;
+        }
+        return tryLiveTailReload("tail-buffering");
+    }
+
     private void markPlaybackEnded(String reason) {
+        // Live tail EOF (eof-reached / idle-active / end-file) reloads
+        // silently instead of ending; VOD and exhausted budgets fall
+        // through to the normal ENDED path below.
+        if (tryLiveTailReload(reason)) return;
         releaseHlsAdFreeze("ended", false);
         cancelHlsAdFreezeSchedule();
         if (playbackState == Player.STATE_ENDED) return;
@@ -4042,6 +4227,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     };
 
     private void stopInternal(boolean resetState) {
+        pendingLiveStartIndex = false;
         releaseHlsAdFreeze("stop", false);
         cancelHlsAdFreezeSchedule();
         hlsAdFreezeFailedRange = null;
@@ -4199,12 +4385,14 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             startOption = "start=" + String.format(Locale.US, "%.3f",
                     initialSeekPositionMs / SECONDS_TO_MS);
         }
+        String liveStartOption = pendingLiveStartIndex
+                ? "demuxer-lavf-o=live_start_index=-8" : "";
         if (currentLikelyHls) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
-                    appendLoadOption(currentKnownLive || currentAuthQueryEndpoint ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption)});
+                    appendLoadOption(appendLoadOption(currentKnownLive || currentAuthQueryEndpoint ? LIVE_HLS_LOAD_OPTIONS : HLS_LOAD_OPTIONS, startOption), liveStartOption)});
         } else if (currentOpaqueEndpoint) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
-                    appendLoadOption(LIVE_OPAQUE_LOAD_OPTIONS, startOption)});
+                    appendLoadOption(appendLoadOption(LIVE_OPAQUE_LOAD_OPTIONS, startOption), liveStartOption)});
         } else if (currentLikelyDash) {
             mpvCommand(new String[]{"loadfile", currentPlayableUri, "replace", "-1",
                     appendLoadOption(DASH_LOAD_OPTIONS, startOption)});
@@ -4501,6 +4689,9 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
 
     private void refreshPlaybackState() {
         if (released || mediaItem == null || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || playerError != null) return;
+        // A silent live reload reopens the item and owns the refresh
+        // loop from there (startPreparedMedia posts it again).
+        if (checkLiveFreeze()) return;
         updateHlsAdBoundary(cachedPositionMs);
         maybeSkipHlsAd();
         updatePreloadCacheOverlay();

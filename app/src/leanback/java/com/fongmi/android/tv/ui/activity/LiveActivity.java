@@ -93,6 +93,9 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private String mPendingReloadUrl;
     private String mPendingReloadMsg;
     private boolean mPendingReloadSilent;
+    private boolean mPendingReloadKeepLine;
+    private long mEndedRefetchAt;
+    private final Runnable mEndedRefetch = this::refetchEndedLive;
     private Channel mChannel;
     private View mOldView;
     private Group mGroup;
@@ -545,6 +548,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mPendingReloadUrl = mPlaybackKey != null ? mPlaybackKey : player().getUrl();
         mPendingReloadMsg = msg;
         mPendingReloadSilent = false;
+        mPendingReloadKeepLine = false;
         player().resetTrack();
         player().reset();
         player().stop();
@@ -561,6 +565,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mPendingReloadUrl = mPlaybackKey != null ? mPlaybackKey : player().getUrl();
         mPendingReloadMsg = null;
         mPendingReloadSilent = true;
+        mPendingReloadKeepLine = false;
         player().resetTrack();
         player().reset();
         player().stop();
@@ -843,6 +848,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void fetch() {
+        App.removeCallbacks(mEndedRefetch);
         if (mChannel == null) return;
         playbackCatchup = false;
         LiveConfig.get().setKeep(mChannel);
@@ -857,8 +863,9 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         if (isSameReloadUrl(realUrl)) {
             String msg = mPendingReloadMsg;
             boolean silent = mPendingReloadSilent;
+            boolean keepLine = mPendingReloadKeepLine;
             clearPendingReload();
-            if (handleSameReloadUrl(msg, silent)) return;
+            if (handleSameReloadUrl(msg, silent, keepLine)) return;
             // Silent watchdog reload, single line, same URL: fall
             // through and retry the same URL below instead of showing
             // an (empty) error box for a stall that may recover.
@@ -877,15 +884,18 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mPendingReloadUrl = null;
         mPendingReloadMsg = null;
         mPendingReloadSilent = false;
+        mPendingReloadKeepLine = false;
     }
 
     /**
      * @return true when handled here (next line, or the error box for a
-     * real error reload); false only for a silent watchdog reload on a
-     * single-line channel, where the caller retries the same URL
-     * without surfacing an error.
+     * real error reload); false for a silent reload that must retry the
+     * same URL without surfacing an error: a watchdog reload on a
+     * single-line channel, or an ended-live re-fetch, which keeps the
+     * current line instead of walking to the next one.
      */
-    private boolean handleSameReloadUrl(String msg, boolean silent) {
+    private boolean handleSameReloadUrl(String msg, boolean silent, boolean keepLine) {
+        if (silent && keepLine) return false;
         if (mChannel != null && !mChannel.isOnly()) {
             nextLine(true);
             return true;
@@ -985,10 +995,33 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void checkEnded() {
         if (player().isLive()) {
-            checkNext();
+            // A live item that reaches ENDED is a finite playlist behind
+            // a live channel (e.g. a 10s window with ENDLIST): silently
+            // re-fetch the same channel/line for a fresh window instead
+            // of walking to the next line, which only replays the same
+            // finite content behind a longer gap. Throttled so a
+            // near-instant ENDED loop cannot hammer the source.
+            long now = System.currentTimeMillis();
+            long delay = Math.max(0, 4_000 - (now - mEndedRefetchAt));
+            App.removeCallbacks(mEndedRefetch);
+            if (delay == 0) refetchEndedLive();
+            else App.post(mEndedRefetch, delay);
         } else {
             nextChannel();
         }
+    }
+
+    private void refetchEndedLive() {
+        if (mChannel == null) return;
+        mEndedRefetchAt = System.currentTimeMillis();
+        mPendingReloadUrl = mPlaybackKey != null ? mPlaybackKey : player().getUrl();
+        mPendingReloadMsg = null;
+        mPendingReloadSilent = true;
+        mPendingReloadKeepLine = true;
+        player().resetTrack();
+        player().reset();
+        player().stop();
+        fetch();
     }
 
     private void setTrackVisible() {
@@ -1054,13 +1087,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         return true;
     }
 
-    private void checkNext() {
-        int current = mChannel.getData(mViewModel.getZoneId()).getInRange();
-        int position = mChannel.getData(mViewModel.getZoneId()).getSelected() + 1;
-        boolean hasNext = position <= current && position > 0;
-        if (hasNext) onItemClick(mChannel.getData(mViewModel.getZoneId()).getList().get(position));
-        else fetch();
-    }
 
     private void prevLine() {
         if (mChannel == null || mChannel.isOnly()) return;
@@ -1217,7 +1243,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     protected void onDestroy() {
         mClock.release();
         Source.get().exit();
-        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4);
+        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4, mEndedRefetch);
         if (mOsd != null) mOsd.release();
         mViewModel.url().removeObserver(mObserveUrl);
         mViewModel.epg().removeObserver(mObserveEpg);

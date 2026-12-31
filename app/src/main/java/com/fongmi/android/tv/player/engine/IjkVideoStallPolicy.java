@@ -34,6 +34,43 @@ final class IjkVideoStallPolicy {
     static final long SIZE_CHANGE_GRACE_MS = 6_000L;
     /** Quiet period once every recovery stage is spent. */
     static final long EXHAUSTED_GRACE_MS = 60_000L;
+    /**
+     * Short live window ceiling: the channels that play to the tail and
+     * stop report a 44-52s sliding window as their duration. A window
+     * this short that reaches its end while classified live (or not yet
+     * classified, but never classified VOD) is a live tail, not a
+     * programme end.
+     */
+    static final long SHORT_LIVE_WINDOW_MAX_MS = 120_000L;
+    /** Remaining window that counts as "at the tail". */
+    static final long TAIL_REMAINING_MS = 15_000L;
+    /** Sustained tail buffering before a silent reopen. */
+    static final long TAIL_BUFFERING_MS = 12_000L;
+    /**
+     * Consecutive 1s network-suspect samples with a frozen position
+     * before reopening anyway: output stopped, queues empty and the
+     * position not advancing in READY means the demuxer is wedged, not
+     * merely starved, and the shared live guard never arms because the
+     * state never leaves READY.
+     */
+    static final int NETWORK_FROZEN_CONFIRM_SAMPLES = 10;
+    /** Healthy 1s samples that reset the spent recovery ladder. */
+    static final int HEALTHY_RESET_SAMPLES = 45;
+    /** Minimum interval between silent live reopens. */
+    static final long REOPEN_MIN_INTERVAL_MS = 15_000L;
+    /** Consecutive tail/completion reopens without healthy playback. */
+    static final int MAX_CONSECUTIVE_REOPENS = 4;
+    /**
+     * FFmpeg HLS live_start_index for a recovery reopen (negative =
+     * segments from the end; the demuxer default is -3). Rejoining at
+     * the default sticks to the live edge, so a short window plays to
+     * its tail again within seconds and the stall cycle repeats.
+     * Eight segments back is roughly 16-48s of lag depending on segment
+     * duration, clamped by the demuxer to the window start.
+     */
+    static final int RECOVERY_LIVE_START_INDEX = -8;
+    /** Demuxer default, restored on every non-recovery open. */
+    static final int DEFAULT_LIVE_START_INDEX = -3;
 
     private IjkVideoStallPolicy() {
     }
@@ -50,6 +87,32 @@ final class IjkVideoStallPolicy {
         REOPEN_SAME_DECODE,
         REOPEN_SOFT_DECODE,
         EXHAUSTED
+    }
+
+    /**
+     * Whether reaching the end / freezing at the tail should silently
+     * reopen instead of ending. Authoritative VOD (an ENDLIST manifest
+     * was observed) never reopens; authoritative live always does; an
+     * unclassified live candidate only does so inside a short window,
+     * which is the shape that plays to the tail and stops.
+     */
+    static boolean isShortLiveWindow(
+            boolean sceneLive,
+            boolean sceneVod,
+            boolean liveCandidate,
+            long durationMs) {
+        if (sceneVod) return false;
+        if (sceneLive) return true;
+        return liveCandidate
+                && durationMs > 0
+                && durationMs <= SHORT_LIVE_WINDOW_MAX_MS;
+    }
+
+    /** Position inside the last {@link #TAIL_REMAINING_MS} of the window. */
+    static boolean isNearTail(long positionMs, long durationMs) {
+        return durationMs > 0
+                && positionMs >= 0
+                && durationMs - positionMs <= TAIL_REMAINING_MS;
     }
 
     static Verdict classify(

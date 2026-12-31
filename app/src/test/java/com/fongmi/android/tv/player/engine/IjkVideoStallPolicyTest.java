@@ -3,6 +3,8 @@ package com.fongmi.android.tv.player.engine;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class IjkVideoStallPolicyTest {
 
@@ -53,5 +55,37 @@ public class IjkVideoStallPolicyTest {
         // Already soft: no soft-rebuild stage to spend.
         assertEquals(IjkVideoStallPolicy.Action.EXHAUSTED,
                 IjkVideoStallPolicy.nextAction(true, true, false, false));
+    }
+
+    @Test
+    public void shortLiveWindowReopensButVodNeverDoes() {
+        // Authoritative live always reopens, whatever the duration.
+        assertTrue(IjkVideoStallPolicy.isShortLiveWindow(
+                true, false, true, 50_000));
+        assertTrue(IjkVideoStallPolicy.isShortLiveWindow(
+                true, false, false, -1));
+        // Unclassified candidate inside a short window reopens.
+        assertTrue(IjkVideoStallPolicy.isShortLiveWindow(
+                false, false, true, 50_000));
+        // Authoritative VOD (ENDLIST) never reopens.
+        assertFalse(IjkVideoStallPolicy.isShortLiveWindow(
+                false, true, true, 50_000));
+        assertFalse(IjkVideoStallPolicy.isShortLiveWindow(
+                true, true, true, 50_000));
+        // Long or unknown unclassified durations do not reopen.
+        assertFalse(IjkVideoStallPolicy.isShortLiveWindow(
+                false, false, true, 3_600_000));
+        assertFalse(IjkVideoStallPolicy.isShortLiveWindow(
+                false, false, true, -1));
+        assertFalse(IjkVideoStallPolicy.isShortLiveWindow(
+                false, false, false, 50_000));
+    }
+
+    @Test
+    public void nearTailOnlyInsideLastWindowSlice() {
+        assertTrue(IjkVideoStallPolicy.isNearTail(49_000, 50_000));
+        assertTrue(IjkVideoStallPolicy.isNearTail(35_000, 50_000));
+        assertFalse(IjkVideoStallPolicy.isNearTail(34_999, 50_000));
+        assertFalse(IjkVideoStallPolicy.isNearTail(0, -1));
     }
 }

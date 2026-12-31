@@ -111,6 +111,19 @@ public class MediaSourceFactory implements MediaSource.Factory {
                                 if (!bypassCache(Uri.parse(request.url().toString()))) {
                                     return chain.proceed(request);
                                 }
+                                // A live playlist refresh must not be
+                                // answered from a CDN edge cache: a stale
+                                // copy freezes the live window for tens
+                                // of seconds, playback walks to its tail
+                                // and stalls, then the window slides in
+                                // one batch jump. Ask for revalidation
+                                // unless the source set its own
+                                // Cache-Control. Segments are untouched.
+                                if (request.header("Cache-Control") == null) {
+                                    request = request.newBuilder()
+                                            .header("Cache-Control", "no-cache")
+                                            .build();
+                                }
                                 return chain
                                         .withConnectTimeout((int) MANIFEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                                         .withReadTimeout((int) MANIFEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)

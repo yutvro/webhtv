@@ -28,8 +28,9 @@ import java.util.function.Supplier;
  * vendored detector plus {@link HlsAdHeuristicFilter}, and served filtered;
  * the splice points are published for the boundary seek-over.
  *
- * <p>Live and master playlists are never filtered, so they must not pay the
- * whole-body buffering on every refresh either: only the head is spooled
+ * <p>Master playlists are never filtered and live playlists are never
+ * ad-filtered, so neither must pay the VOD whole-body buffering on every
+ * refresh: only the head is spooled
  * (header tags live before the first segment) and classified there —
  * {@code PLAYLIST-TYPE:EVENT}, low-latency tags ({@code SERVER-CONTROL} /
  * {@code PART} / {@code PRELOAD-HINT}), a sliding {@code MEDIA-SEQUENCE > 0},
@@ -46,10 +47,24 @@ import java.util.function.Supplier;
  * oversized or unparseable bodies, ranged reads — is passed through byte
  * for byte. Sits above the cache, so cached playlists stay original and
  * filtering reapplies on every read.
+ *
+ * <p>One live exception: a short-window live media playlist is buffered
+ * whole (bounded by {@link #MAX_LIVE_PLAYLIST_BYTES}) and run through
+ * {@link ExoLivePlaylistPolicy}, which lowers an inflated
+ * {@code TARGETDURATION} to the real segment ceiling and pins an
+ * {@code EXT-X-START} lag away from both window edges. Without that, a
+ * 14s target duration over a 50s window makes Media3 reload in batches
+ * and start at the oldest edge, so playback stalls at the window tail
+ * and the next refresh slides the window in one jump. This normalization
+ * is independent of the ad-block switch: it is a live-window fix, not
+ * filtering, and must also apply when ad blocking is off.
  */
 final class ExoAdPlaylistDataSource implements DataSource {
 
     private static final int MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
+    /** Live normalization cap: real live playlists are a few KB; anything
+     * larger is passed through untouched rather than spooled per refresh. */
+    private static final int MAX_LIVE_PLAYLIST_BYTES = 256 * 1024;
     /** Head spool cap: header tags deciding live/VOD/master sit far below this. */
     private static final int HEAD_BYTES = 64 * 1024;
     private static final byte[] HEADER = "#EXTM3U".getBytes(StandardCharsets.US_ASCII);
@@ -89,8 +104,7 @@ final class ExoAdPlaylistDataSource implements DataSource {
         bufferedOffset = 0;
         streaming = false;
         long length = upstream.open(dataSpec);
-        if (!adblockEnabled.getAsBoolean()
-                || (dataSpec != null && dataSpec.position > 0)) {
+        if (dataSpec != null && dataSpec.position > 0) {
             streaming = true;
             return length;
         }
@@ -105,24 +119,44 @@ final class ExoAdPlaylistDataSource implements DataSource {
         body.write(prefix, 0, prefix.length);
         byte[] chunk = new byte[16 * 1024];
         boolean bufferWhole = false;
+        boolean bufferLive = false;
         while (body.size() <= MAX_PLAYLIST_BYTES) {
             int read = upstream.read(chunk, 0, chunk.length);
             if (read == C.RESULT_END_OF_INPUT) {
                 byte[] original = body.toByteArray();
                 rememberPlaylistKind(original, uri);
-                buffered = filterPlaylist(original, uri);
+                buffered = finishPlaylist(original, uri);
                 return buffered.length;
             }
             if (read <= 0) break;
             body.write(chunk, 0, read);
-            if (bufferWhole) continue;
+            if (bufferLive) {
+                if (body.size() > MAX_LIVE_PLAYLIST_BYTES) {
+                    return passThrough(body, length);
+                }
+                continue;
+            }
+            if (bufferWhole) {
+                if (!adblockEnabled.getAsBoolean()
+                        && body.size() > MAX_LIVE_PLAYLIST_BYTES) {
+                    return passThrough(body, length);
+                }
+                continue;
+            }
             String head = new String(body.toByteArray(), StandardCharsets.UTF_8);
             Head kind = classifyHead(head);
-            if (kind == Head.LIVE || kind == Head.MASTER) {
-                if (kind == Head.LIVE) markKnownLive(uri);
+            if (kind == Head.MASTER) {
                 return passThrough(body, length);
             }
+            if (kind == Head.LIVE) {
+                markKnownLive(uri);
+                bufferLive = true;
+                continue;
+            }
             if (kind == Head.VOD) {
+                if (!adblockEnabled.getAsBoolean()) {
+                    return passThrough(body, length);
+                }
                 bufferWhole = true;
                 continue;
             }
@@ -137,6 +171,14 @@ final class ExoAdPlaylistDataSource implements DataSource {
                     && (headerComplete(head) || mediaHeaderSeen(head)
                     || body.size() >= HEAD_BYTES)) {
                 markKnownLive(uri);
+                bufferLive = true;
+                continue;
+            }
+            if (body.size() > MAX_LIVE_PLAYLIST_BYTES
+                    && !adblockEnabled.getAsBoolean()) {
+                // Ambiguous and already larger than any live playlist we
+                // would normalize: with ad blocking off there is nothing
+                // left to decide, so stop spooling a probable VOD body.
                 return passThrough(body, length);
             }
             if (headerComplete(head) || body.size() >= HEAD_BYTES) {
@@ -319,6 +361,38 @@ final class ExoAdPlaylistDataSource implements DataSource {
             return false;
         }
         return true;
+    }
+
+    /**
+     * Whole-body playlist decision at end of input: live media playlists
+     * are normalized for the short-window reload/edge problem, VOD media
+     * playlists are ad-filtered only when ad blocking is on, and anything
+     * else is served byte for byte.
+     */
+    private byte[] finishPlaylist(byte[] original, @Nullable Uri uri) {
+        String text = new String(original, StandardCharsets.UTF_8);
+        String upper = text.toUpperCase(Locale.US);
+        boolean liveMedia = upper.contains("#EXTINF")
+                && !upper.contains("#EXT-X-ENDLIST")
+                && !upper.contains("#EXT-X-STREAM-INF")
+                && !upper.contains("#EXT-X-I-FRAME-STREAM-INF");
+        if (liveMedia) {
+            if (original.length > MAX_LIVE_PLAYLIST_BYTES) return original;
+            ExoLivePlaylistPolicy.Result result =
+                    ExoLivePlaylistPolicy.normalize(text);
+            if (!result.changed()) return original;
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log("exo-live-playlist",
+                        "normalized windowSec=%.1f targetDuration=%d->%d lagSec=%.1f",
+                        result.windowSeconds(),
+                        result.declaredTargetDuration(),
+                        result.targetDuration(),
+                        result.lagSeconds());
+            }
+            return result.text().getBytes(StandardCharsets.UTF_8);
+        }
+        if (!adblockEnabled.getAsBoolean()) return original;
+        return filterPlaylist(original, uri);
     }
 
     private static byte[] filterPlaylist(byte[] original, @Nullable Uri uri) {

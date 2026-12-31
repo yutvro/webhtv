@@ -87,7 +87,19 @@ public final class MpvHlsProxy extends NanoHTTPD {
     private static final Pattern DASH_BASE_URL = Pattern.compile("(<BaseURL\\b[^>]*>)(.*?)(</BaseURL>)", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", Pattern.CASE_INSENSITIVE);
 
+    // Manifest/playlist fetches use plain-Media3 timeouts (8s), matching
+    // the EXO manifest client in MediaSourceFactory. The shared proxy
+    // client allows 15s connect / 30s read, and fetch() retries once, so
+    // a single hung live playlist refresh could hold the IJK/MPV demuxer
+    // for over 60s — past a short live window (3-50s) — before error
+    // handling could run. Failing a hung refresh at 8s per attempt keeps
+    // recovery inside the window. Segments, preload and progressive
+    // reads keep the looser timeouts; read timeout is inactivity between
+    // bytes, so a slow-but-moving playlist body is unaffected.
+    private static final long MANIFEST_TIMEOUT_SECONDS = 8L;
+
     private final OkHttpClient client;
+    private final OkHttpClient manifestClient;
     private final int kernel;
     private final MpvHlsCacheCoordinator cacheCoordinator;
     private final Map<Integer, Session> sessions;
@@ -124,6 +136,13 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
+                .build();
+        // Derivative of the proxy client: same connection pool,
+        // dispatcher, proxy selector, DNS and interceptors.
+        manifestClient = client.newBuilder()
+                .connectTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(MANIFEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build();
         sessions = new ConcurrentHashMap<>();
         sessionStats = new ConcurrentHashMap<>();
@@ -926,7 +945,34 @@ public final class MpvHlsProxy extends NanoHTTPD {
         }
         if (identityEncoding) builder.header("Accept-Encoding", "identity");
         if (!TextUtils.isEmpty(range)) builder.header("Range", range);
-        return client.newCall(builder.build()).execute();
+        OkHttpClient fetchClient = isManifestFetch(url, range, identityEncoding)
+                ? manifestClient : client;
+        return fetchClient.newCall(builder.build()).execute();
+    }
+
+    /**
+     * Whether a fetch is a manifest/playlist read that should fail fast
+     * (see {@link #MANIFEST_TIMEOUT_SECONDS}). Playlist callers pass
+     * {@code identityEncoding=false} and never send Range; segment,
+     * preload and sidx fetches pass {@code true}. The extension check
+     * mirrors MediaSourceFactory.bypassCache so an opaque progressive
+     * endpoint read through servePlaylist keeps the looser timeouts —
+     * at the cost that an opaque (non-.m3u8) live playlist refresh also
+     * keeps them, unlike EXO where known-live state tightens it.
+     */
+    private static boolean isManifestFetch(String url, @Nullable String range,
+            boolean identityEncoding) {
+        if (identityEncoding || !TextUtils.isEmpty(range) || url == null) return false;
+        String path;
+        try {
+            path = URI.create(url).getPath();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (path == null) return false;
+        String lower = path.toLowerCase(Locale.US);
+        return lower.endsWith(".m3u8") || lower.endsWith(".m3u")
+                || lower.endsWith(".mpd");
     }
 
     private String applyAdblock(String text, int session, String url,

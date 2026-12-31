@@ -165,6 +165,18 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     private boolean stallRebindTried;
     private boolean stallReopenTried;
     private boolean stallSoftRebuildTried;
+    private int stallHealthySamples;
+    private int networkFrozenSamples;
+    private long networkFrozenPositionMs = -1;
+    private long tailBufferingSinceMs;
+    private long lastLiveReopenAtMs;
+    private int consecutiveLiveReopens;
+    // Next open is a live recovery reopen: start back from the live
+    // edge (live_start_index) instead of sticking to it.
+    private boolean pendingLiveBackoff;
+    // Completion may report position 0; the last refresh sample is
+    // the evidence playback actually reached the tail.
+    private long lastKnownPositionMs;
     private float volume;
     private final com.fongmi.android.tv.player.PlaybackDiagnosticCollector diagnostics =
             new com.fongmi.android.tv.player.PlaybackDiagnosticCollector("ijk", "packaged-IjkMediaPlayer");
@@ -645,6 +657,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
     @Override
     public void onCompletion(IMediaPlayer mp) {
         if (prepareTimedOutGeneration == openGeneration) return;
+        // Short live window played to its tail: the demuxer reports
+        // completion instead of following the sliding window. Silently
+        // reopen back from the edge instead of surfacing ENDED, which
+        // the live screen would turn into a line/channel switch.
+        if (tryLiveTailReopen("completion")) return;
         cancelPrepareWatchdog();
         cancelFirstFrameWatchdog();
         diagnostics.end("completion");
@@ -990,6 +1007,14 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         stallRebindTried = false;
         stallReopenTried = false;
         stallSoftRebuildTried = false;
+        stallHealthySamples = 0;
+        networkFrozenSamples = 0;
+        networkFrozenPositionMs = -1;
+        tailBufferingSinceMs = 0;
+        lastLiveReopenAtMs = 0;
+        consecutiveLiveReopens = 0;
+        pendingLiveBackoff = false;
+        lastKnownPositionMs = 0;
         // Undo a soft-decode rebuild forced for the previous episode so
         // each episode starts from the decode the user/engine selected.
         decode = watchdogOriginalDecode;
@@ -1125,8 +1150,14 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         if (pendingSeekPositionMs != C.TIME_UNSET) {
             resumeMs = Math.max(resumeMs, pendingSeekPositionMs);
         }
-        // Live: rejoin at the live edge instead of seeking a stale offset.
-        if (streamSceneDecision(duration()).live()) resumeMs = 0;
+        // Live: rejoin behind the live edge instead of seeking a stale
+        // offset or sticking to the edge, where a short window plays to
+        // its tail again within seconds. configureOptions applies the
+        // live_start_index backoff for this open only.
+        if (isShortLiveWindow()) {
+            resumeMs = 0;
+            pendingLiveBackoff = true;
+        }
         if (softDecode) decode = PlayerEngine.SOFT;
         setPendingSeek(resumeMs > 0 ? resumeMs : C.TIME_UNSET);
         // openCurrent resets prepared/first-frame/audio evidence and
@@ -1140,6 +1171,11 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         cancelPrepareWatchdog();
         cancelFirstFrameWatchdog();
         stallSuspectSamples = 0;
+        stallHealthySamples = 0;
+        networkFrozenSamples = 0;
+        networkFrozenPositionMs = -1;
+        tailBufferingSinceMs = 0;
+        pendingLiveBackoff = false;
         try {
             if (playbackState != Player.STATE_IDLE) ijk.stop();
         } catch (Throwable ignored) {
@@ -1180,12 +1216,15 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
 
     private void refreshPlaybackState() {
         if (mediaItem == null || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED || playerError != null) return;
-        requestPreload(Math.max(0, position()));
+        lastKnownPositionMs = Math.max(0, position());
+        requestPreload(lastKnownPositionMs);
         invalidateState();
         diagnosticSnapshot();
         // A stall recovery that reopens already posted the next refresh
         // from openCurrent; posting again would double the tick loop.
-        if (!checkVideoOutputStall()) startStateRefresh();
+        if (!checkTailBuffering() && !checkVideoOutputStall()) {
+            startStateRefresh();
+        }
     }
 
     private boolean isVideoStallEligible() {
@@ -1234,17 +1273,31 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         }
         IjkVideoStallPolicy.Verdict verdict = IjkVideoStallPolicy.classify(
                 true, outputFps, videoCachedMs, audioCachedMs);
-        if (verdict != IjkVideoStallPolicy.Verdict.STALL_SUSPECT) {
-            if (verdict == IjkVideoStallPolicy.Verdict.NETWORK_SUSPECT
-                    && stallSuspectSamples > 0) {
+        if (verdict == IjkVideoStallPolicy.Verdict.HEALTHY) {
+            stallSuspectSamples = 0;
+            networkFrozenSamples = 0;
+            networkFrozenPositionMs = -1;
+            onHealthySample();
+            return false;
+        }
+        if (verdict == IjkVideoStallPolicy.Verdict.NETWORK_SUSPECT) {
+            if (stallSuspectSamples > 0) {
                 SpiderDebug.log("ijk-stall",
                         "action=reset-network-suspect samples=%d outputFps=%.2f videoCachedMs=%d audioCachedMs=%d",
                         stallSuspectSamples, outputFps,
                         videoCachedMs, audioCachedMs);
             }
             stallSuspectSamples = 0;
+            stallHealthySamples = 0;
+            return checkNetworkFrozen();
+        }
+        if (verdict != IjkVideoStallPolicy.Verdict.STALL_SUSPECT) {
+            stallSuspectSamples = 0;
             return false;
         }
+        stallHealthySamples = 0;
+        networkFrozenSamples = 0;
+        networkFrozenPositionMs = -1;
         stallSuspectSamples++;
         SpiderDebug.log("ijk-stall",
                 "action=suspect sample=%d/%d outputFps=%.2f decodeFps=%.2f videoCachedMs=%d audioCachedMs=%d positionMs=%d decode=%d size=%dx%d",
@@ -1257,6 +1310,146 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         }
         stallSuspectSamples = 0;
         return recoverFromVideoStall();
+    }
+
+    /**
+     * Sustained healthy output resets the spent recovery ladder and the
+     * consecutive-reopen budget: without this, one stall early in a
+     * channel permanently exhausts recovery for that channel.
+     */
+    private void onHealthySample() {
+        if (++stallHealthySamples
+                < IjkVideoStallPolicy.HEALTHY_RESET_SAMPLES) return;
+        stallHealthySamples = 0;
+        if (stallRebindTried || stallReopenTried || stallSoftRebuildTried
+                || consecutiveLiveReopens > 0) {
+            SpiderDebug.log("ijk-stall",
+                    "action=ladder-reset rebind=%s reopen=%s soft=%s consecutiveReopens=%d",
+                    stallRebindTried, stallReopenTried,
+                    stallSoftRebuildTried, consecutiveLiveReopens);
+        }
+        stallRebindTried = false;
+        stallReopenTried = false;
+        stallSoftRebuildTried = false;
+        consecutiveLiveReopens = 0;
+    }
+
+    private boolean isShortLiveWindow() {
+        long durationMs = duration();
+        IjkStreamScenePolicy.Decision scene =
+                streamSceneDecision(durationMs);
+        return IjkVideoStallPolicy.isShortLiveWindow(
+                scene.live(), scene.vod(), liveCandidate, durationMs);
+    }
+
+    /**
+     * Silent reopen for a live tail/completion, throttled and capped so
+     * a stream that ends immediately every time still surfaces ENDED
+     * instead of looping forever. Returns true when reopening.
+     */
+    private boolean tryLiveTailReopen(String reason) {
+        if (!playWhenReady || !renderedFirstFrameSeen || repeatOne
+                || playerError != null || mediaItem == null) return false;
+        long durationMs = duration();
+        long positionMs = Math.max(lastKnownPositionMs,
+                Math.max(0, position()));
+        if (!isShortLiveWindow() || positionMs < 3_000) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (lastLiveReopenAtMs != 0
+                && now - lastLiveReopenAtMs
+                        < IjkVideoStallPolicy.REOPEN_MIN_INTERVAL_MS) {
+            SpiderDebug.log("ijk-stall",
+                    "action=tail-reopen-skipped reason=%s cause=throttled positionMs=%d durationMs=%d",
+                    reason, positionMs, durationMs);
+            return false;
+        }
+        if (consecutiveLiveReopens
+                >= IjkVideoStallPolicy.MAX_CONSECUTIVE_REOPENS) {
+            SpiderDebug.log("ijk-stall",
+                    "action=tail-reopen-skipped reason=%s cause=exhausted consecutive=%d positionMs=%d durationMs=%d",
+                    reason, consecutiveLiveReopens, positionMs, durationMs);
+            return false;
+        }
+        lastLiveReopenAtMs = now;
+        consecutiveLiveReopens++;
+        tailBufferingSinceMs = 0;
+        SpiderDebug.log("ijk-stall",
+                "action=tail-reopen reason=%s consecutive=%d positionMs=%d durationMs=%d decode=%d",
+                reason, consecutiveLiveReopens, positionMs, durationMs,
+                decode);
+        reopenCurrent(false);
+        return true;
+    }
+
+    /**
+     * Buffering pinned at the tail of a short live window: the playlist
+     * stopped sliding (or the demuxer stopped following it) and the
+     * shared live guard may never arm when the engine does not report
+     * authoritative live. Reopen silently after a sustained episode.
+     * Returns true only when a reopen happened.
+     */
+    private boolean checkTailBuffering() {
+        long durationMs = duration();
+        long positionMs = Math.max(0, position());
+        boolean eligible = liveCandidate
+                && prepared
+                && renderedFirstFrameSeen
+                && playWhenReady
+                && playerError == null
+                && (loading || playbackState == Player.STATE_BUFFERING)
+                && positionMs >= 3_000
+                && IjkVideoStallPolicy.isNearTail(positionMs, durationMs)
+                && isShortLiveWindow();
+        if (!eligible) {
+            tailBufferingSinceMs = 0;
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (tailBufferingSinceMs == 0) {
+            tailBufferingSinceMs = now;
+            return false;
+        }
+        if (now - tailBufferingSinceMs
+                < IjkVideoStallPolicy.TAIL_BUFFERING_MS) return false;
+        return tryLiveTailReopen("tail-buffering");
+    }
+
+    /**
+     * Output stopped with empty queues in READY. A merely starved
+     * network still advances the position in bursts or drops to
+     * BUFFERING (the shared guard's territory); a position frozen for
+     * the whole confirm window is a wedged demuxer, so reopen.
+     * Returns true only when a reopen happened.
+     */
+    private boolean checkNetworkFrozen() {
+        long positionMs = Math.max(0, position());
+        if (networkFrozenPositionMs < 0
+                || Math.abs(positionMs - networkFrozenPositionMs) > 2_000) {
+            networkFrozenPositionMs = positionMs;
+            networkFrozenSamples = 1;
+            return false;
+        }
+        if (++networkFrozenSamples
+                < IjkVideoStallPolicy.NETWORK_FROZEN_CONFIRM_SAMPLES) {
+            return false;
+        }
+        networkFrozenSamples = 0;
+        networkFrozenPositionMs = -1;
+        long now = SystemClock.elapsedRealtime();
+        if (lastLiveReopenAtMs != 0
+                && now - lastLiveReopenAtMs
+                        < IjkVideoStallPolicy.REOPEN_MIN_INTERVAL_MS) {
+            SpiderDebug.log("ijk-stall",
+                    "action=network-frozen-skipped cause=throttled positionMs=%d",
+                    positionMs);
+            return false;
+        }
+        lastLiveReopenAtMs = now;
+        SpiderDebug.log("ijk-stall",
+                "action=network-frozen-reopen positionMs=%d durationMs=%d decode=%d",
+                positionMs, duration(), decode);
+        reopenCurrent(false);
+        return true;
     }
 
     private boolean recoverFromVideoStall() {
@@ -1617,6 +1810,21 @@ class IjkSimplePlayer extends SimpleBasePlayer implements IMediaPlayer.Listener 
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_streamed", reconnect ? 1 : 0);
         ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "reconnect_delay_max", reconnect ? 5 : 0);
         if (IjkHlsRoutePolicy.isHttpLiveCandidate(url)) {
+            // Recovery reopens start back from the live edge; every
+            // other open restores the demuxer default explicitly, since
+            // options survive ijk.reset() on the same instance.
+            boolean liveBackoff = pendingLiveBackoff;
+            pendingLiveBackoff = false;
+            int liveStartIndex = liveBackoff
+                    ? IjkVideoStallPolicy.RECOVERY_LIVE_START_INDEX
+                    : IjkVideoStallPolicy.DEFAULT_LIVE_START_INDEX;
+            ijk.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT,
+                    "live_start_index", liveStartIndex);
+            if (liveBackoff) {
+                SpiderDebug.log("ijk-stall",
+                        "action=live-backoff liveStartIndex=%d",
+                        liveStartIndex);
+            }
             // Bound a stalled live read (microseconds) so reconnect/error
             // handling can fire instead of hanging on a dead connection.
             // Must stay above the HLS proxy's 30s upstream readTimeout:
