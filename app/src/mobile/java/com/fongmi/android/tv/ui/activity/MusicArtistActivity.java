@@ -166,11 +166,7 @@ public class MusicArtistActivity extends BaseActivity {
                 }
                 setSummary(summary.toString());
                 if (snapshot.complete && tracks.isEmpty()) {
-                    // 无可用国内源时 0 首要说明原因：只剩 Apple 元数据转不了可播，
-                    // 不是该歌手没有歌；启用源/导入洛雪后点重试即可。
-                    setStatus(snapshot.noPlayableSource
-                            ? "暂无可用国内音乐源，搜到的歌也无法播放\n请先在音乐首页「全部源」启用音乐站，或导入洛雪音源后再重试"
-                            : "没有搜到「" + singer + "」的歌曲"
+                    setStatus("没有搜到「" + singer + "」的歌曲"
                             + (snapshot.failedSources.isEmpty() ? ""
                             : "\n失败来源：" + TextUtils.join("；", snapshot.failedSources)));
                     binding.retry.setVisibility(View.VISIBLE);
@@ -188,7 +184,7 @@ public class MusicArtistActivity extends BaseActivity {
                 setStatus("搜索失败：" + message);
                 binding.retry.setVisibility(View.VISIBLE);
             }
-        }, true, singer);
+        }, true);
     }
 
     /**

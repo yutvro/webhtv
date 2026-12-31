@@ -21,19 +21,7 @@ public final class MusicFavorites {
     private MusicFavorites() {
     }
 
-    /**
-     * 收藏列表（展示用）：成人屏蔽开启时 explicit 条目整条不展示
-     * （标题不上屏、点不进播放页），但存储原样保留，关屏蔽后恢复；
-     * 内部读写走 rawAll()，收藏/取消收藏不会把被隐藏条目顺手删掉。
-     */
     public static synchronized List<MusicTrack> all() {
-        List<MusicTrack> list = rawAll();
-        list.removeIf(MusicUnified::isAdultBlockedStoredTrack);
-        return list;
-    }
-
-    /** 存储原样读取（只清旧版无可播源 Apple 条目，与既有口径一致）。 */
-    private static synchronized List<MusicTrack> rawAll() {
         String json = Prefers.getString(KEY, "");
         if (TextUtils.isEmpty(json)) return new ArrayList<>();
         try {
@@ -50,14 +38,14 @@ public final class MusicFavorites {
 
     public static synchronized boolean isFavorite(MusicTrack track) {
         if (track == null) return false;
-        for (MusicTrack item : rawAll()) if (same(item, track)) return true;
+        for (MusicTrack item : all()) if (same(item, track)) return true;
         return false;
     }
 
     /** 切换收藏状态，返回切换后是否已收藏。 */
     public static synchronized boolean toggle(MusicTrack track) {
         if (track == null || track.isAppleOnly()) return false;
-        List<MusicTrack> list = rawAll();
+        List<MusicTrack> list = all();
         for (int i = 0; i < list.size(); i++) {
             if (same(list.get(i), track)) {
                 list.remove(i);
@@ -65,9 +53,6 @@ public final class MusicFavorites {
                 return false;
             }
         }
-        // 成人屏蔽开启时 explicit 歌不新增收藏（已收藏的上面可正常取消，
-        // 隐藏条目不因一次切换被删）；关屏蔽后照常可收藏。
-        if (MusicUnified.isAdultBlockedStoredTrack(track)) return false;
         list.add(0, track);
         save(list);
         return true;

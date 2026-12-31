@@ -1514,7 +1514,7 @@ public class MusicFragment extends BaseFragment {
         loading = true;
         updateCategoryStyles();
         setStatus(""); // 加载中不显示「正在加载…」文字，无提示（失败/空结果仍显示）
-        searchToken = MusicUnified.searchWithAppleSuppression(keyword, new MusicUnified.SearchCallback() {
+        searchToken = MusicUnified.search(keyword, new MusicUnified.SearchCallback() {
             @Override
             public void onUpdate(MusicUnified.SearchResult snapshot) {
                 if (binding == null || mode != Mode.SEARCH || !keyword.equals(searchKeyword)) return;

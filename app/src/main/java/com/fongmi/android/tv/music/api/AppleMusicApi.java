@@ -87,7 +87,7 @@ public final class AppleMusicApi {
                 track.source = "apple";
                 track.sourceLabel = labelOf(country);
                 // explicit 标记：曲目或专辑任一为 "explicit" 即算（"cleaned"/"notExplicit" 不算），
-                // 屏蔽开启时由 MusicUnified 只作抑制标记不上屏，关闭时正常保留。
+                // 成人屏蔽开启时由 MusicUnified.searchApple 丢弃，关闭时保留。
                 track.explicit = "explicit".equalsIgnoreCase(string(item, "trackExplicitness"))
                         || "explicit".equalsIgnoreCase(string(item, "collectionExplicitness"));
                 tracks.add(track);

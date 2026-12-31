@@ -201,11 +201,7 @@ public class MusicSearchActivity extends BaseActivity implements MusicLxSourceSh
                 }
                 setSummary(summary.toString());
                 if (snapshot.complete && snapshot.tracks.isEmpty()) {
-                    // 无可用国内源时 0 首要说明原因：只剩 Apple 元数据转不了可播，
-                    // 不是没搜到；点顶部「全部源」启用/导入后会自动重搜。
-                    setStatus(snapshot.noPlayableSource
-                            ? "暂无可用国内音乐源，搜到的歌也无法播放\n请点顶部「全部源」启用音乐站，或导入洛雪音源后再搜"
-                            : getString(R.string.music_empty)
+                    setStatus(getString(R.string.music_empty)
                             + (snapshot.failedSources.isEmpty() ? ""
                             : "\n失败来源：" + TextUtils.join("；", snapshot.failedSources)));
                 } else {

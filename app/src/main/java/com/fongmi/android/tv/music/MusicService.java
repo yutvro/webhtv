@@ -214,17 +214,11 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
             if (player != null) {
                 player.setVolume(1f);
-                // 暂停期间开启成人屏蔽：焦点回来也不自动续播 explicit 歌。
-                if (resumeAfterFocus && !isCurrentBlocked()) player.play();
+                if (resumeAfterFocus) player.play();
             }
             resumeAfterFocus = false;
         }
         publish();
-    }
-
-    /** 当前歌是否被成人屏蔽（旧队列/已下载/收藏切到、或播放中途开启屏蔽）。 */
-    private boolean isCurrentBlocked() {
-        return MusicUnified.isAdultBlockedStoredTrack(MusicPlayer.current());
     }
 
     private void playCurrent() {
@@ -233,14 +227,6 @@ public class MusicService extends Service implements Player.Listener, AudioManag
         int token = ++generation;
         player.stop();
         player.clearMediaItems();
-        // 成人复查在本地文件直播之前：以前下载的 explicit 歌开启屏蔽后
-        // 从已下载/旧队列点开也不播本地文件（手机/TV 共用本服务）。
-        // 只拦播放，不删文件/记录，关屏蔽后恢复可播。
-        if (MusicUnified.isAdultBlockedStoredTrack(track)) {
-            MusicPlayer.update(false, false, 0, track.durationMs, "该歌曲已被成人内容屏蔽");
-            startForegroundNotification();
-            return;
-        }
         MusicPlayer.update(false, true, 0, track.durationMs, "");
         startForegroundNotification();
         Task.execute(() -> {
@@ -306,16 +292,6 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     private void resume() {
         if (player == null) return;
-        // 暂停后开启成人屏蔽再点播放/通知栏续播：explicit 歌不续播，
-        // 停在已暂停状态并报屏蔽原因；关屏蔽后可正常续播/重播。
-        if (isCurrentBlocked()) {
-            if (player.isPlaying()) player.pause();
-            MusicTrack track = MusicPlayer.current();
-            MusicPlayer.update(false, false, position(),
-                    track == null ? duration() : track.durationMs, "该歌曲已被成人内容屏蔽");
-            startForegroundNotification();
-            return;
-        }
         if (player.getMediaItemCount() == 0) {
             playCurrent();
             return;
@@ -406,12 +382,9 @@ public class MusicService extends Service implements Player.Listener, AudioManag
 
     private Notification buildNotification() {
         MusicTrack track = MusicPlayer.current();
-        boolean blocked = MusicUnified.isAdultBlockedStoredTrack(track);
-        // 被屏蔽时通知栏不露歌名/歌手/封面，只报屏蔽状态。
-        loadCover(blocked ? null : track);
-        String title = track == null || blocked ? "音乐" : track.name;
-        String text = blocked ? "该歌曲已被成人内容屏蔽"
-                : track == null ? "准备播放" : track.subtitle();
+        loadCover(track);
+        String title = track == null ? "音乐" : track.name;
+        String text = track == null ? "准备播放" : track.subtitle();
         boolean playing = player != null && player.isPlaying();
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
